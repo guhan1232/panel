@@ -126,11 +126,14 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, Setting } from '../antd-compat'
 import api from '../api'
 import { TermTab, THEMES, type HostInfo, type TabMsg } from './term-session'
 
 const hosts = ref<HostInfo[]>([])
+const route = useRoute()
+const router = useRouter()
 const tabs = ref<TermTab[]>([])
 const activeId = ref(0)
 const statusMap = reactive<Record<number, string>>({})
@@ -270,6 +273,12 @@ function openHostTab(h: HostInfo) {
 // 本机 Shell（面板所在服务器，无需凭据）
 function openLocalTab() {
   const t = new TermTab({ title: '本机', hostId: null, hostLabel: 'local', theme: themeName.value, fontSize: fontSize.value, mode: 'local' })
+  addTab(t)
+}
+
+// 容器终端（docker exec 交互；DockerStore「终端」按钮跳转带 ?container= 自动开标签）
+function openDockerTab(name: string) {
+  const t = new TermTab({ title: name, hostId: null, hostLabel: 'docker', theme: themeName.value, fontSize: fontSize.value, mode: 'docker', container: name })
   addTab(t)
 }
 
@@ -424,6 +433,13 @@ function onKey(e: KeyboardEvent) {
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
   loadKeys()
+  // 容器终端直连：/terminal?container=xxx（来自 DockerStore）只开该容器终端
+  const ct = String(route.query.container || '')
+  if (ct) {
+    openDockerTab(ct)
+    router.replace({ query: {} })
+    return
+  }
   // 默认连接：有收藏主机时自动连第一台（SSH）；否则默认连本机 Shell
   const list = await loadHosts()
   if (list.length) openHostTab(list[0])

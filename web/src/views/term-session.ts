@@ -12,7 +12,7 @@ export const THEMES: Record<string, { bg: string; fg: string; cursor: string; se
   solarized: { bg: '#002b36', fg: '#93a1a1', cursor: '#eee8d5', sel: '#073642', name: 'Solarized' }
 }
 
-export type TabMsg = { type: string; data?: string; cols?: number; rows?: number; host?: string; port?: number; username?: string; auth_type?: string; password?: string; private_key?: string; passphrase?: string }
+export type TabMsg = { type: string; data?: string; cols?: number; rows?: number; container?: string; host?: string; port?: number; username?: string; auth_type?: string; password?: string; private_key?: string; passphrase?: string }
 
 export interface HostInfo {
   id: number
@@ -33,7 +33,7 @@ export class TermTab {
   title: string
   hostId: number | null // null = 快速连接/本机
   hostLabel: string
-  mode: 'ssh' | 'local'
+  mode: 'ssh' | 'local' | 'docker'
   term: Terminal
   fit: FitAddon
   ws: WebSocket | null = null
@@ -44,14 +44,16 @@ export class TermTab {
   onStatus: (id: number, status: string) => void = () => {}
   onIdle: (msg: string) => void = () => {}
   pendingCred?: TabMsg
+  containerName = '' // docker exec 目标容器
   private container: HTMLElement | null = null
   private ro: ResizeObserver | null = null
 
-  constructor(opts: { title: string; hostId: number | null; hostLabel: string; theme: string; fontSize: number; mode?: 'ssh' | 'local' }) {
+  constructor(opts: { title: string; hostId: number | null; hostLabel: string; theme: string; fontSize: number; mode?: 'ssh' | 'local' | 'docker'; container?: string }) {
     this.title = opts.title
     this.hostId = opts.hostId
     this.hostLabel = opts.hostLabel
     this.mode = opts.mode || 'ssh'
+    this.containerName = opts.container || ''
     const th = THEMES[opts.theme] || THEMES.dark
     this.term = new Terminal({
       cursorBlink: true,
@@ -106,7 +108,9 @@ export class TermTab {
   connect(cred?: TabMsg) {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     let url: string
-    if (this.mode === 'local') {
+    if (this.mode === 'docker') {
+      url = `${proto}://${location.host}/api/ws/docker-exec?cols=${this.term.cols || 120}&rows=${this.term.rows || 32}&name=${encodeURIComponent(this.containerName)}`
+    } else if (this.mode === 'local') {
       // 本机 PTY（面板所在服务器，无需 SSH 凭据）
       url = `${proto}://${location.host}/api/ws/terminal?cols=${this.term.cols || 120}&rows=${this.term.rows || 32}`
     } else {

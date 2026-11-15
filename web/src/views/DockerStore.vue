@@ -152,11 +152,12 @@
             <WmColumn label="镜像" min-width="200"><template #default="{ row }"><span class="wm-mono">{{ row.Image }}</span></template></WmColumn>
             <WmColumn label="状态" width="130"><template #default="{ row }"><WmStatusPill :label="stateLabel(row.State)" :tone="row.State === 'running' ? 'success' : row.State === 'exited' ? 'danger' : 'warning'" :dot="row.State === 'running'" /></template></WmColumn>
             <WmColumn label="端口" min-width="180"><template #default="{ row }"><span class="wm-mono wm-truncate">{{ row.Ports || '-' }}</span></template></WmColumn>
-            <WmColumn label="操作" width="260" fixed="right">
+            <WmColumn label="操作" width="300" fixed="right">
               <template #default="{ row }">
                 <a-button v-if="row.State !== 'running'" type="link" size="small" @click="ctAct(row, 'start')">启动</a-button>
                 <a-button v-else type="link" size="small" @click="ctAct(row, 'stop')">停止</a-button>
                 <a-button type="link" size="small" @click="ctAct(row, 'restart')">重启</a-button>
+                <a-button v-if="row.State === 'running'" type="link" size="small" @click="ctTerm(row)">终端</a-button>
                 <a-button type="link" size="small" @click="ctLogs(row)">日志</a-button>
                 <a-button type="link" size="small" danger @click="ctRemove(row)">删除</a-button>
               </template>
@@ -240,6 +241,7 @@
                   </template>
                 </a-dropdown>
                 <a-button type="link" size="small" @click="editCompose(row)">编排</a-button>
+                <a-button type="link" size="small" :loading="upgrading === row.app.name" @click="checkUpdate(row)">检查更新</a-button>
                 <a-button type="link" size="small" @click="viewLogs(row)">日志</a-button>
                 <a-button type="link" size="small" danger @click="uninstall(row)">卸载</a-button>
               </template>
@@ -342,6 +344,22 @@
             </a-select>
             <div class="hint">部署时将 YAML 中的镜像改写为所选代理仓库拉取；也可在「设置」里设置全局 daemon.json 加速</div>
           </a-form-item>
+        </div>
+        <div class="wm-form-sec">
+          <div class="wm-form-sec__title">资源限制（可选）</div>
+          <div style="display: flex; gap: 12px">
+            <a-form-item label="CPU 限额" style="flex: 1; margin-bottom: 0">
+              <a-select v-model:value="instCpu" allow-clear placeholder="不限" style="width: 100%">
+                <a-select-option v-for="v in cpuOptions" :key="v" :value="v">{{ v }} 核</a-select-option>
+              </a-select>
+            </a-form-item>
+            <a-form-item label="内存限额" style="flex: 1; margin-bottom: 0">
+              <a-select v-model:value="instMem" allow-clear placeholder="不限" style="width: 100%">
+                <a-select-option v-for="v in memOptions" :key="v" :value="v">{{ v }}</a-select-option>
+              </a-select>
+            </a-form-item>
+          </div>
+          <div class="hint">对应用内每个容器生效（compose mem_limit/cpus）；留空不限制</div>
         </div>
         <div v-if="(cur?.params || []).length" class="wm-form-sec">
           <div class="wm-form-sec__title">参数</div>
@@ -452,10 +470,13 @@ import {
   SettingOutlined
 } from '@ant-design/icons-vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../antd-compat'
 import { ArrowDown } from '../antd-compat'
 import api from '../api'
 import { fmtTime } from '../utils'
+
+const router = useRouter()
 
 
 const docker = ref<any>({})
@@ -469,6 +490,10 @@ const cur = ref<any>(null)
 const instName = ref('')
 const instMirror = ref('auto')
 const instParams = reactive<Record<string, string>>({})
+const instCpu = ref<string | undefined>(undefined)
+const instMem = ref<string | undefined>(undefined)
+const cpuOptions = ['0.5', '1', '2', '4']
+const memOptions = ['64m', '128m', '256m', '512m', '1g', '2g']
 const logDlg = ref(false)
 const logName = ref('')
 const logContent = ref('')
@@ -763,6 +788,29 @@ async function ctLogs(row: any) {
   logDlg.value = true
 }
 
+// ctTerm 跳转终端页并自动开容器终端标签
+function ctTerm(row: any) {
+  router.push({ path: '/terminal', query: { container: row.Names } })
+}
+
+// ---- 一键检查更新 ----
+const upgrading = ref('')
+const updateResult = ref<{ name: string; changed: boolean; output: string } | null>(null)
+
+async function checkUpdate(row: any) {
+  const name = row.app.name
+  upgrading.value = name
+  try {
+    const d: any = await api.post(`/apps/docker/compose/${encodeURIComponent(name)}/upgrade`, {}, { timeout: 920000 })
+    updateResult.value = { name, changed: !!d.changed, output: d.output || '' }
+    if (d.changed) ElMessage.success(`${name} 已更新到最新镜像并重建`)
+    else ElMessage.info(`${name} 已是最新版本`)
+    load()
+  } finally {
+    upgrading.value = ''
+  }
+}
+
 async function pruneImages() {
   try {
     await ElMessageBox.confirm('清理所有未被容器引用的镜像？不可恢复。', '清理镜像', { type: 'warning' })
@@ -909,6 +957,8 @@ function openInstall(t: any) {
   cur.value = t
   instName.value = t.key
   instMirror.value = 'auto'
+  instCpu.value = undefined
+  instMem.value = undefined
   Object.keys(instParams).forEach((k) => delete instParams[k])
   for (const p of t.params || []) {
     // 密码类参数默认自动生成随机强密码（可手动改）
@@ -925,7 +975,16 @@ async function deploy() {
   }
   deploying.value = true
   try {
-    await api.post('/apps', { app_key: cur.value.key, name: instName.value, mirror: instMirror.value, params: { ...instParams } }, { timeout: 900000 })
+    await api.post('/apps', {
+      app_key: cur.value.key,
+      name: instName.value,
+      mirror: instMirror.value,
+      params: {
+        ...instParams,
+        ...(instCpu.value ? { cpu_limit: instCpu.value } : {}),
+        ...(instMem.value ? { mem_limit: instMem.value } : {})
+      }
+    }, { timeout: 900000 })
     ElMessage.success('部署完成')
     dlg.value = false
     load()

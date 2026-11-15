@@ -152,11 +152,39 @@ func (m *Module) dockerComposeSave(c *gin.Context) {
 	core.OK(c, gin.H{"ok": true})
 }
 
+// dockerComposeUpgrade 一键检查更新：pull 最新镜像 + up -d（有变化才重建，无更新为空操作）。
+func (m *Module) dockerComposeUpgrade(c *gin.Context) {
+	name := c.Param("name")
+	if !nameRe.MatchString(name) {
+		core.Err(c, 400, "实例名非法")
+		return
+	}
+	file := m.composeFile(name)
+	if _, err := os.Stat(file); err != nil {
+		core.Err(c, 404, "compose 文件不存在")
+		return
+	}
+	pullOut, _, _ := execx.Run("appstore", 15*time.Minute, "docker", composeArgs(file, "pull")...)
+	out, code, err := execx.Run("appstore", 15*time.Minute, "docker", composeArgs(file, "up", "-d")...)
+	if err != nil {
+		core.Err(c, 500, fmt.Sprintf("更新失败(exit %d): %s", code, strings.TrimSpace(out)))
+		return
+	}
+	changed := strings.Contains(out, "Recreate") || strings.Contains(out, "recreate") || strings.Contains(pullOut, "Pulled") || strings.Contains(pullOut, "Downloaded")
+	now := time.Now().Format("2006-01-02 15:04:05")
+	m.db.Model(&AppInst{}).Where("name = ?", name).Update("version", now)
+	slog.Info("Compose 应用已检查更新", "name", name, "changed", changed)
+	core.OK(c, gin.H{"ok": true, "changed": changed, "updated_at": now,
+		"output": strings.TrimSpace(pullOut + "\n" + out)})
+}
+
 // dockerComposeDeploy 自定义 Compose 应用：写入数据目录并 up -d，注册实例。
 func (m *Module) dockerComposeDeploy(c *gin.Context) {
 	var req struct {
 		Name    string `json:"name" binding:"required"`
 		Content string `json:"content" binding:"required"`
+		CpuLim  string `json:"cpu_limit"`
+		MemLim  string `json:"mem_limit"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
@@ -169,6 +197,13 @@ func (m *Module) dockerComposeDeploy(c *gin.Context) {
 	if !strings.Contains(req.Content, "services:") {
 		core.Err(c, 400, "YAML 需包含 services: 段")
 		return
+	}
+	if (req.CpuLim != "" || req.MemLim != "") && !validResLimit(req.CpuLim, req.MemLim) {
+		core.Err(c, 400, "资源限额非法（CPU 0.1~16；内存 64m~4g）")
+		return
+	}
+	if validResLimit(req.CpuLim, req.MemLim) {
+		req.Content = applyResourceLimits(req.Content, req.CpuLim, req.MemLim)
 	}
 	var count int64
 	m.db.Model(&AppInst{}).Where("name = ?", req.Name).Count(&count)

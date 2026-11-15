@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 
 	"cnb.cool/hanyuxin/panel/internal/config"
+	"cnb.cool/hanyuxin/panel/internal/execx"
 	"cnb.cool/hanyuxin/panel/internal/platform"
 )
 
@@ -61,6 +62,12 @@ func Register(api gin.IRouter, db *gorm.DB) {
 		slog.Warn("终端记录表迁移失败", "err", err)
 	}
 	api.GET("/ws/terminal", func(c *gin.Context) { handle(c, db) })
+}
+
+// RegisterDockerExec 容器终端 WS：?name=<容器名>&sh=bash。
+// docker exec 交互（复用本机终端 PTY 通道）；sh 缺省 bash，bash 不存在自动回退 sh。
+func RegisterDockerExec(api gin.IRouter) {
+	api.GET("/ws/docker-exec", func(c *gin.Context) { handleDockerExec(c) })
 }
 
 // RegisterSSH 多标签 SSH 终端 WS：?host_id=N 或 ?quick=1（临时连接，凭据在首条消息里，用后即弃）。
@@ -322,4 +329,82 @@ func parseIntDefault(s string, def int) int {
 		return n
 	}
 	return def
+}
+
+// handleDockerExec 容器内终端会话：校验容器存在且运行中后走 PTY 桥接（同本机终端）。
+func handleDockerExec(c *gin.Context) {
+	ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+
+	name := c.Query("name")
+	if name == "" || strings.ContainsAny(name, `/\ "';$`) {
+		_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "容器名非法"})
+		return
+	}
+	// 容器存在且运行中才允许 exec
+	out, _, err := execx.Run("term", 10*time.Second, "docker", "inspect", "-f", "{{.State.Running}}", name)
+	if err != nil {
+		_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "容器不存在或 docker 不可用"})
+		return
+	}
+	if strings.TrimSpace(out) != "true" {
+		_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "容器未运行，请先启动容器"})
+		return
+	}
+
+	cols := uint16(parseIntDefault(c.Query("cols"), 120))
+	rows := uint16(parseIntDefault(c.Query("rows"), 32))
+	sh := c.Query("sh")
+	if sh == "" {
+		sh = "bash"
+	}
+	term, err := platform.StartExecTerminal(cols, rows, name, sh)
+	if err != nil && sh == "bash" {
+		term, err = platform.StartExecTerminal(cols, rows, name, "sh") // bash 不存在回退 sh
+	}
+	if err != nil {
+		_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "容器终端启动失败: " + err.Error()})
+		return
+	}
+	defer term.Close()
+	slog.Info("容器终端会话建立", "user", c.GetString("user"), "container", name, "ip", c.ClientIP())
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, 8192)
+		for {
+			n, rerr := term.Read(buf)
+			if n > 0 {
+				if werr := ws.WriteMessage(websocket.TextMessage, buf[:n]); werr != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				_ = ws.Close()
+				return
+			}
+		}
+	}()
+	for {
+		var m wsMsg
+		if err := ws.ReadJSON(&m); err != nil {
+			break
+		}
+		switch m.Type {
+		case "input":
+			if _, err := term.Write([]byte(m.Data)); err != nil {
+				slog.Debug("容器终端写入失败", "err", err)
+			}
+		case "resize":
+			_ = term.Resize(m.Cols, m.Rows)
+		}
+	}
+	term.Close()
+	wg.Wait()
+	slog.Info("容器终端会话结束", "user", c.GetString("user"), "container", name, "ip", c.ClientIP())
 }

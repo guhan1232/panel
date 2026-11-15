@@ -31,6 +31,17 @@ func StartTerminal(cols, rows uint16) (*Terminal, error) {
 	return &Terminal{cmd: cmd, tty: tty}, nil
 }
 
+// StartExecTerminal 启动容器内交互 shell（docker exec PTY）。
+func StartExecTerminal(cols, rows uint16, ct, sh string) (*Terminal, error) {
+	cmd := exec.Command("docker", "exec", "-i", "--tty", ct, sh)
+	tty, err := pty.Start(cmd)
+	if err != nil {
+		return nil, err
+	}
+	_ = pty.Setsize(tty, &pty.Winsize{Rows: rows, Cols: cols})
+	return &Terminal{cmd: cmd, tty: tty}, nil
+}
+
 func (t *Terminal) Write(p []byte) (int, error) { return t.tty.Write(p) }
 func (t *Terminal) Read(p []byte) (int, error)  { return t.tty.Read(p) }
 

@@ -111,6 +111,8 @@ func main() {
 	// 终端为系统 shell，viewer 角色禁止
 	termGrp := protected.Group("", authSvc.RequireRole(auth.RoleAdmin, auth.RoleOperator))
 	term.Register(termGrp, db)
+	// 容器终端：docker exec 交互（同终端权限门槛）
+	term.RegisterDockerExec(termGrp)
 	// SSH 多标签终端：主机收藏 CRUD + SSH 拨号 WS（凭据加密落库）
 	term.RegisterHosts(termGrp, db, cfg)
 	term.RegisterSSH(termGrp, db, cfg)

@@ -1431,6 +1431,7 @@ func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	g.GET("/docker/compose", m.dockerComposeGet)
 	g.POST("/docker/compose", m.dockerComposeSave)
 	g.POST("/docker/compose-deploy", m.dockerComposeDeploy)
+	g.POST("/docker/compose/:name/upgrade", m.dockerComposeUpgrade)
 	g.GET("/docker/credentials", m.dockerCredentials)
 	g.PUT("/docker/credentials", m.dockerCredentialUpdate)
 	g.GET("/docker/stats", dockerStats)
@@ -2064,6 +2065,10 @@ func (m *Module) installCompose(tpl *Template, name string, p map[string]string,
 	}
 	if mirror.Docker != "" {
 		content = applyDockerMirror(content, mirror.Docker)
+	}
+	// 可选资源限额（cpu/mem 非法时忽略而非报错——高级可选项不阻断部署）
+	if validResLimit(p["cpu_limit"], p["mem_limit"]) {
+		content = applyResourceLimits(content, p["cpu_limit"], p["mem_limit"])
 	}
 	dir := m.dir(name)
 	if err := os.MkdirAll(filepath.Join(dir, "conf"), 0o755); err != nil {
