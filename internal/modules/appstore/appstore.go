@@ -193,10 +193,12 @@ var templates = []Template{
 		},
 	},
 	{
-		Key: "wordpress", Name: "WordPress", Desc: "博客/CMS（容器，内置数据库）", Kind: "compose",
+		Key: "wordpress", Name: "WordPress", Desc: "博客/CMS（容器，内置 MySQL 8，预设管理员）", Kind: "compose",
 		Params: []Param{
 			{Key: "port", Label: "宿主机端口", Def: "8080", Required: true},
 			{Key: "root_pass", Label: "数据库 root 密码", Required: true},
+			{Key: "wp_user", Label: "管理员用户名", Def: "admin", Required: true},
+			{Key: "wp_pass", Label: "管理员密码", Required: true},
 		},
 		Gen: func(p map[string]string) (string, error) {
 			port, err := portParam(p, "8080")
@@ -207,14 +209,27 @@ var templates = []Template{
 			if err != nil {
 				return "", err
 			}
+			user, err := required(p, "wp_user", "管理员用户名")
+			if err != nil {
+				return "", err
+			}
+			wpPass, err := required(p, "wp_pass", "管理员密码")
+			if err != nil {
+				return "", err
+			}
 			return fmt.Sprintf(`services:
   db:
-    image: mysql:8
+    image: mysql:8.0
     environment:
       MYSQL_ROOT_PASSWORD: %s
       MYSQL_DATABASE: wordpress
     volumes:
       - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     restart: always
   app:
     image: wordpress:latest
@@ -224,15 +239,87 @@ var templates = []Template{
       WORDPRESS_DB_HOST: db
       WORDPRESS_DB_USER: root
       WORDPRESS_DB_PASSWORD: %s
+      WORDPRESS_ADMIN_USER: %s
+      WORDPRESS_ADMIN_PASSWORD: %s
     volumes:
       - wp_data:/var/www/html
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     restart: always
 volumes:
   db_data:
   wp_data:
-`, yamlStr(pass), port, yamlStr(pass)), nil
+`, yamlStr(pass), port, yamlStr(pass), yamlStr(user), yamlStr(wpPass)), nil
+		},
+	},
+	{
+		// 官方 compose 文档 Halo + PostgreSQL 结构：
+		// https://docs.halo.run/guide/install/docker-compose（社区版镜像 halohub/halo:2）
+		Key: "halo", Name: "Halo", Desc: "博客/建站（容器，官方 compose，内置 PostgreSQL，预设管理员）", Kind: "compose",
+		Params: []Param{
+			{Key: "port", Label: "宿主机端口", Def: "8090", Required: true},
+			{Key: "db_pass", Label: "数据库密码", Required: true},
+			{Key: "admin_user", Label: "管理员用户名", Def: "admin", Required: true},
+			{Key: "admin_pass", Label: "管理员密码", Required: true},
+		},
+		Gen: func(p map[string]string) (string, error) {
+			port, err := portParam(p, "8090")
+			if err != nil {
+				return "", err
+			}
+			dbPass, err := required(p, "db_pass", "数据库密码")
+			if err != nil {
+				return "", err
+			}
+			// 管理员账号密码仅经 preset 落库 + 部署后自动向导提交（Halo 无环境变量注入）
+			if _, err := required(p, "admin_user", "管理员用户名"); err != nil {
+				return "", err
+			}
+			if _, err := required(p, "admin_pass", "管理员密码"); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf(`services:
+  halo:
+    image: halohub/halo:2
+    restart: on-failure:3
+    depends_on:
+      halodb:
+        condition: service_healthy
+    volumes:
+      - ./halo2:/root/.halo2
+    ports:
+      - %q:8090
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8090/actuator/health/readiness"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    environment:
+      - JVM_OPTS=-Xmx256m -Xms256m
+    command:
+      - --spring.r2dbc.url=r2dbc:pool:postgresql://halodb/halo
+      - --spring.r2dbc.username=halo
+      - --spring.r2dbc.password=%s
+      - --spring.sql.init.platform=postgresql
+      - --halo.external-url=http://localhost:8090/
+  halodb:
+    image: postgres:16
+    restart: on-failure:3
+    volumes:
+      - ./db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      - POSTGRES_PASSWORD=%s
+      - POSTGRES_USER=halo
+      - POSTGRES_DB=halo
+      - PGUSER=halo
+`, port, yamlStr(dbPass), yamlStr(dbPass)), nil
 		},
 	},
 	{
@@ -1001,6 +1088,8 @@ func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	g.GET("/docker/compose", m.dockerComposeGet)
 	g.POST("/docker/compose", m.dockerComposeSave)
 	g.POST("/docker/compose-deploy", m.dockerComposeDeploy)
+	g.GET("/docker/credentials", m.dockerCredentials)
+	g.PUT("/docker/credentials", m.dockerCredentialUpdate)
 	g.GET("/docker/stats", dockerStats)
 	g.GET("/docker/mirrors", m.getMirrors)
 	g.POST("/docker/mirrors", m.saveMirrors)
@@ -1571,6 +1660,11 @@ func (m *Module) install(c *gin.Context) {
 			row.Binary = tpl.Native.Binary
 		}
 	} else {
+		// 预设模板 MySQL 版本把关：内置数据库固定 MySQL 8.0 官方镜像（用户要求 8.x 以上）
+		if err := checkPresetMySQLVersion(tpl.Key); err != nil {
+			core.Err(c, 400, err.Error())
+			return
+		}
 		mirror, mirrorNote := resolveMirror(req.Mirror, "compose")
 		s, err := m.installCompose(tpl, req.Name, p, mirror)
 		if err != nil {
@@ -1578,9 +1672,32 @@ func (m *Module) install(c *gin.Context) {
 			return
 		}
 		status = s + "，镜像源: " + mirrorNote
+		// 预设凭证落库（preset 段），容器编排面板可查看/修改
+		if preset, ok := presetOf(tpl.Key, p); ok {
+			if data, jerr := json.Marshal(req.Params); jerr == nil {
+				var mm map[string]any
+				_ = json.Unmarshal(data, &mm)
+				mm["preset"] = preset
+				if b, merr := json.Marshal(mm); merr == nil {
+					row.Params = string(b)
+				}
+			}
+		}
+		// Halo：容器就绪后自动完成初始化向导（预设管理员账号密码生效）
+		if tpl.Key == "halo" {
+			go func() {
+				if err := haloAutoSetup(req.Name, p); err != nil {
+					slog.Warn("Halo 自动初始化失败（可手动访问 /system/setup 完成）", "name", req.Name, "err", err)
+				} else {
+					slog.Info("Halo 自动初始化完成", "name", req.Name)
+				}
+			}()
+		}
 	}
-	if data, jerr := json.Marshal(req.Params); jerr == nil {
-		row.Params = string(data)
+	if row.Params == "" {
+		if data, jerr := json.Marshal(req.Params); jerr == nil {
+			row.Params = string(data)
+		}
 	}
 	row.Version = req.Version
 	if err := m.db.Create(&row).Error; err != nil {

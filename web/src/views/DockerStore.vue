@@ -219,7 +219,13 @@
           <WmTable :data="apps" v-loading="loading" empty-title="还没有编排应用" empty-description="在「应用商店」部署模板，或部署自定义 Compose。">
             <WmColumn label="实例名" min-width="140"><template #default="{ row }"><b>{{ row.app.name }}</b></template></WmColumn>
             <WmColumn label="应用" width="130"><template #default="{ row }"><span class="wm-mono">{{ row.app.app_key }}</span></template></WmColumn>
-            <WmColumn label="状态" min-width="220"><template #default="{ row }"><span class="mono">{{ row.status }}</span></template></WmColumn>
+            <WmColumn label="账号密码" min-width="130">
+              <template #default="{ row }">
+                <a-button v-if="presetKeys.includes(row.app.app_key)" type="link" size="small" @click="openCreds(row)">查看账号密码</a-button>
+                <span v-else class="wm-text-muted">—</span>
+              </template>
+            </WmColumn>
+            <WmColumn label="状态" min-width="200"><template #default="{ row }"><span class="mono">{{ row.status }}</span></template></WmColumn>
             <WmColumn label="部署时间" width="160"><template #default="{ row }"><span class="wm-mono">{{ fmtTime(row.app.created_at) }}</span></template></WmColumn>
             <WmColumn label="操作" width="210" fixed="right">
               <template #default="{ row }">
@@ -341,6 +347,10 @@
           <div class="wm-form-sec__title">参数</div>
           <a-form-item v-for="p in cur?.params || []" :key="p.key" :label="p.label" style="margin-bottom: 16px">
             <a-input v-model:value="instParams[p.key]" :placeholder="p.def" :type="p.key.includes('pass') || p.key === 'password' ? 'password' : 'text'" />
+            <div v-if="p.key.includes('pass') || p.key === 'password' || /secret|token/i.test(p.key)" class="hint">
+              <a-button type="link" size="small" @click="instParams[p.key] = genPass()">随机生成</a-button>
+              <span v-if="p.required">（必填，已自动生成，可修改）</span>
+            </div>
           </a-form-item>
         </div>
       </a-form>
@@ -361,6 +371,36 @@
         <a-button @click="composeDlg = false">取消</a-button>
         <a-button type="primary" :loading="composeSaving" @click="saveCompose">保存并应用</a-button>
       </template>
+    </a-modal>
+
+    <a-modal v-model:open="credDlg" :title="`账号密码 - ${credName}`" width="640px" :footer="null">
+      <WmNotice tone="neutral" class="wm-mb-4">部署时预设的账号密码。修改密码会同步到应用内并写回面板记录；数据库密码仅更新面板记录与 compose，需重启容器生效。</WmNotice>
+      <div v-for="it in credItems" :key="it.key" class="cred-row">
+        <div class="cred-row__label"><b>{{ it.label }}</b><span v-if="it.sensitive" class="wm-text-muted">（敏感）</span></div>
+        <div class="cred-row__value">
+          <span class="wm-mono">{{ it.sensitive && !credRevealed ? '••••••••••••' : it.value }}</span>
+          <a-button type="link" size="small" @click="copyCred(it.value)">{{ it.sensitive && !credRevealed ? '显示' : '复制' }}</a-button>
+          <a-button v-if="it.sensitive" type="link" size="small" @click="credRevealed = !credRevealed">{{ credRevealed ? '隐藏' : '' }}</a-button>
+          <a-button type="link" size="small" @click="openEditCred(it)">修改</a-button>
+        </div>
+      </div>
+      <div class="cred-row" style="margin-top: 8px">
+        <div class="cred-row__label"><b>整体显示</b></div>
+        <div class="cred-row__value">
+          <a-switch v-model:checked="credRevealed" checked-children="明文" un-checked-children="打码" />
+        </div>
+      </div>
+    </a-modal>
+
+    <a-modal v-model:open="credEditDlg" title="修改密码" @ok="saveCred" ok-text="确定" cancel-text="取消">
+      <a-form layout="vertical">
+        <a-form-item :label="`${credEditItem.label}（新值）`" style="margin-bottom: 0">
+          <a-input-password v-model:value="credEditValue" placeholder="输入新密码" />
+          <div class="hint wm-mt-2">
+            <a-button type="link" size="small" @click="credEditValue = genPass()">随机生成</a-button>
+          </div>
+        </a-form-item>
+      </a-form>
     </a-modal>
 
     <a-modal v-model:open="customDlg" title="部署自定义 Compose 应用" width="860px">
@@ -466,6 +506,66 @@ const pullImageName = ref('')
 const pullOutput = ref('')
 const regForm = reactive({ registry: '', username: '', password: '' })
 const regLogining = ref(false)
+
+// ---- 预设凭证 ----
+const presetKeys = ['wordpress', 'halo', 'typecho']
+const credDlg = ref(false)
+const credName = ref('')
+const credItems = ref<any[]>([])
+const credRevealed = ref(false)
+const credEditDlg = ref(false)
+const credEditItem = ref<any>({})
+const credEditValue = ref('')
+
+// genPass 随机强密码（16 位字母数字，与后端 GenPass 字符集一致）。
+function genPass() {
+  const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789'
+  let s = ''
+  const arr = new Uint8Array(16)
+  crypto.getRandomValues(arr)
+  for (let i = 0; i < 16; i++) s += chars[arr[i] % chars.length]
+  return s
+}
+
+async function openCreds(row: any) {
+  credName.value = row.app.name
+  credRevealed.value = false
+  try {
+    const d: any = await api.get('/apps/docker/credentials', { params: { name: row.app.name, reveal: '1' } })
+    credItems.value = d.items || []
+    credDlg.value = true
+  } catch {
+    ElMessage.warning('该实例暂无预设凭证记录')
+  }
+}
+
+function openEditCred(it: any) {
+  credEditItem.value = it
+  credEditValue.value = ''
+  credEditDlg.value = true
+}
+
+async function saveCred() {
+  const v = credEditValue.value
+  if (!v) {
+    ElMessage.warning('请输入新密码')
+    return
+  }
+  try {
+    await api.put('/apps/docker/credentials', { name: credName.value, key: credEditItem.value.key, value: v }, { timeout: 120000 })
+    ElMessage.success('密码已修改并生效')
+    credEditDlg.value = false
+    // 刷新凭证显示
+    const d: any = await api.get('/apps/docker/credentials', { params: { name: credName.value, reveal: '1' } })
+    credItems.value = d.items || []
+  } catch (e: any) {
+    ElMessage.error(e?.message || '修改失败')
+  }
+}
+
+function copyCred(v: string) {
+  navigator.clipboard.writeText(v).then(() => ElMessage.success('已复制'))
+}
 
 const ctRows = computed<any[]>(() => (Array.isArray(containers.value) ? containers.value : []))
 const imgRows = computed<any[]>(() => (Array.isArray(images.value) ? images.value : []))
@@ -810,7 +910,11 @@ function openInstall(t: any) {
   instName.value = t.key
   instMirror.value = 'auto'
   Object.keys(instParams).forEach((k) => delete instParams[k])
-  for (const p of t.params || []) instParams[p.key] = p.def || ''
+  for (const p of t.params || []) {
+    // 密码类参数默认自动生成随机强密码（可手动改）
+    const isPass = /pass|password|secret|token/i.test(p.key)
+    instParams[p.key] = isPass ? genPass() : (p.def || '')
+  }
   dlg.value = true
 }
 

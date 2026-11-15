@@ -618,6 +618,14 @@ a { color: inherit; text-decoration: none; }
 .store-env > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--wm-line); font-size: 12px; }
 .store-env > div:last-child { border-bottom: 0; }
 .store-env span { color: var(--wm-ink-3); }
+/* 预设凭证展示（DockerStore 账号密码弹窗） */
+.cred-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--wm-line); font-size: 12px; }
+.cred-row:last-child { border-bottom: 0; }
+.cred-row__label { min-width: 0; }
+.cred-row__label b { font-weight: 550; }
+.cred-row__label span { color: var(--wm-ink-3); }
+.cred-row__value { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.cred-row__value .wm-mono { word-break: break-all; font-size: 12px; }
 .store-env b { font-weight: 500; }
 .store-subhead { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
 

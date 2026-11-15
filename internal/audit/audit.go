@@ -78,6 +78,7 @@ var opRules = []struct {
 	{regexp.MustCompile(`^POST /api/apps$`), "部署应用"},
 	{regexp.MustCompile(`^POST /api/apps/docker/install$`), "安装 Docker"},
 	{regexp.MustCompile(`^POST /api/apps/docker/mirrors$`), "配置 Docker 镜像源"},
+	{regexp.MustCompile(`^PUT /api/apps/docker/credentials$`), "修改容器预设密码"},
 	{regexp.MustCompile(`^POST /api/apps/sources$`), "添加仓库应用源"},
 	{regexp.MustCompile(`^POST /api/apps/[^/]+/start$`), "启动应用"},
 	{regexp.MustCompile(`^POST /api/apps/[^/]+/stop$`), "停止应用"},
