@@ -2,7 +2,7 @@
 
 > 单二进制 Go + Vue3 的 Linux 服务器管理面板：一套面板覆盖网站、数据库、Docker、终端、证书、防火墙与多节点运维，配套 Android APP 随身管理。默认 HTTPS、安全入口保护、全量写操作审计，小内存服务器开箱即轻量。
 
-![Version](https://img.shields.io/badge/version-0.41.0-blue) ![Go](https://img.shields.io/badge/Go-1.26-00ADD8) ![License](https://img.shields.io/badge/license-MIT-green)
+![Version](https://img.shields.io/badge/version-0.41.0-blue) ![Go](https://img.shields.io/badge/Go-1.26-00ADD8) ![License](https://img.shields.io/badge/license-GPL--v3-blue)
 
 **仓库**：<https://cnb.cool/hanyuxin/panel> · 文档：[开放 API](docs/API.md) · [MCP](docs/MCP.md) · [脚本应用](docs/SCRIPT-REPO.md) · [APP 设计](docs/APP.md)
 
@@ -135,4 +135,4 @@ PANEL_USER=<用户> PANEL_PASS=<密码> bash scripts/smoke.sh
 
 ## License
 
-[MIT](LICENSE)
+[GPL-3.0](LICENSE)
