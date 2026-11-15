@@ -148,24 +148,25 @@ func (m *Module) dockerCredentialUpdate(c *gin.Context) {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	syncCredentialInCompose(m.composeFile(row.Name), preset)
+	syncCredentialInCompose(m.composeFile(row.Name), row.Params, preset)
 	slog.Info("预设凭证已修改", "app", row.Name, "key", req.Key)
 	core.OK(c, gin.H{"ok": true, "applied": true})
 }
 
-// syncCredentialInCompose compose 内同值替换（仅当前凭证旧值出现在引号内时）。
-// 保存 compose 已是字面值，直接整体替换即可；up -d 在保存接口执行（凭证接口不重建容器）。
-func syncCredentialInCompose(file string, preset map[string]PresetItem) {
+// syncCredentialInCompose compose 内同步替换所有预设凭证的旧值（旧值来自 Params 原始 JSON）。
+// 保存 compose 后 up -d 由调用方执行（凭证接口按需触发重建容器）。
+func syncCredentialInCompose(file, oldParamsJSON string, preset map[string]PresetItem) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return
 	}
+	oldPreset := presetFromParams(oldParamsJSON)
 	content := string(data)
-	for _, it := range preset {
-		if it.Value == "" {
-			continue
+	for k, old := range oldPreset {
+		if old.Value == "" || old.Value == preset[k].Value {
+			continue // 未变化的凭证不动
 		}
-		content = strings.ReplaceAll(content, `"******"`, `"`+it.Value+`"`)
+		content = strings.ReplaceAll(content, `"`+old.Value+`"`, `"`+preset[k].Value+`"`)
 	}
 	_ = os.WriteFile(file, []byte(content), 0o644)
 }
