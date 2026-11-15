@@ -158,12 +158,12 @@ var templates = []Template{
   nginx:
     image: nginx:stable
     ports:
-      - %q:80
+      - %q
     volumes:
       - ./conf:/etc/nginx/conf.d:ro
       - ./www:/usr/share/nginx/html:ro
     restart: always
-`, port), nil
+`, port+":80"), nil
 		},
 	},
 	{
@@ -185,11 +185,11 @@ var templates = []Template{
   redis:
     image: redis:7-alpine
     ports:
-      - %q:6379
+      - %q
 %s    volumes:
       - ./data:/data
     restart: always
-`, port, cmd), nil
+`, port+":6379", cmd), nil
 		},
 	},
 	{
@@ -234,7 +234,7 @@ var templates = []Template{
   app:
     image: wordpress:latest
     ports:
-      - %q:80
+      - %q
     environment:
       WORDPRESS_DB_HOST: db
       WORDPRESS_DB_USER: root
@@ -250,7 +250,7 @@ var templates = []Template{
 volumes:
   db_data:
   wp_data:
-`, yamlStr(pass), port, yamlStr(pass), yamlStr(user), yamlStr(wpPass)), nil
+`, yamlStr(pass), port+":80", yamlStr(pass), yamlStr(user), yamlStr(wpPass)), nil
 		},
 	},
 	{
@@ -286,7 +286,7 @@ volumes:
     restart: always
     command: --log-dir /app/logs
     ports:
-      - %q:3000
+      - %q
     volumes:
       - ./data:/data
       - ./logs:/app/logs
@@ -324,7 +324,7 @@ volumes:
       interval: 10s
       timeout: 5s
       retries: 5
-`, port, yamlStr(dbPass), yamlStr(redisPass), yamlStr(sessionSecret), yamlStr(redisPass), yamlStr(dbPass)), nil
+`, port+":3000", yamlStr(dbPass), yamlStr(redisPass), yamlStr(sessionSecret), yamlStr(redisPass), yamlStr(dbPass)), nil
 		},
 	},
 	{
@@ -368,7 +368,7 @@ volumes:
     image: weishaw/sub2api:latest
     restart: unless-stopped
     ports:
-      - %q:8080
+      - %q
     volumes:
       - ./data:/app/data
     environment:
@@ -417,7 +417,7 @@ volumes:
     volumes:
       - ./redis_data:/data
     command: ["redis-server", "--save", "60", "1", "--appendonly", "yes"]
-`, port, yamlStr(dbPass), yamlStr(adminEmail), yamlStr(adminPass), yamlStr(jwtSecret), yamlStr(totpKey), yamlStr(dbPass)), nil
+`, port+":8080", yamlStr(dbPass), yamlStr(adminEmail), yamlStr(adminPass), yamlStr(jwtSecret), yamlStr(totpKey), yamlStr(dbPass)), nil
 		},
 	},
 	{
@@ -448,7 +448,7 @@ volumes:
     container_name: %s-discuz-web
     restart: always
     ports:
-      - %q:80
+      - %q
     environment:
       - SERVER_NAME=:80
       - PUID=1000
@@ -475,7 +475,7 @@ volumes:
   db_data:
   caddy_data:
   caddy_config:
-`, nameOf(p), port, nameOf(p), yamlStr(rootPass), yamlStr(dbPass)), nil
+`, nameOf(p), port+":80", nameOf(p), yamlStr(rootPass), yamlStr(dbPass)), nil
 		},
 	},
 	{
@@ -527,7 +527,7 @@ volumes:
       - FLARUM_ADMIN_PASS=%s
       - FLARUM_ADMIN_MAIL=%s
     ports:
-      - %q:8888
+      - %q
     depends_on:
       - mariadb
   mariadb:
@@ -543,7 +543,7 @@ volumes:
       - db_data:/var/lib/mysql
 volumes:
   db_data:
-`, nameOf(p), port, yamlStr(dbPass), yamlStr(adminUser), yamlStr(adminPass), yamlStr(adminMail), port, nameOf(p), yamlStr(dbPass), yamlStr(dbPass)), nil
+`, nameOf(p), port+":8888", yamlStr(dbPass), yamlStr(adminUser), yamlStr(adminPass), yamlStr(adminMail), port+":8888", nameOf(p), yamlStr(dbPass), yamlStr(dbPass)), nil
 		},
 	},
 	{
@@ -585,7 +585,7 @@ volumes:
     container_name: %s-adguardhome
     restart: unless-stopped
     ports:
-      - %q:3000/tcp
+      - %q
       - "53:53/tcp"
       - "53:53/udp"
       - "67:67/udp"
@@ -593,7 +593,7 @@ volumes:
     volumes:
       - ./work:/opt/adguardhome/work
       - ./conf:/opt/adguardhome/conf
-`, nameOf(p), port), nil
+`, nameOf(p), port+":3000/tcp"), nil
 		},
 	},
 	{
@@ -632,7 +632,7 @@ volumes:
     volumes:
       - ./halo2:/root/.halo2
     ports:
-      - %q:8090
+      - %q
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8090/actuator/health/readiness"]
       interval: 30s
@@ -662,7 +662,7 @@ volumes:
       - POSTGRES_USER=halo
       - POSTGRES_DB=halo
       - PGUSER=halo
-`, port, yamlStr(dbPass), yamlStr(dbPass)), nil
+`, port+":8090", yamlStr(dbPass), yamlStr(dbPass)), nil
 		},
 	},
 	{
@@ -684,13 +684,13 @@ volumes:
   postgres:
     image: postgres:16
     ports:
-      - %q:5432
+      - %q
     environment:
       POSTGRES_PASSWORD: %s
     volumes:
       - ./data:/var/lib/postgresql/data
     restart: always
-`, port, yamlStr(pass)), nil
+`, port+":5432", yamlStr(pass)), nil
 		},
 	},
 	{
@@ -717,14 +717,14 @@ volumes:
   mongodb:
     image: mongo:7
     ports:
-      - %q:27017
+      - %q
     environment:
       MONGO_INITDB_ROOT_USERNAME: %s
       MONGO_INITDB_ROOT_PASSWORD: %s
     volumes:
       - ./data:/data/db
     restart: always
-`, port, yamlStr(user), yamlStr(pass)), nil
+`, port+":27017", yamlStr(user), yamlStr(pass)), nil
 		},
 	},
 	{
@@ -746,10 +746,10 @@ volumes:
   memcached:
     image: memcached:alpine
     ports:
-      - %q:11211
+      - %q
     command: ["-m", "%s"]
     restart: always
-`, port, mem), nil
+`, port+":11211", mem), nil
 		},
 	},
 	{
@@ -781,15 +781,15 @@ volumes:
   rabbitmq:
     image: rabbitmq:3-management
     ports:
-      - %q:5672
-      - %q:15672
+      - %q
+      - %q
     environment:
       RABBITMQ_DEFAULT_USER: %s
       RABBITMQ_DEFAULT_PASS: %s
     volumes:
       - ./data:/var/lib/rabbitmq
     restart: always
-`, amqp, mgmt, yamlStr(user), yamlStr(pass)), nil
+`, amqp+":5672", mgmt+":15672", yamlStr(user), yamlStr(pass)), nil
 		},
 	},
 	{
@@ -804,12 +804,12 @@ volumes:
   portainer:
     image: portainer/portainer-ce:latest
     ports:
-      - %q:9443
+      - %q
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data:/data
     restart: always
-`, port), nil
+`, port+":9443"), nil
 		},
 	},
 	{
@@ -824,11 +824,11 @@ volumes:
   uptime-kuma:
     image: louislam/uptime-kuma:latest
     ports:
-      - %q:3001
+      - %q
     volumes:
       - ./data:/app/data
     restart: always
-`, port), nil
+`, port+":3001"), nil
 		},
 	},
 	{
@@ -850,12 +850,12 @@ volumes:
   phpmyadmin:
     image: phpmyadmin:latest
     ports:
-      - %q:80
+      - %q
     environment:
       PMA_HOST: %s
       PMA_ARBITRARY: "1"
     restart: always
-`, port, yamlStr(host)), nil
+`, port+":80", yamlStr(host)), nil
 		},
 	},
 	{
@@ -870,11 +870,11 @@ volumes:
   grafana:
     image: grafana/grafana:latest
     ports:
-      - %q:3000
+      - %q
     volumes:
       - ./data:/var/lib/grafana
     restart: always
-`, port), nil
+`, port+":3000"), nil
 		},
 	},
 	{
@@ -889,11 +889,11 @@ volumes:
   vaultwarden:
     image: vaultwarden/server:latest
     ports:
-      - %q:80
+      - %q
     volumes:
       - ./data:/data
     restart: always
-`, port), nil
+`, port+":80"), nil
 		},
 	},
 	{
@@ -3396,3 +3396,6 @@ func parseGitHubVersionTags(data []byte) []string {
 	sort.Slice(out, func(i, j int) bool { return verLess(out[j], out[i]) })
 	return out
 }
+
+// AllTemplates 导出内置模板（测试/校验工具用；不暴露 Gen 内部细节以外的引用变更）。
+func AllTemplates() []Template { return templates }
