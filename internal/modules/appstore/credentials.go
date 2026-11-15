@@ -181,7 +181,11 @@ func (m *Module) applyCredentialChange(row AppInst, key, value string) error {
 		return haloChangePass(row.Name, key, value)
 	case "typecho":
 		return m.typechoChangePass(row.Name, key, value)
-	case "ghost", "uptime-kuma", "grafana", "rabbitmq", "mongodb", "postgresql", "redis":
+	case "flarum":
+		return m.flarumChangePass(row.Name, key, value)
+	case "ddns-go":
+		return ddnsChangePass(row.Name, key, value)
+	case "sub2api", "new-api", "discuz", "adguardhome", "ghost", "uptime-kuma", "grafana", "rabbitmq", "mongodb", "postgresql", "redis":
 		return fmt.Errorf("该应用暂不支持面板内改密，请在应用内修改后同步更新面板记录")
 	default:
 		return fmt.Errorf("该应用不支持面板内改密")
@@ -273,6 +277,9 @@ func (m *Module) typechoChangePass(name, key, value string) error {
 // escapeSQL 单引号转义（密码哈希为 base64 字符集，仅 ' 需处理）。
 func escapeSQL(s string) string { return strings.ReplaceAll(s, "'", "''") }
 
+// nameOf Gen 内取实例名（installCompose 注入 p["__name"]）。
+func nameOf(p map[string]string) string { return p["__name"] }
+
 // ---- 部署期预设 ----
 
 // presetOf 预设模板凭证快照：key → 面板展示项。部署时随 Params 落库。
@@ -299,6 +306,28 @@ func presetOf(appKey string, p map[string]string) (map[string]PresetItem, bool) 
 		add(out, "admin_user", "管理员账号", p["admin_user"], false)
 		add(out, "admin_pass", "管理员密码", p["admin_pass"], true)
 		add(out, "db_pass", "数据库 root 密码", p["root_pass"], true)
+		return out, len(out) > 0
+	case "new-api":
+		add(out, "db_pass", "数据库密码", p["db_pass"], true)
+		add(out, "redis_pass", "Redis 密码", p["redis_pass"], true)
+		add(out, "session_secret", "会话密钥", p["session_secret"], true)
+		return out, len(out) > 0
+	case "sub2api":
+		add(out, "admin_email", "管理员邮箱（登录名）", p["admin_email"], false)
+		add(out, "admin_pass", "管理员密码", p["admin_pass"], true)
+		add(out, "db_pass", "数据库密码", p["db_pass"], true)
+		add(out, "jwt_secret", "JWT 密钥", p["jwt_secret"], true)
+		return out, len(out) > 0
+	case "discuz":
+		add(out, "db_root_pass", "数据库 root 密码", p["db_root_pass"], true)
+		add(out, "db_user", "数据库用户", "discuz", false)
+		add(out, "db_pass", "数据库用户密码", p["db_pass"], true)
+		return out, len(out) > 0
+	case "flarum":
+		add(out, "admin_user", "管理员账号", p["admin_user"], false)
+		add(out, "admin_pass", "管理员密码", p["admin_pass"], true)
+		add(out, "admin_mail", "管理员邮箱", p["admin_mail"], false)
+		add(out, "db_pass", "数据库密码", p["db_pass"], true)
 		return out, len(out) > 0
 	}
 	return nil, false
@@ -373,6 +402,58 @@ func urlEncode(s string) string {
 	s = strings.ReplaceAll(s, "%", "%25")
 	s = strings.ReplaceAll(s, "+", "%2B")
 	return s
+}
+
+// ---- 更多应用改密 ----
+
+// flarumChangePass Flarum：密码为 PHP password_hash（bcrypt）。
+// 在 flarum 容器内生成哈希（官方镜像自带 php），再经 MariaDB 容器写库。
+func (m *Module) flarumChangePass(name, key, value string) error {
+	if key != "admin_pass" {
+		return fmt.Errorf("仅支持修改管理员密码")
+	}
+	ct := mainContainer(name, "flarum")
+	php := fmt.Sprintf(`echo password_hash(%q, PASSWORD_DEFAULT);`, value)
+	out, _, err := execx.Run("appstore", 60*time.Second, "docker", "exec", ct, "php", "-r", php)
+	if err != nil {
+		return fmt.Errorf("生成哈希失败: %s", tailOf(out))
+	}
+	hash := strings.TrimSpace(out)
+	if len(hash) < 40 {
+		return fmt.Errorf("生成哈希失败")
+	}
+	// 数据库用户密码取 preset（预设 db_pass；被用户改过则以 preset 为准）
+	var row AppInst
+	_ = m.db.Where("name = ?", name).First(&row).Error
+	dbPass := "flarum"
+	if it, ok := presetFromParams(row.Params)["db_pass"]; ok && it.Value != "" {
+		dbPass = it.Value
+	}
+	dbCT := mainContainer(name, "mariadb")
+	sql := fmt.Sprintf("UPDATE users SET password='%s' WHERE id=1;", hash)
+	out2, _, err := execx.Run("appstore", 60*time.Second, "docker", "exec", dbCT,
+		"mariadb", "-uflarum", "-p"+dbPass, "flarum", "-e", sql)
+	if err != nil {
+		return fmt.Errorf("执行 SQL 失败: %s", tailOf(out2))
+	}
+	return nil
+}
+
+// ddnsChangePass ddns-go：官方 -resetPassword 命令（容器内执行后重启）。
+func ddnsChangePass(name, key, value string) error {
+	if key != "web_pass" {
+		return fmt.Errorf("仅支持修改 Web 密码")
+	}
+	ct := mainContainer(name, "ddns-go")
+	out, _, err := execx.Run("appstore", 60*time.Second, "docker", "exec", ct,
+		"./ddns-go", "-resetPassword", value)
+	if err != nil {
+		return fmt.Errorf("重置失败: %s", tailOf(out))
+	}
+	if _, _, err := execx.Run("appstore", 30*time.Second, "docker", "restart", ct); err != nil {
+		return fmt.Errorf("重置命令已执行但重启容器失败，请手动重启生效")
+	}
+	return nil
 }
 
 // bcryptHash 生成 Halo 存储格式密码哈希：{bcrypt}$2a$10$...（DefaultCost=10）。

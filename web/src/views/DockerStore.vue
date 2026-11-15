@@ -508,7 +508,7 @@ const regForm = reactive({ registry: '', username: '', password: '' })
 const regLogining = ref(false)
 
 // ---- 预设凭证 ----
-const presetKeys = ['wordpress', 'halo', 'typecho']
+const presetKeys = ['wordpress', 'halo', 'typecho', 'new-api', 'sub2api', 'discuz', 'flarum']
 const credDlg = ref(false)
 const credName = ref('')
 const credItems = ref<any[]>([])

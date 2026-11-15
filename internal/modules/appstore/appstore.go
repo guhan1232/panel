@@ -254,6 +254,349 @@ volumes:
 		},
 	},
 	{
+		// 官方 README/compose：https://github.com/QuantumNous/new-api（calciumion/new-api）
+		// 首次访问控制台注册的用户自动成为管理员；数据库与 Redis 密码预设
+		Key: "new-api", Name: "New API", Desc: "AI 网关/大模型接口分发（容器，内置 PostgreSQL+Redis，预设连接密码）", Kind: "compose",
+		Params: []Param{
+			{Key: "port", Label: "宿主机端口", Def: "3000", Required: true},
+			{Key: "db_pass", Label: "数据库密码", Required: true},
+			{Key: "redis_pass", Label: "Redis 密码", Required: true},
+			{Key: "session_secret", Label: "会话密钥", Required: true},
+		},
+		Gen: func(p map[string]string) (string, error) {
+			port, err := portParam(p, "3000")
+			if err != nil {
+				return "", err
+			}
+			dbPass, err := required(p, "db_pass", "数据库密码")
+			if err != nil {
+				return "", err
+			}
+			redisPass, err := required(p, "redis_pass", "Redis 密码")
+			if err != nil {
+				return "", err
+			}
+			sessionSecret, err := required(p, "session_secret", "会话密钥")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf(`services:
+  new-api:
+    image: calciumion/new-api:latest
+    restart: always
+    command: --log-dir /app/logs
+    ports:
+      - %q:3000
+    volumes:
+      - ./data:/data
+      - ./logs:/app/logs
+    environment:
+      - SQL_DSN=postgresql://postgres:%s@postgres:5432/new-api
+      - REDIS_CONN_STRING=redis://:%s@redis:6379
+      - SESSION_SECRET=%s
+      - TZ=Asia/Shanghai
+      - ERROR_LOG_ENABLED=true
+      - BATCH_UPDATE_ENABLED=true
+    depends_on:
+      - redis
+      - postgres
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/api/status | grep -o '\"success\":\\s*true' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: ["redis-server", "--requirepass", %s]
+  postgres:
+    image: postgres:15
+    restart: always
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=%s
+      - POSTGRES_USER=postgres
+      - POSTGRES_DB=new-api
+      - PGUSER=postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+`, port, yamlStr(dbPass), yamlStr(redisPass), yamlStr(sessionSecret), yamlStr(redisPass), yamlStr(dbPass)), nil
+		},
+	},
+	{
+		// 官方 deploy/docker-compose.local.yml：https://github.com/Wei-Shaw/sub2api
+		// ADMIN_EMAIL/ADMIN_PASSWORD 首启自动创建管理员；JWT/TOTP key 随机生成固定保存
+		Key: "sub2api", Name: "Sub2API", Desc: "AI 订阅转 API 中转（Claude/OpenAI/Gemini/Grok，容器，内置 PostgreSQL+Redis，预设管理员）", Kind: "compose",
+		Params: []Param{
+			{Key: "port", Label: "宿主机端口", Def: "8080", Required: true},
+			{Key: "admin_email", Label: "管理员邮箱（登录名）", Required: true},
+			{Key: "admin_pass", Label: "管理员密码（8-72 位）", Required: true},
+			{Key: "db_pass", Label: "数据库密码", Required: true},
+			{Key: "jwt_secret", Label: "JWT 密钥", Required: true},
+		},
+		Gen: func(p map[string]string) (string, error) {
+			port, err := portParam(p, "8080")
+			if err != nil {
+				return "", err
+			}
+			adminEmail, err := required(p, "admin_email", "管理员邮箱")
+			if err != nil {
+				return "", err
+			}
+			adminPass, err := required(p, "admin_pass", "管理员密码")
+			if err != nil {
+				return "", err
+			}
+			dbPass, err := required(p, "db_pass", "数据库密码")
+			if err != nil {
+				return "", err
+			}
+			jwtSecret, err := required(p, "jwt_secret", "JWT 密钥")
+			if err != nil {
+				return "", err
+			}
+			totpKey := p["totp_key"]
+			if totpKey == "" {
+				totpKey = GenPass() + GenPass() // 32 位
+			}
+			return fmt.Sprintf(`services:
+  sub2api:
+    image: weishaw/sub2api:latest
+    restart: unless-stopped
+    ports:
+      - %q:8080
+    volumes:
+      - ./data:/app/data
+    environment:
+      - AUTO_SETUP=true
+      - SERVER_HOST=0.0.0.0
+      - SERVER_PORT=8080
+      - TZ=Asia/Shanghai
+      - DATABASE_HOST=postgres
+      - DATABASE_PORT=5432
+      - DATABASE_USER=sub2api
+      - DATABASE_PASSWORD=%s
+      - DATABASE_DBNAME=sub2api
+      - DATABASE_SSLMODE=disable
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - ADMIN_EMAIL=%s
+      - ADMIN_PASSWORD=%s
+      - JWT_SECRET=%s
+      - JWT_EXPIRE_HOUR=24
+      - TOTP_ENCRYPTION_KEY=%s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    volumes:
+      - ./postgres_data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_USER=sub2api
+      - POSTGRES_PASSWORD=%s
+      - POSTGRES_DB=sub2api
+      - PGDATA=/var/lib/postgresql/data
+      - TZ=Asia/Shanghai
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sub2api -d sub2api"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    volumes:
+      - ./redis_data:/data
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "yes"]
+`, port, yamlStr(dbPass), yamlStr(adminEmail), yamlStr(adminPass), yamlStr(jwtSecret), yamlStr(totpKey), yamlStr(dbPass)), nil
+		},
+	},
+	{
+		// https://github.com/Izumiko/discuz-docker（FrankenPHP+Caddy 一体镜像）
+		// 首次访问 Web 安装向导：数据库参数预设（host=discuz-db 名=discuz 用户=discuz）
+		Key: "discuz", Name: "Discuz! X5", Desc: "论坛/CMS（容器，FrankenPHP+Caddy，内置 MariaDB，预设数据库）", Kind: "compose",
+		Params: []Param{
+			{Key: "port", Label: "宿主机端口", Def: "8880", Required: true},
+			{Key: "db_root_pass", Label: "数据库 root 密码", Required: true},
+			{Key: "db_pass", Label: "数据库用户密码", Required: true},
+		},
+		Gen: func(p map[string]string) (string, error) {
+			port, err := portParam(p, "8880")
+			if err != nil {
+				return "", err
+			}
+			rootPass, err := required(p, "db_root_pass", "数据库 root 密码")
+			if err != nil {
+				return "", err
+			}
+			dbPass, err := required(p, "db_pass", "数据库用户密码")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf(`services:
+  discuz-web:
+    image: izumiko/discuz:latest
+    container_name: %s-discuz-web
+    restart: always
+    ports:
+      - %q:80
+    environment:
+      - SERVER_NAME=:80
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./www:/app/public
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - discuz-db
+  discuz-db:
+    image: mariadb:10
+    container_name: %s-discuz-db
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: %s
+      MARIADB_DATABASE: discuz
+      MARIADB_USER: discuz
+      MARIADB_PASSWORD: %s
+    volumes:
+      - db_data:/var/lib/mysql
+volumes:
+  db_data:
+  caddy_data:
+  caddy_config:
+`, nameOf(p), port, nameOf(p), yamlStr(rootPass), yamlStr(dbPass)), nil
+		},
+	},
+	{
+		// https://github.com/mondediefr/docker-flarum（FLARUM_ADMIN_* 首装自动建管理员）
+		Key: "flarum", Name: "Flarum", Desc: "轻量论坛（容器，内置 MariaDB，预设管理员）", Kind: "compose",
+		Params: []Param{
+			{Key: "port", Label: "宿主机端口", Def: "8888", Required: true},
+			{Key: "admin_user", Label: "管理员用户名", Def: "admin", Required: true},
+			{Key: "admin_pass", Label: "管理员密码（≥8 位）", Required: true},
+			{Key: "admin_mail", Label: "管理员邮箱", Required: true},
+			{Key: "db_pass", Label: "数据库密码", Required: true},
+		},
+		Gen: func(p map[string]string) (string, error) {
+			port, err := portParam(p, "8888")
+			if err != nil {
+				return "", err
+			}
+			adminUser, err := required(p, "admin_user", "管理员用户名")
+			if err != nil {
+				return "", err
+			}
+			adminPass, err := required(p, "admin_pass", "管理员密码")
+			if err != nil {
+				return "", err
+			}
+			adminMail, err := required(p, "admin_mail", "管理员邮箱")
+			if err != nil {
+				return "", err
+			}
+			dbPass, err := required(p, "db_pass", "数据库密码")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf(`services:
+  flarum:
+    image: mondedie/flarum:stable
+    container_name: %s-flarum
+    restart: unless-stopped
+    environment:
+      - DEBUG=false
+      - FORUM_URL=http://localhost:%s
+      - DB_HOST=mariadb
+      - DB_NAME=flarum
+      - DB_USER=flarum
+      - DB_PASS=%s
+      - DB_PREF=flarum_
+      - DB_PORT=3306
+      - FLARUM_ADMIN_USER=%s
+      - FLARUM_ADMIN_PASS=%s
+      - FLARUM_ADMIN_MAIL=%s
+    ports:
+      - %q:8888
+    depends_on:
+      - mariadb
+  mariadb:
+    image: mariadb:10.5
+    container_name: %s-mariadb
+    restart: unless-stopped
+    environment:
+      - MYSQL_ROOT_PASSWORD=%s
+      - MYSQL_DATABASE=flarum
+      - MYSQL_USER=flarum
+      - MYSQL_PASSWORD=%s
+    volumes:
+      - db_data:/var/lib/mysql
+volumes:
+  db_data:
+`, nameOf(p), port, yamlStr(dbPass), yamlStr(adminUser), yamlStr(adminPass), yamlStr(adminMail), port, nameOf(p), yamlStr(dbPass), yamlStr(dbPass)), nil
+		},
+	},
+	{
+		// https://github.com/jeessy2/ddns-go（--net=host 保 UDP 直连 IPv6；Web :9876 初始化）
+		Key: "ddns-go", Name: "ddns-go", Desc: "DDNS 动态域名（多服务商，host 网络直连 IPv6）", Kind: "compose",
+		Params: []Param{{Key: "interval", Label: "同步间隔（秒）", Def: "300", Required: false}},
+		Gen: func(p map[string]string) (string, error) {
+			interval := p["interval"]
+			if interval == "" {
+				interval = "300"
+			}
+			if _, err := strconv.Atoi(interval); err != nil {
+				return "", fmt.Errorf("同步间隔非法: %s", interval)
+			}
+			return fmt.Sprintf(`services:
+  ddns-go:
+    image: jeessy/ddns-go:latest
+    container_name: %s-ddns-go
+    restart: always
+    network_mode: host
+    volumes:
+      - ./root:/root
+    command: ["-f", %q]
+`, nameOf(p), interval), nil
+		},
+	},
+	{
+		// https://adguard-dns.io/kb/adguard-home/docker/（53 DNS + 3000 管理页）
+		Key: "adguardhome", Name: "AdGuard Home", Desc: "全网广告过滤/DNS 服务器（容器，内置 Web 管理台）", Kind: "compose",
+		Params: []Param{{Key: "web_port", Label: "管理台端口", Def: "3000", Required: true}},
+		Gen: func(p map[string]string) (string, error) {
+			port, err := portOf(p, "web_port", "3000")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf(`services:
+  adguardhome:
+    image: adguard/adguardhome:latest
+    container_name: %s-adguardhome
+    restart: unless-stopped
+    ports:
+      - %q:3000/tcp
+      - "53:53/tcp"
+      - "53:53/udp"
+      - "67:67/udp"
+      - "68:68/udp"
+    volumes:
+      - ./work:/opt/adguardhome/work
+      - ./conf:/opt/adguardhome/conf
+`, nameOf(p), port), nil
+		},
+	},
+	{
 		// 官方 compose 文档 Halo + PostgreSQL 结构：
 		// https://docs.halo.run/guide/install/docker-compose（社区版镜像 halohub/halo:2）
 		Key: "halo", Name: "Halo", Desc: "博客/建站（容器，官方 compose，内置 PostgreSQL，预设管理员）", Kind: "compose",
@@ -1711,6 +2054,10 @@ func (m *Module) install(c *gin.Context) {
 // ---- compose 安装 ----
 
 func (m *Module) installCompose(tpl *Template, name string, p map[string]string, mirror MirrorDef) (string, error) {
+	if p == nil {
+		p = map[string]string{}
+	}
+	p["__name"] = name // 模板内可用实例名（container_name 前缀等）
 	content, err := tpl.Gen(p)
 	if err != nil {
 		return "", err
