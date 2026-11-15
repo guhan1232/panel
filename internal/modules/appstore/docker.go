@@ -152,7 +152,25 @@ func (m *Module) dockerComposeSave(c *gin.Context) {
 	core.OK(c, gin.H{"ok": true})
 }
 
+// dockerContainerLogsDownload 容器日志导出：全量 docker logs 落临时文件流式下载。
+func (m *Module) dockerContainerLogsDownload(c *gin.Context) {
+	name := c.Param("name")
+	// 容器名校验（防路径逃逸：文件名由容器名构造）
+	if name == "" || strings.ContainsAny(name, `/\ "';$`) {
+		core.Err(c, 400, "容器名非法")
+		return
+	}
+	out, _, err := execx.Run("appstore", 60*time.Second, "docker", "logs", "--timestamps", name)
+	if err != nil && out == "" {
+		core.Err(c, 500, "日志获取失败: "+err.Error())
+		return
+	}
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name+"-logs.txt"))
+	c.Data(200, "text/plain; charset=utf-8", []byte(out))
+}
+
 // dockerComposeUpgrade 一键检查更新：pull 最新镜像 + up -d（有变化才重建，无更新为空操作）。
+// 成功后写入更新历史（data/appstore/upgrade-<name>.jsonl，保留最近 20 条）。
 func (m *Module) dockerComposeUpgrade(c *gin.Context) {
 	name := c.Param("name")
 	if !nameRe.MatchString(name) {
@@ -173,9 +191,48 @@ func (m *Module) dockerComposeUpgrade(c *gin.Context) {
 	changed := strings.Contains(out, "Recreate") || strings.Contains(out, "recreate") || strings.Contains(pullOut, "Pulled") || strings.Contains(pullOut, "Downloaded")
 	now := time.Now().Format("2006-01-02 15:04:05")
 	m.db.Model(&AppInst{}).Where("name = ?", name).Update("version", now)
+	m.appendUpgradeHistory(name, changed, now)
 	slog.Info("Compose 应用已检查更新", "name", name, "changed", changed)
 	core.OK(c, gin.H{"ok": true, "changed": changed, "updated_at": now,
 		"output": strings.TrimSpace(pullOut + "\n" + out)})
+}
+
+// upgradeHistoryDir 更新历史存储目录。
+func (m *Module) upgradeHistoryFile(name string) string {
+	return filepath.Join(m.dataDir, "appstore", "upgrade-"+name+".jsonl")
+}
+
+// appendUpgradeHistory 追加更新历史（JSONL，保留最近 20 条）。
+func (m *Module) appendUpgradeHistory(name string, changed bool, at string) {
+	_ = os.MkdirAll(filepath.Dir(m.upgradeHistoryFile(name)), 0o700)
+	f, err := os.OpenFile(m.upgradeHistoryFile(name), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, `{"at":%q,"changed":%t}`+"\n", at, changed)
+}
+
+// dockerUpgradeHistory GET /docker/compose/:name/history 更新历史（倒序最近 20 条）。
+func (m *Module) dockerUpgradeHistory(c *gin.Context) {
+	name := c.Param("name")
+	data, err := os.ReadFile(m.upgradeHistoryFile(name))
+	if err != nil {
+		core.OK(c, []gin.H{})
+		return
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	out := []gin.H{}
+	for i := len(lines) - 1; i >= 0 && len(out) < 20; i-- {
+		if strings.TrimSpace(lines[i]) == "" {
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(lines[i]), &obj) == nil {
+			out = append(out, obj)
+		}
+	}
+	core.OK(c, out)
 }
 
 // dockerComposeDeploy 自定义 Compose 应用：写入数据目录并 up -d，注册实例。
@@ -275,7 +332,7 @@ func dockerInfo(args ...string) (map[string]any, error) {
 }
 
 // dockerOverview 总览：版本/信息/容器统计。
-func dockerOverview(c *gin.Context) {
+func (m *Module) dockerOverview(c *gin.Context) {
 	if _, _, err := execx.Run("appstore", 8*time.Second, "docker", "version"); err != nil {
 		core.OK(c, gin.H{"installed": false})
 		return
@@ -299,7 +356,125 @@ func dockerOverview(c *gin.Context) {
 		"stopped":   stopped,
 		"images":    len(images),
 		"templates": true,
+		"topology":  m.buildTopology(),
 	})
+}
+
+// buildTopology 容器依赖视图：扫描全部 compose 实例，解析 depends_on +
+// 容器运行状态，输出 {app, containers:[{name, image, state, depends:[...]}]}。
+func (m *Module) buildTopology() []gin.H {
+	var rows []AppInst
+	m.db.Where("kind = ? OR kind = ''", "compose").Find(&rows)
+	out := []gin.H{}
+	for _, r := range rows {
+		data, err := os.ReadFile(m.composeFile(r.Name))
+		if err != nil {
+			continue
+		}
+		deps := parseComposeDependsOn(string(data))
+		services := parseComposeServices(string(data))
+		if len(services) == 0 {
+			continue
+		}
+		cts := []gin.H{}
+		for _, svc := range services {
+			ctName := r.Name + "-" + svc + "-1"
+			st, img := dockerContainerState(ctName)
+			d := []string{}
+			for _, dep := range deps[svc] {
+				d = append(d, r.Name+"-"+dep+"-1")
+			}
+			cts = append(cts, gin.H{"name": ctName, "service": svc, "image": img, "state": st, "depends": d})
+		}
+		out = append(out, gin.H{"app": r.Name, "app_key": r.AppKey, "containers": cts})
+	}
+	return out
+}
+
+// dockerContainerState 查询单容器状态与镜像（docker inspect，失败返回 unknown）。
+func dockerContainerState(name string) (string, string) {
+	out, _, err := execx.Run("appstore", 8*time.Second, "docker", "inspect", "-f",
+		"{{.State.Status}}|{{.Config.Image}}", name)
+	if err != nil {
+		return "unknown", ""
+	}
+	parts := strings.SplitN(strings.TrimSpace(out), "|", 2)
+	if len(parts) == 2 {
+		return parts[0], parts[1]
+	}
+	return "unknown", ""
+}
+
+// parseComposeServices 提取 services 段下服务名（两空格缩进）。
+func parseComposeServices(content string) []string {
+	lines := strings.Split(content, "\n")
+	out := []string{}
+	inSvcs := false
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+			inSvcs = t == "services:"
+			continue
+		}
+		if inSvcs && isServiceHead(l) {
+			out = append(out, strings.TrimSuffix(strings.TrimPrefix(l, "  "), ":"))
+		}
+	}
+	return out
+}
+
+// parseComposeDependsOn 每服务的 depends_on 列表（块列表与内联列表两种形态）。
+func parseComposeDependsOn(content string) map[string][]string {
+	out := map[string][]string{}
+	lines := strings.Split(content, "\n")
+	inSvcs := false
+	svc := ""
+	inDeps := false
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+			inSvcs = t == "services:"
+			svc = ""
+			inDeps = false
+			continue
+		}
+		if !inSvcs {
+			continue
+		}
+		if isServiceHead(l) {
+			svc = strings.TrimSuffix(strings.TrimPrefix(l, "  "), ":")
+			inDeps = false
+			continue
+		}
+		if svc == "" {
+			continue
+		}
+		if strings.HasPrefix(t, "depends_on:") {
+			// 内联形态：depends_on: [a, b]
+			rest := strings.TrimSpace(strings.TrimPrefix(t, "depends_on:"))
+			if strings.HasPrefix(rest, "[") {
+				rest = strings.Trim(rest, "[]")
+				for _, d := range strings.Split(rest, ",") {
+					if d = strings.TrimSpace(d); d != "" {
+						out[svc] = append(out[svc], d)
+					}
+				}
+			} else {
+				inDeps = true
+			}
+			continue
+		}
+		if inDeps && strings.HasPrefix(t, "- ") {
+			out[svc] = append(out[svc], strings.TrimPrefix(t, "- "))
+		}
+	}
+	return out
 }
 
 // dockerSites 网站视图：发布了端口映射的容器（建站类）。

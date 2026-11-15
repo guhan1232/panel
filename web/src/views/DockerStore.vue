@@ -115,6 +115,18 @@
               <WmColumn label="网络 I/O" min-width="160"><template #default="{ row }"><span class="wm-mono">{{ row.NetIO }}</span></template></WmColumn>
               <WmColumn label="磁盘 I/O" min-width="160"><template #default="{ row }"><span class="wm-mono">{{ row.BlockIO }}</span></template></WmColumn>
             </WmTable>
+            <template v-if="topology && topology.length">
+              <div class="wm-form-sec__title wm-mt-4">容器拓扑（compose 依赖关系）</div>
+              <div v-for="g in topology" :key="g.app" class="topo-group">
+                <div class="topo-app"><AppstoreOutlined /> <b>{{ g.app }}</b><span class="wm-text-muted">{{ g.app_key }}</span></div>
+                <div v-for="c in g.containers" :key="c.name" class="topo-row">
+                  <WmStatusPill :label="stateLabel(c.state)" :tone="c.state === 'running' ? 'success' : c.state === 'unknown' ? 'neutral' : 'danger'" :dot="c.state === 'running'" />
+                  <b class="wm-mono wm-truncate" style="min-width: 0">{{ c.name }}</b>
+                  <span class="wm-text-muted wm-truncate" style="min-width: 0">{{ c.image }}</span>
+                  <span v-if="c.depends && c.depends.length" class="wm-text-muted">→ 依赖 {{ c.depends.join(', ') }}</span>
+                </div>
+              </div>
+            </template>
           </template>
         </WmSectionCard>
       </a-tab-pane>
@@ -159,6 +171,7 @@
                 <a-button type="link" size="small" @click="ctAct(row, 'restart')">重启</a-button>
                 <a-button v-if="row.State === 'running'" type="link" size="small" @click="ctTerm(row)">终端</a-button>
                 <a-button type="link" size="small" @click="ctLogs(row)">日志</a-button>
+                <a-button type="link" size="small" @click="downloadLogs(row)">下载</a-button>
                 <a-button type="link" size="small" danger @click="ctRemove(row)">删除</a-button>
               </template>
             </WmColumn>
@@ -242,6 +255,8 @@
                 </a-dropdown>
                 <a-button type="link" size="small" @click="editCompose(row)">编排</a-button>
                 <a-button type="link" size="small" :loading="upgrading === row.app.name" @click="checkUpdate(row)">检查更新</a-button>
+                <a-button type="link" size="small" @click="openBackup(row)">备份</a-button>
+                <a-button type="link" size="small" @click="openHistory(row)">历史</a-button>
                 <a-button type="link" size="small" @click="viewLogs(row)">日志</a-button>
                 <a-button type="link" size="small" danger @click="uninstall(row)">卸载</a-button>
               </template>
@@ -361,6 +376,28 @@
           </div>
           <div class="hint">对应用内每个容器生效（compose mem_limit/cpus）；留空不限制</div>
         </div>
+        <a-collapse ghost class="wm-mt-2">
+          <a-collapse-panel key="adv" header="高级选项">
+            <div style="display: flex; gap: 12px">
+              <a-form-item label="重启策略" style="flex: 1; margin-bottom: 0">
+                <a-select v-model:value="instRestart" style="width: 100%">
+                  <a-select-option value="">模板默认</a-select-option>
+                  <a-select-option value="always">always</a-select-option>
+                  <a-select-option value="unless-stopped">unless-stopped</a-select-option>
+                  <a-select-option value="on-failure:3">on-failure:3</a-select-option>
+                  <a-select-option value="no">no（不自动重启）</a-select-option>
+                </a-select>
+              </a-form-item>
+              <a-form-item label="网络模式" style="flex: 1; margin-bottom: 0">
+                <a-select v-model:value="instNetwork" style="width: 100%">
+                  <a-select-option value="">bridge（默认）</a-select-option>
+                  <a-select-option value="host">host（直接共享宿主网络，IPv6 友好）</a-select-option>
+                </a-select>
+              </a-form-item>
+            </div>
+            <div class="hint">host 模式下端口映射会被忽略（容器直接监听宿主端口）；其余按模板默认。</div>
+          </a-collapse-panel>
+        </a-collapse>
         <div v-if="(cur?.params || []).length" class="wm-form-sec">
           <div class="wm-form-sec__title">参数</div>
           <a-form-item v-for="p in cur?.params || []" :key="p.key" :label="p.label" style="margin-bottom: 16px">
@@ -419,6 +456,42 @@
           </div>
         </a-form-item>
       </a-form>
+    </a-modal>
+
+    <a-modal v-model:open="backupDlg" :title="`数据备份 - ${backupName}`" width="760px" :footer="null">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px">
+        <span class="wm-text-muted">备份数据目录与存储卷；恢复前自动留存当前数据为回滚点。</span>
+        <a-button type="primary" size="small" :loading="backupCreating" @click="createBackup">立即备份</a-button>
+      </div>
+      <WmTable :data="backupRows" v-loading="backupLoading" size="small" empty-title="暂无备份" empty-description="点击「立即备份」创建第一个备份。">
+        <WmColumn label="文件" min-width="200"><template #default="{ row }"><span class="wm-mono">{{ row.file }}</span></template></WmColumn>
+        <WmColumn label="大小" width="100"><template #default="{ row }">{{ row.size_str }}</template></WmColumn>
+        <WmColumn label="时间" width="160"><template #default="{ row }">{{ row.time }}</template></WmColumn>
+        <WmColumn label="操作" width="220" fixed="right">
+          <template #default="{ row }">
+            <a-button type="link" size="small" @click="downloadBackup(row.file)">下载</a-button>
+            <a-button v-if="s3Ready" type="link" size="small" :loading="s3Uploading === row.file" @click="uploadBackup(row.file)">上传 S3</a-button>
+            <a-button type="link" size="small" danger @click="restoreBackup(row)">恢复</a-button>
+            <a-button type="link" size="small" danger @click="deleteBackup(row.file)">删除</a-button>
+          </template>
+        </WmColumn>
+      </WmTable>
+      <WmNotice tone="warning" class="wm-mt-4">恢复会停容器→替换数据→重启容器；恢复前自动留存当前数据（回滚点）。</WmNotice>
+    </a-modal>
+
+    <a-modal v-model:open="updateDlg" title="检查更新输出" width="720px" :footer="null">
+      <WmCodeBlock :content="updateResult?.output || ''" :label="`${updateResult?.name} / upgrade`" />
+    </a-modal>
+
+    <a-modal v-model:open="historyDlg" :title="`更新历史 - ${historyName}`" width="560px" :footer="null">
+      <WmTable :data="historyRows" size="small" empty-title="暂无更新记录" empty-description="点击「检查更新」后此处记录每次更新。">
+        <WmColumn label="时间" width="180"><template #default="{ row }">{{ row.at }}</template></WmColumn>
+        <WmColumn label="结果">
+          <template #default="{ row }">
+            <WmStatusPill :label="row.changed ? '已更新重建' : '已是最新'" :tone="row.changed ? 'success' : 'neutral'" :dot="false" />
+          </template>
+        </WmColumn>
+      </WmTable>
     </a-modal>
 
     <a-modal v-model:open="customDlg" title="部署自定义 Compose 应用" width="860px">
@@ -492,6 +565,8 @@ const instMirror = ref('auto')
 const instParams = reactive<Record<string, string>>({})
 const instCpu = ref<string | undefined>(undefined)
 const instMem = ref<string | undefined>(undefined)
+const instRestart = ref('')
+const instNetwork = ref('')
 const cpuOptions = ['0.5', '1', '2', '4']
 const memOptions = ['64m', '128m', '256m', '512m', '1g', '2g']
 const logDlg = ref(false)
@@ -633,8 +708,10 @@ async function loadOverview() {
   overview.value = null
   try {
     overview.value = await api.get('/apps/docker/overview')
+    topology.value = overview.value?.topology || []
   } catch {
     overview.value = { installed: false }
+    topology.value = []
   }
   try {
     statsRows.value = (await api.get('/apps/docker/stats')) as any
@@ -642,6 +719,7 @@ async function loadOverview() {
     statsRows.value = []
   }
 }
+const topology = ref<any[]>([])
 const statsRows = ref<any[]>([])
 
 async function loadSites() {
@@ -793,9 +871,107 @@ function ctTerm(row: any) {
   router.push({ path: '/terminal', query: { container: row.Names } })
 }
 
+// ---- 日志下载 ----
+function downloadLogs(row: any) {
+  const proto = location.protocol === 'https:' ? 'https' : 'http'
+  window.open(`${proto}://${location.host}/api/apps/docker/containers/${encodeURIComponent(row.Names)}/logs/download`, '_blank')
+}
+
+// ---- 数据备份 ----
+const backupDlg = ref(false)
+const backupName = ref('')
+const backupRows = ref<any[]>([])
+const backupLoading = ref(false)
+const backupCreating = ref(false)
+const s3Ready = ref(false)
+const s3Uploading = ref('')
+
+async function openBackup(row: any) {
+  backupName.value = row.app.name
+  backupDlg.value = true
+  loadBackups()
+  try {
+    const s: any = await api.get('/s3/config')
+    s3Ready.value = !!s?.bucket
+  } catch {
+    s3Ready.value = false
+  }
+}
+
+async function loadBackups() {
+  backupLoading.value = true
+  try {
+    const all: any = await api.get('/apps/docker/backups')
+    backupRows.value = (Array.isArray(all) ? all : []).filter((b: any) => b.app === backupName.value || b.file.startsWith(backupName.value + '-'))
+  } catch {
+    backupRows.value = []
+  } finally {
+    backupLoading.value = false
+  }
+}
+
+async function createBackup() {
+  backupCreating.value = true
+  try {
+    await api.post(`/apps/docker/compose/${encodeURIComponent(backupName.value)}/backup`, {}, { timeout: 920000 })
+    ElMessage.success('备份完成')
+    loadBackups()
+  } finally {
+    backupCreating.value = false
+  }
+}
+
+function downloadBackup(file: string) {
+  const proto = location.protocol === 'https:' ? 'https' : 'http'
+  window.open(`${proto}://${location.host}/api/apps/docker/backups/${encodeURIComponent(file)}/download`, '_blank')
+}
+
+async function uploadBackup(file: string) {
+  s3Uploading.value = file
+  try {
+    await api.post(`/apps/docker/backups/${encodeURIComponent(file)}/upload`, {}, { timeout: 920000 })
+    ElMessage.success('已上传到对象存储')
+  } finally {
+    s3Uploading.value = ''
+  }
+}
+
+async function restoreBackup(row: any) {
+  try {
+    await ElMessageBox.confirm(`用「${row.file}」恢复「${backupName.value}」？容器将停止→替换数据→重启（当前数据自动留存为回滚点）。`, '恢复备份', { type: 'warning' })
+  } catch { return }
+  await api.post(`/apps/docker/backups/${encodeURIComponent(row.file)}/restore`, {}, { timeout: 920000 })
+  ElMessage.success('恢复完成')
+  load()
+}
+
+async function deleteBackup(file: string) {
+  try {
+    await ElMessageBox.confirm(`删除备份「${file}」？不可恢复。`, '删除备份', { type: 'warning' })
+  } catch { return }
+  await api.delete(`/apps/docker/backups/${encodeURIComponent(file)}?force=1`)
+  ElMessage.success('已删除')
+  loadBackups()
+}
+
 // ---- 一键检查更新 ----
 const upgrading = ref('')
 const updateResult = ref<{ name: string; changed: boolean; output: string } | null>(null)
+
+// ---- 更新历史 ----
+const historyDlg = ref(false)
+const historyName = ref('')
+const historyRows = ref<any[]>([])
+
+async function openHistory(row: any) {
+  historyName.value = row.app.name
+  historyDlg.value = true
+  try {
+    historyRows.value = (await api.get(`/apps/docker/compose/${encodeURIComponent(row.app.name)}/history`)) as any[]
+  } catch {
+    historyRows.value = []
+  }
+}
 
 async function checkUpdate(row: any) {
   const name = row.app.name
@@ -959,6 +1135,8 @@ function openInstall(t: any) {
   instMirror.value = 'auto'
   instCpu.value = undefined
   instMem.value = undefined
+  instRestart.value = ''
+  instNetwork.value = ''
   Object.keys(instParams).forEach((k) => delete instParams[k])
   for (const p of t.params || []) {
     // 密码类参数默认自动生成随机强密码（可手动改）
@@ -982,7 +1160,9 @@ async function deploy() {
       params: {
         ...instParams,
         ...(instCpu.value ? { cpu_limit: instCpu.value } : {}),
-        ...(instMem.value ? { mem_limit: instMem.value } : {})
+        ...(instMem.value ? { mem_limit: instMem.value } : {}),
+        ...(instRestart.value ? { restart: instRestart.value } : {}),
+        ...(instNetwork.value ? { network: instNetwork.value } : {})
       }
     }, { timeout: 900000 })
     ElMessage.success('部署完成')

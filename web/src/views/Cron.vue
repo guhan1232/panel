@@ -101,6 +101,16 @@
             <a-form-item label="切割阈值(MB)"><a-input-number v-model:value="form.size_mb" :min="1" /></a-form-item>
             <a-form-item label="保留天数"><a-input-number v-model:value="form.keep_days" :min="1" /></a-form-item>
           </template>
+          <template v-if="form.type === 'docker_prune'">
+            <a-form-item label="清理范围">
+              <a-select v-model:value="form.prune_mode" style="width: 100%">
+                <a-select-option value="images">仅未使用镜像（安全）</a-select-option>
+                <a-select-option value="all">深度清理（镜像+已停容器+网络+卷）</a-select-option>
+              </a-select>
+            </a-form-item>
+            <a-form-item label="保留窗口(分钟)"><a-input-number v-model:value="form.keep_minutes" :min="1" /><span class="hint">仅清理创建超过该时长的资源，默认 1440（1 天）</span></a-form-item>
+          </template>
+          <WmNotice v-if="form.type === 'sys_update'" tone="warning" title="请在低峰期执行">将执行 apt-get upgrade / dnf upgrade 全量系统更新。</WmNotice>
           <WmNotice v-if="form.type === 'sys_update'" tone="warning" title="请在低峰期执行">将执行 apt-get upgrade / dnf upgrade 全量系统更新。</WmNotice>
         </div>
         <div class="wm-form-sec">
@@ -154,7 +164,7 @@ import { fmtTime, fmtCost } from '../utils'
 
 const typeMap: Record<string, string> = {
   shell: 'Shell 脚本', backup_dir: '目录备份', visit_url: '访问 URL',
-  backup_db: '数据库备份', log_rotate: '日志切割', sys_update: '系统更新'
+  backup_db: '数据库备份', log_rotate: '日志切割', sys_update: '系统更新', docker_prune: 'Docker 清理'
 }
 const typeLabel = (t: string) => typeMap[t] || t
 
@@ -178,7 +188,7 @@ const dlg = ref(false)
 const saving = ref(false)
 const enabledCount = computed(() => tasks.value.filter((t: any) => t.enabled).length)
 
-const emptyForm = () => ({ id: 0, name: '', type: 'shell', spec: '*/5 * * * *', command: '', source: '', keep: 1, url: '', db_engine: 'mysql', db_name: '', pattern: '', size_mb: 50, keep_days: 30, timeout_sec: 0, concurrent: false, notify_fail: 0, node_id: 0 })
+const emptyForm = () => ({ id: 0, name: '', type: 'shell', spec: '*/5 * * * *', command: '', source: '', keep: 1, url: '', db_engine: 'mysql', db_name: '', pattern: '', size_mb: 50, keep_days: 30, prune_mode: 'images', keep_minutes: 1440, timeout_sec: 0, concurrent: false, notify_fail: 0, node_id: 0 })
 const form = reactive(emptyForm())
 const nodes = ref<any[]>([])
 
@@ -222,6 +232,8 @@ function openEdit(row: any) {
     form.pattern = p.pattern || ''
     form.size_mb = p.size_mb || 50
     form.keep_days = p.keep_days || 30
+    form.prune_mode = p.mode || 'images'
+    form.keep_minutes = p.keep_minutes || 1440
   } catch {
     /* ignore */
   }
@@ -235,6 +247,7 @@ function payload() {
   else if (form.type === 'visit_url') base.params = JSON.stringify({ url: form.url })
   else if (form.type === 'backup_db') base.params = JSON.stringify({ engine: form.db_engine, database: form.db_name, keep: form.keep })
   else if (form.type === 'log_rotate') base.params = JSON.stringify({ pattern: form.pattern, size_mb: form.size_mb, keep_days: form.keep_days })
+  else if (form.type === 'docker_prune') base.params = JSON.stringify({ mode: form.prune_mode || 'images', keep_minutes: form.keep_minutes || 1440 })
   return base
 }
 

@@ -34,7 +34,7 @@ var parser = cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron
 
 var allowedTypes = map[string]bool{
 	"shell": true, "backup_dir": true, "visit_url": true,
-	"backup_db": true, "log_rotate": true, "sys_update": true,
+	"backup_db": true, "log_rotate": true, "sys_update": true, "docker_prune": true,
 }
 
 var dbIdentRe = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
@@ -277,6 +277,11 @@ func (m *Module) execute(ctx context.Context, t *Task) (exit int, err error, out
 		}
 	case "sys_update":
 		output, err = m.runSysUpdate(ctx, t)
+		if err != nil {
+			exit = 1
+		}
+	case "docker_prune":
+		output, err = m.runDockerPrune(ctx, t)
 		if err != nil {
 			exit = 1
 		}
@@ -732,4 +737,61 @@ func sanitizeName(s string) string {
 		out = "task"
 	}
 	return out
+}
+
+// ---- Docker 镜像自动清理 ----
+
+type dockerPruneParams struct {
+	// Mode: images（默认，清理未使用镜像）| all（镜像+停止容器+网络+卷，深度清理）
+	Mode string `json:"mode"`
+	// KeepMinutes 仅清理创建超过 N 分钟的悬空镜像（默认 1440=1天，避免误删刚拉取未用的）
+	KeepMinutes int `json:"keep_minutes"`
+}
+
+// runDockerPrune 定期清理 Docker 未使用资源（镜像/容器/网络/卷）。
+func (m *Module) runDockerPrune(ctx context.Context, t *Task) (string, error) {
+	var p dockerPruneParams
+	if err := json.Unmarshal([]byte(orDefault(t.Params)), &p); err != nil {
+		return "", fmt.Errorf("参数解析失败: %w", err)
+	}
+	if _, _, err := execx.RunContext(ctx, fmt.Sprintf("task:%d", t.ID), "docker", "version"); err != nil {
+		return "", errors.New("docker 不可用或未运行")
+	}
+	keep := p.KeepMinutes
+	if keep <= 0 {
+		keep = 1440
+	}
+	filter := fmt.Sprintf("until=%dm", keep)
+	var report []string
+	if p.Mode == "all" {
+		for _, args := range [][]string{
+			{"container", "prune", "-f", "--filter", filter},
+			{"image", "prune", "-af", "--filter", filter},
+			{"network", "prune", "-f"},
+			{"volume", "prune", "-f", "--filter", filter},
+		} {
+			out, _, err := execx.RunContext(ctx, fmt.Sprintf("task:%d", t.ID), "docker", args...)
+			if err != nil {
+				return strings.Join(report, "\n"), fmt.Errorf("清理失败: %s", tail(out))
+			}
+			report = append(report, strings.TrimSpace(out))
+		}
+	} else {
+		out, _, err := execx.RunContext(ctx, fmt.Sprintf("task:%d", t.ID),
+			"docker", "image", "prune", "-af", "--filter", filter)
+		if err != nil {
+			return "", fmt.Errorf("清理失败: %s", tail(out))
+		}
+		report = append(report, strings.TrimSpace(out))
+	}
+	return "Docker 清理任务完成\n" + strings.Join(report, "\n"), nil
+}
+
+// tail 取输出尾部（cron 任务错误信息用）。
+func tail(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 300 {
+		return s[len(s)-300:]
+	}
+	return s
 }

@@ -626,6 +626,14 @@ a { color: inherit; text-decoration: none; }
 .cred-row__label span { color: var(--wm-ink-3); }
 .cred-row__value { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .cred-row__value .wm-mono { word-break: break-all; font-size: 12px; }
+/* 容器拓扑（DockerStore 总览） */
+.topo-group { padding: 10px 2px; border-bottom: 1px solid var(--wm-line); }
+.topo-group:last-child { border-bottom: 0; }
+.topo-app { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 8px; }
+.topo-app span { font-size: 11px; color: var(--wm-ink-3); }
+.topo-row { display: flex; align-items: center; gap: 10px; padding: 4px 0 4px 18px; font-size: 12px; }
+.topo-row b { font-weight: 500; }
+.topo-row span:last-child { margin-left: auto; white-space: nowrap; }
 .store-env b { font-weight: 500; }
 .store-subhead { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
 

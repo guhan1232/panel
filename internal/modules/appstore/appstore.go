@@ -1426,18 +1426,26 @@ func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	g.GET("/docker/containers", m.dockerContainers)
 	g.POST("/docker/containers/:name/:action", m.dockerContainerAction)
 	g.GET("/docker/containers/:name/logs", m.dockerContainerLogs)
+	g.GET("/docker/containers/:name/logs/download", m.dockerContainerLogsDownload)
 	g.GET("/docker/images", m.dockerImages)
 	g.POST("/docker/images/prune", m.dockerImagesPrune)
 	g.GET("/docker/compose", m.dockerComposeGet)
 	g.POST("/docker/compose", m.dockerComposeSave)
 	g.POST("/docker/compose-deploy", m.dockerComposeDeploy)
 	g.POST("/docker/compose/:name/upgrade", m.dockerComposeUpgrade)
+	g.GET("/docker/compose/:name/history", m.dockerUpgradeHistory)
+	g.POST("/docker/compose/:name/backup", m.appBackup)
+	g.GET("/docker/backups", m.appBackupList)
+	g.GET("/docker/backups/:file/download", m.appBackupDownload)
+	g.POST("/docker/backups/:file/upload", m.appBackupUpload)
+	g.POST("/docker/backups/:file/restore", m.appBackupRestore)
+	g.DELETE("/docker/backups/:file", m.appBackupDelete)
 	g.GET("/docker/credentials", m.dockerCredentials)
 	g.PUT("/docker/credentials", m.dockerCredentialUpdate)
 	g.GET("/docker/stats", dockerStats)
 	g.GET("/docker/mirrors", m.getMirrors)
 	g.POST("/docker/mirrors", m.saveMirrors)
-	g.GET("/docker/overview", dockerOverview)
+	g.GET("/docker/overview", m.dockerOverview)
 	g.GET("/docker/sites", dockerSites)
 	g.GET("/docker/networks", dockerNetworks)
 	g.POST("/docker/networks", dockerNetworkCreate)
@@ -2069,6 +2077,13 @@ func (m *Module) installCompose(tpl *Template, name string, p map[string]string,
 	// 可选资源限额（cpu/mem 非法时忽略而非报错——高级可选项不阻断部署）
 	if validResLimit(p["cpu_limit"], p["mem_limit"]) {
 		content = applyResourceLimits(content, p["cpu_limit"], p["mem_limit"])
+	}
+	// 高级参数：重启策略 / host 网络
+	if s := p["restart"]; s != "" {
+		content = applyRestartPolicy(content, s)
+	}
+	if p["network"] == "host" {
+		content = applyHostNetwork(content)
 	}
 	dir := m.dir(name)
 	if err := os.MkdirAll(filepath.Join(dir, "conf"), 0o755); err != nil {
