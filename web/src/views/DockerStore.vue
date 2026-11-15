@@ -12,11 +12,11 @@
             { value: 'remote', label: `镜像源 ${remoteCount}` }
           ]" />
         </template>
-        <span v-else class="ops-commandbar__hint">{{ docker.installed ? '按当前视图刷新 Docker 状态与资源列表。' : '安装 Docker 后可管理容器、镜像、网络和存储卷。' }}</span>
+        <span v-else class="ops-commandbar__hint">{{ docker.installed ? 'Docker 已就绪，按当前视图刷新。' : '安装 Docker 后可管理容器、镜像、网络和存储卷。' }}</span>
       </div>
       <div class="ops-commandbar__group ops-commandbar__group--end">
         <a-button v-if="!docker.installed" type="primary" :loading="installing" @click="installDocker">安装 Docker</a-button>
-        <a-button v-if="docker.installed && docker.compose" :disabled="!docker.installed || !docker.compose" @click="openCustom">自定义 Compose</a-button>
+        <a-button v-if="activeTab === 'apps' || activeTab === 'compose'" :disabled="!docker.installed || !docker.compose" @click="openCustom">自定义 Compose</a-button>
         <a-button @click="refreshCurrent"><ReloadOutlined />刷新</a-button>
       </div>
     </section>
@@ -33,12 +33,11 @@
               <header class="ops-panel__head">
                 <div>
                   <h3 class="ops-panel__title">容器模板</h3>
-                  <p class="ops-panel__desc">Docker Compose 编排，部署时可为镜像选择加速源。</p>
+                  <p class="ops-panel__desc">预设账号密码一键部署，部署时可为镜像选择加速源。</p>
                 </div>
                 <div class="ops-panel__actions">
                   <WmStatusPill :label="`显示 ${filteredTemplates.length} / ${templates.length}`" tone="neutral" :dot="false" outline />
                   <a-button v-if="!docker.installed" size="small" type="primary" :loading="installing" @click="installDocker">安装 Docker</a-button>
-                  <a-button type="primary" size="small" :disabled="!docker.installed || !docker.compose" @click="openCustom">部署 Compose</a-button>
                 </div>
               </header>
               <div class="ops-panel__body">
@@ -66,18 +65,6 @@
           </a-col>
           <a-col :xs="24" :xl="8">
             <div class="ops-stack">
-              <WmSectionCard title="已部署" :description="`${apps.length} 个实例`">
-                <div v-if="apps.length">
-                  <div class="ops-list-row" v-for="item in apps" :key="item.app.id">
-                    <div class="ops-list-row__meta">
-                      <b class="wm-truncate">{{ item.app.name }}</b>
-                      <span class="wm-truncate">{{ item.app.app_key }}</span>
-                    </div>
-                    <a-button type="link" size="small" @click="viewLogs(item)">日志</a-button>
-                  </div>
-                </div>
-                <WmEmptyState v-else compact title="还没有部署容器" description="从左侧卡片选择模板并点击部署。" />
-              </WmSectionCard>
               <WmSectionCard title="运行环境" description="Docker 与镜像加速状态">
                 <div class="store-env">
                   <div><span>引擎</span><WmStatusPill :label="docker.installed ? '已安装' : '未安装'" :tone="docker.installed ? 'success' : 'danger'" /></div>
@@ -96,9 +83,9 @@
         <template #tab>
           <span class="ops-tab"><DashboardOutlined /><span class="ops-tab__label">总览</span></span>
         </template>
-        <WmSectionCard title="Docker 总览" description="引擎版本、资源与容器统计">
+        <WmSectionCard title="Docker 总览" description="引擎版本、资源统计与容器拓扑">
           <template #actions><a-button size="small" @click="loadOverview"><ReloadOutlined />刷新</a-button></template>
-          <WmEmptyState v-if="overview && overview.installed === false" compact title="Docker 未安装" description="到「应用商店」标签一键安装 Docker 后使用全部功能。" />
+          <WmEmptyState v-if="overview && overview.installed === false" compact title="Docker 未安装" description="到「应用商店」一键安装 Docker 后使用全部功能。" />
           <template v-else>
             <div class="wm-grid-4">
               <WmStatCard dense label="运行中容器" :value="overview?.running ?? '-'" tone="success" />
@@ -131,128 +118,93 @@
         </WmSectionCard>
       </a-tab-pane>
 
-      <!-- 网站 -->
-      <a-tab-pane key="sites">
-        <template #tab>
-          <span class="ops-tab"><GlobalOutlined /><span class="ops-tab__label">容器站点</span><span class="ops-tab__count">{{ sitesRows.length }}</span></span>
-        </template>
-        <WmSectionCard title="容器站点" description="发布了端口映射的容器（建站类应用一目了然）" flush>
-          <template #actions><a-button size="small" @click="loadSites"><ReloadOutlined />刷新</a-button></template>
-          <WmEmptyState v-if="sites && sites.installed === false" compact title="Docker 未安装" description="先安装 Docker。" />
-          <WmTable v-else :data="sitesRows" v-loading="sitesLoading" empty-title="没有发布端口的容器" empty-description="部署带端口映射的容器后自动出现在这里。">
-            <WmColumn label="容器" min-width="160"><template #default="{ row }"><b>{{ row.name }}</b></template></WmColumn>
-            <WmColumn label="镜像" min-width="200"><template #default="{ row }"><span class="wm-mono">{{ row.image }}</span></template></WmColumn>
-            <WmColumn label="状态" width="120"><template #default="{ row }"><WmStatusPill :label="stateLabel(row.state)" :tone="row.state === 'running' ? 'success' : 'danger'" :dot="row.state === 'running'" /></template></WmColumn>
-            <WmColumn label="端口映射" min-width="260"><template #default="{ row }"><span class="wm-mono">{{ row.ports || '-' }}</span></template></WmColumn>
-          </WmTable>
-          <WmNotice tone="neutral" class="wm-mt-4">如需域名与 HTTPS，可在「网站」模块为容器端口创建反向代理站点。</WmNotice>
-        </WmSectionCard>
-      </a-tab-pane>
-
-      <!-- 容器 -->
+      <!-- 容器（含容器站点语义：端口列即站点入口） -->
       <a-tab-pane key="containers">
         <template #tab>
           <span class="ops-tab"><ContainerOutlined /><span class="ops-tab__label">容器</span><span class="ops-tab__count">{{ ctRows.length }}</span></span>
         </template>
-        <WmSectionCard title="容器列表" description="docker ps -a 全量容器，支持启停/日志/删除" flush>
+        <WmSectionCard title="容器列表" description="全量容器：启停/重启/终端/日志/删除；发布端口的容器即建站类应用" flush>
           <template #actions>
             <a-button size="small" @click="loadContainers"><ReloadOutlined />刷新</a-button>
           </template>
           <WmEmptyState v-if="containers && containers.installed === false" compact title="Docker 未安装" description="先安装 Docker。" />
           <WmTable v-else :data="ctRows" v-loading="ctLoading" empty-title="没有容器" empty-description="先部署 Compose 应用或 docker run。">
-            <WmColumn label="名称" min-width="160"><template #default="{ row }"><b>{{ row.Names }}</b></template></WmColumn>
+            <WmColumn label="名称" min-width="170"><template #default="{ row }"><b>{{ row.Names }}</b></template></WmColumn>
             <WmColumn label="镜像" min-width="200"><template #default="{ row }"><span class="wm-mono">{{ row.Image }}</span></template></WmColumn>
-            <WmColumn label="状态" width="130"><template #default="{ row }"><WmStatusPill :label="stateLabel(row.State)" :tone="row.State === 'running' ? 'success' : row.State === 'exited' ? 'danger' : 'warning'" :dot="row.State === 'running'" /></template></WmColumn>
-            <WmColumn label="端口" min-width="180"><template #default="{ row }"><span class="wm-mono wm-truncate">{{ row.Ports || '-' }}</span></template></WmColumn>
-            <WmColumn label="操作" width="300" fixed="right">
+            <WmColumn label="状态" width="110"><template #default="{ row }"><WmStatusPill :label="stateLabel(row.State)" :tone="row.State === 'running' ? 'success' : row.State === 'exited' ? 'danger' : 'warning'" :dot="row.State === 'running'" /></template></WmColumn>
+            <WmColumn label="端口（站点入口）" min-width="200"><template #default="{ row }"><span class="wm-mono wm-truncate">{{ row.Ports || '-' }}</span></template></WmColumn>
+            <WmColumn label="操作" width="330" fixed="right">
               <template #default="{ row }">
                 <a-button v-if="row.State !== 'running'" type="link" size="small" @click="ctAct(row, 'start')">启动</a-button>
                 <a-button v-else type="link" size="small" @click="ctAct(row, 'stop')">停止</a-button>
                 <a-button type="link" size="small" @click="ctAct(row, 'restart')">重启</a-button>
                 <a-button v-if="row.State === 'running'" type="link" size="small" @click="ctTerm(row)">终端</a-button>
                 <a-button type="link" size="small" @click="ctLogs(row)">日志</a-button>
-                <a-button type="link" size="small" @click="downloadLogs(row)">下载</a-button>
+                <a-button type="link" size="small" @click="downloadLogs(row)">下载日志</a-button>
                 <a-button type="link" size="small" danger @click="ctRemove(row)">删除</a-button>
               </template>
             </WmColumn>
           </WmTable>
+          <WmNotice tone="neutral" class="wm-mt-4">如需域名与 HTTPS，可在「网站」模块为容器端口创建反向代理站点。</WmNotice>
         </WmSectionCard>
       </a-tab-pane>
 
-      <!-- 线上镜像 -->
-      <a-tab-pane key="remote-images">
-        <template #tab>
-          <span class="ops-tab"><CloudDownloadOutlined /><span class="ops-tab__label">线上镜像</span></span>
-        </template>
-        <WmSectionCard title="镜像搜索与拉取" description="Docker Hub 搜索，一键拉取到本地">
-          <WmToolbar>
-            <a-input v-model:value="searchTerm" placeholder="如 nginx / redis / postgres" style="width: 260px" @keyup.enter="doSearch" />
-            <a-button type="primary" size="small" @click="doSearch">搜索</a-button>
-          </WmToolbar>
-          <WmTable :data="searchRows" v-loading="searchLoading" size="small" empty-title="输入关键词搜索线上镜像" empty-description="">
-            <WmColumn label="镜像" min-width="200"><template #default="{ row }"><b class="wm-mono">{{ row.name }}</b><p class="wm-text-muted">{{ row.description }}</p></template></WmColumn>
-            <WmColumn label="Stars" width="100"><template #default="{ row }">{{ row.star_count }}</template></WmColumn>
-            <WmColumn label="官方" width="90"><template #default="{ row }"><WmStatusPill v-if="row.official" label="OFFICIAL" tone="success" :dot="false" /></template></WmColumn>
-            <WmColumn label="操作" width="120"><template #default="{ row }"><a-button size="small" type="primary" :loading="pulling === row.name" @click="pullImage(row.name)">拉取</a-button></template></WmColumn>
-          </WmTable>
-          <a-modal v-model:open="pullDlg" :title="`拉取 ${pullImageName}`" width="680px" :footer="null">
-            <WmCodeBlock :content="pullOutput" :label="`${pullImageName} / pull`" />
-          </a-modal>
-        </WmSectionCard>
-      </a-tab-pane>
-
-      <!-- 本地镜像 -->
+      <!-- 镜像（线上搜索 + 本地列表合并） -->
       <a-tab-pane key="images">
         <template #tab>
-          <span class="ops-tab"><PictureOutlined /><span class="ops-tab__label">本地镜像</span><span class="ops-tab__count">{{ imgRows.length }}</span></span>
+          <span class="ops-tab"><PictureOutlined /><span class="ops-tab__label">镜像</span><span class="ops-tab__count">{{ imgRows.length }}</span></span>
         </template>
-        <WmSectionCard title="镜像列表" description="docker images 全量镜像与清理" flush>
-          <template #actions>
-            <a-button size="small" danger @click="pruneImages">清理未使用镜像</a-button>
-            <a-button size="small" @click="loadImages"><ReloadOutlined />刷新</a-button>
-          </template>
-          <WmTable :data="imgRows" v-loading="imgLoading" empty-title="没有镜像" empty-description="部署应用或从「线上镜像」拉取。">
-            <WmColumn label="仓库" min-width="240"><template #default="{ row }"><span class="wm-mono">{{ row.Repository }}</span></template></WmColumn>
-            <WmColumn label="标签" width="130"><template #default="{ row }"><span class="wm-mono">{{ row.Tag }}</span></template></WmColumn>
-            <WmColumn label="大小" width="110"><template #default="{ row }">{{ row.Size }}</template></WmColumn>
-            <WmColumn label="创建于" width="150"><template #default="{ row }">{{ row.CreatedSince }}</template></WmColumn>
-          </WmTable>
-        </WmSectionCard>
+        <div class="ops-stack">
+          <WmSectionCard title="本地镜像" description="docker images 全量镜像与清理" flush>
+            <template #actions>
+              <a-button size="small" danger @click="pruneImages">清理未使用</a-button>
+              <a-button size="small" @click="loadImages"><ReloadOutlined />刷新</a-button>
+            </template>
+            <WmTable :data="imgRows" v-loading="imgLoading" empty-title="没有镜像" empty-description="部署应用或从下方搜索拉取。">
+              <WmColumn label="仓库" min-width="240"><template #default="{ row }"><span class="wm-mono">{{ row.Repository }}</span></template></WmColumn>
+              <WmColumn label="标签" width="130"><template #default="{ row }"><span class="wm-mono">{{ row.Tag }}</span></template></WmColumn>
+              <WmColumn label="大小" width="110"><template #default="{ row }">{{ row.Size }}</template></WmColumn>
+              <WmColumn label="创建于" width="150"><template #default="{ row }">{{ row.CreatedSince }}</template></WmColumn>
+            </WmTable>
+          </WmSectionCard>
+          <WmSectionCard title="线上镜像搜索" description="Docker Hub 搜索，一键拉取到本地">
+            <WmToolbar>
+              <a-input v-model:value="searchTerm" placeholder="如 nginx / redis / postgres" style="width: 260px" @keyup.enter="doSearch" />
+              <a-button type="primary" size="small" @click="doSearch">搜索</a-button>
+            </WmToolbar>
+            <WmTable :data="searchRows" v-loading="searchLoading" size="small" empty-title="输入关键词搜索线上镜像" empty-description="">
+              <WmColumn label="镜像" min-width="200"><template #default="{ row }"><b class="wm-mono">{{ row.name }}</b><p class="wm-text-muted">{{ row.description }}</p></template></WmColumn>
+              <WmColumn label="Stars" width="100"><template #default="{ row }">{{ row.star_count }}</template></WmColumn>
+              <WmColumn label="官方" width="90"><template #default="{ row }"><WmStatusPill v-if="row.official" label="OFFICIAL" tone="success" :dot="false" /></template></WmColumn>
+              <WmColumn label="操作" width="120"><template #default="{ row }"><a-button size="small" type="primary" :loading="pulling === row.name" @click="pullImage(row.name)">拉取</a-button></template></WmColumn>
+            </WmTable>
+          </WmSectionCard>
+        </div>
       </a-tab-pane>
 
       <!-- 容器编排 -->
       <a-tab-pane key="compose">
         <template #tab>
-          <span class="ops-tab"><DeploymentUnitOutlined /><span class="ops-tab__label">容器编排</span><span class="ops-tab__count">{{ apps.length }}</span></span>
+          <span class="ops-tab"><DeploymentUnitOutlined /><span class="ops-tab__label">编排</span><span class="ops-tab__count">{{ apps.length }}</span></span>
         </template>
-        <WmSectionCard title="已部署编排" description="Compose 实例：编辑 YAML 即时生效" flush>
+        <WmSectionCard title="已部署编排" description="Compose 实例：凭证/更新/备份/历史/编排编辑" flush>
           <template #actions>
             <a-button size="small" :disabled="!docker.installed || !docker.compose" @click="openCustom">部署自定义 Compose</a-button>
             <a-button size="small" @click="load"><ReloadOutlined />刷新</a-button>
           </template>
           <WmTable :data="apps" v-loading="loading" empty-title="还没有编排应用" empty-description="在「应用商店」部署模板，或部署自定义 Compose。">
-            <WmColumn label="实例名" min-width="140"><template #default="{ row }"><b>{{ row.app.name }}</b></template></WmColumn>
-            <WmColumn label="应用" width="130"><template #default="{ row }"><span class="wm-mono">{{ row.app.app_key }}</span></template></WmColumn>
-            <WmColumn label="账号密码" min-width="130">
+            <WmColumn label="实例名" min-width="130"><template #default="{ row }"><b>{{ row.app.name }}</b></template></WmColumn>
+            <WmColumn label="应用" width="110"><template #default="{ row }"><span class="wm-mono">{{ row.app.app_key }}</span></template></WmColumn>
+            <WmColumn label="账号密码" width="100">
               <template #default="{ row }">
-                <a-button v-if="presetKeys.includes(row.app.app_key)" type="link" size="small" @click="openCreds(row)">查看账号密码</a-button>
+                <a-button v-if="presetKeys.includes(row.app.app_key)" type="link" size="small" @click="openCreds(row)">查看</a-button>
                 <span v-else class="wm-text-muted">—</span>
               </template>
             </WmColumn>
-            <WmColumn label="状态" min-width="200"><template #default="{ row }"><span class="mono">{{ row.status }}</span></template></WmColumn>
-            <WmColumn label="部署时间" width="160"><template #default="{ row }"><span class="wm-mono">{{ fmtTime(row.app.created_at) }}</span></template></WmColumn>
-            <WmColumn label="操作" width="210" fixed="right">
+            <WmColumn label="状态" min-width="170"><template #default="{ row }"><span class="mono wm-truncate">{{ row.status }}</span></template></WmColumn>
+            <WmColumn label="部署时间" width="150"><template #default="{ row }"><span class="wm-mono">{{ fmtTime(row.app.created_at) }}</span></template></WmColumn>
+            <WmColumn label="操作" width="360" fixed="right">
               <template #default="{ row }">
-                <a-dropdown>
-                  <a-button type="link" size="small">操作<span class="wm-icon wm-dd-icon"><ArrowDown /></span></a-button>
-                  <template #overlay>
-                    <a-menu>
-                      <a-menu-item key="start" @click="act(row, 'start')">启动</a-menu-item>
-                      <a-menu-item key="stop" @click="act(row, 'stop')">停止</a-menu-item>
-                      <a-menu-item key="restart" @click="act(row, 'restart')">重启</a-menu-item>
-                    </a-menu>
-                  </template>
-                </a-dropdown>
                 <a-button type="link" size="small" @click="editCompose(row)">编排</a-button>
                 <a-button type="link" size="small" :loading="upgrading === row.app.name" @click="checkUpdate(row)">检查更新</a-button>
                 <a-button type="link" size="small" @click="openBackup(row)">备份</a-button>
@@ -310,7 +262,7 @@
             <a-form-item label="用户名"><a-input v-model:value="regForm.username" /></a-form-item>
             <a-form-item label="密码" style="margin-bottom: 0"><a-input-password v-model:value="regForm.password" /></a-form-item>
           </a-form>
-          <WmNotice tone="neutral" class="wm-mt-4">登录成功后即可从该仓库拉取私有镜像（配合「线上镜像」页直接输入完整镜像地址拉取）。</WmNotice>
+          <WmNotice tone="neutral" class="wm-mt-4">登录成功后即可从该仓库拉取私有镜像（配合「镜像」页直接输入完整镜像地址拉取）。</WmNotice>
           <template #footer>
             <a-button type="primary" :loading="regLogining" @click="doLogin">登录仓库</a-button>
           </template>
@@ -435,7 +387,6 @@
         <div class="cred-row__value">
           <span class="wm-mono">{{ it.sensitive && !credRevealed ? '••••••••••••' : it.value }}</span>
           <a-button type="link" size="small" @click="copyCred(it.value)">{{ it.sensitive && !credRevealed ? '显示' : '复制' }}</a-button>
-          <a-button v-if="it.sensitive" type="link" size="small" @click="credRevealed = !credRevealed">{{ credRevealed ? '隐藏' : '' }}</a-button>
           <a-button type="link" size="small" @click="openEditCred(it)">修改</a-button>
         </div>
       </div>
@@ -529,13 +480,11 @@
 <script setup lang="ts">
 import {
   AppstoreOutlined,
-  CloudDownloadOutlined,
   ClusterOutlined,
   ContainerOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   DeploymentUnitOutlined,
-  GlobalOutlined,
   HddOutlined,
   PictureOutlined,
   ReloadOutlined,
@@ -550,7 +499,6 @@ import api from '../api'
 import { fmtTime } from '../utils'
 
 const router = useRouter()
-
 
 const docker = ref<any>({})
 const templates = ref<any[]>([])
@@ -588,9 +536,6 @@ const customName = ref('')
 const customContent = ref('')
 const customDeploying = ref(false)
 const overview = ref<any>(null)
-const sites = ref<any>(null)
-const sitesRows = ref<any[]>([])
-const sitesLoading = ref(false)
 const netRows = ref<any[]>([])
 const netLoading = ref(false)
 const netDlg = ref(false)
@@ -722,17 +667,6 @@ async function loadOverview() {
 const topology = ref<any[]>([])
 const statsRows = ref<any[]>([])
 
-async function loadSites() {
-  sitesLoading.value = true
-  try {
-    const d: any = await api.get('/apps/docker/sites')
-    sites.value = Array.isArray(d) ? { ok: true } : d
-    sitesRows.value = Array.isArray(d) ? d : []
-  } finally {
-    sitesLoading.value = false
-  }
-}
-
 async function loadNetworks() {
   netLoading.value = true
   try {
@@ -837,7 +771,6 @@ async function switchTab(k: string | number) {
   if (k === 'containers') await loadContainers()
   else if (k === 'images') await loadImages()
   else if (k === 'overview') await loadOverview()
-  else if (k === 'sites') await loadSites()
   else if (k === 'networks') await loadNetworks()
   else if (k === 'volumes') await loadVolumes()
 }

@@ -33,6 +33,9 @@ import (
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$`)
 
+// haloUserRe Halo 管理员用户名：小写字母数字与短横线（官方 setup 表单校验同源）。
+var haloUserRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,62}$`)
+
 // AppVersion 应用可选版本。
 type AppVersion struct {
 	Version string `json:"version"`
@@ -616,8 +619,13 @@ volumes:
 				return "", err
 			}
 			// 管理员账号密码仅经 preset 落库 + 部署后自动向导提交（Halo 无环境变量注入）
-			if _, err := required(p, "admin_user", "管理员用户名"); err != nil {
-				return "", err
+			// 用户名官方校验：小写字母数字（setup 表单 Pattern），大写会被初始化表单拒绝
+			adminUser, aerr := required(p, "admin_user", "管理员用户名")
+			if aerr != nil {
+				return "", aerr
+			}
+			if !haloUserRe.MatchString(adminUser) {
+				return "", fmt.Errorf("管理员用户名仅小写字母数字（Halo 初始化校验要求），当前: %s", adminUser)
 			}
 			if _, err := required(p, "admin_pass", "管理员密码"); err != nil {
 				return "", err
@@ -1924,15 +1932,25 @@ func (m *Module) statusText(r *AppInst) string {
 		return fmt.Sprintf("%s (%s)", state, strings.TrimSpace(enableOut))
 	}
 	out, _, err := execx.Run("appstore", 15*time.Second,
-		"docker", composeArgs(m.composeFile(r.Name), "ps")...)
+		"docker", composeArgs(m.composeFile(r.Name), "ps", "--format", "{{.State}}")...)
 	if err != nil {
 		return "未知（docker 不可用或未运行）"
 	}
-	status := strings.TrimSpace(out)
-	if status == "" {
-		status = "无运行容器"
+	// 逐容器状态聚合去重（running/exited...）
+	seen := map[string]bool{}
+	var parts []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || seen[line] {
+			continue
+		}
+		seen[line] = true
+		parts = append(parts, line)
 	}
-	return status
+	if len(parts) == 0 {
+		return "无运行容器"
+	}
+	return strings.Join(parts, " / ")
 }
 
 func (m *Module) install(c *gin.Context) {
