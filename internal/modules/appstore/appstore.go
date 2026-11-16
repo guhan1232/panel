@@ -1364,6 +1364,38 @@ volumes:
 			},
 		},
 	},
+	{
+		Key: "frpc", Name: "FRP 客户端", DefaultVersion: "0.61.1", Desc: "内网穿透客户端，连接 FRP 服务端（原生，GitHub 全版本可选，可在隧道穿透页接管）", Kind: "native",
+		VersionList: func() ([]AppVersion, error) {
+			return ghVerList("fatedier/frp"), nil
+		},
+		NativeVersionURL: func(ver, goarch string) (string, error) {
+			return fmt.Sprintf("https://github.com/fatedier/frp/releases/download/v%s/frp_%s_linux_%s.tar.gz", ver, ver, goarch), nil
+		},
+		Params: []Param{
+			{Key: "server_addr", Label: "服务端地址（IP 或域名）", Required: true},
+			{Key: "server_port", Label: "服务端端口", Def: "7000", Required: true},
+			{Key: "token", Label: "认证 Token", Required: true},
+		},
+		Native: &NativeSpec{
+			URLs: map[string]string{
+				"amd64": "https://github.com/fatedier/frp/releases/download/v0.61.1/frp_0.61.1_linux_amd64.tar.gz",
+				"arm64": "https://github.com/fatedier/frp/releases/download/v0.61.1/frp_0.61.1_linux_arm64.tar.gz",
+			},
+			Archive: true, InArchive: "frp_{ver}_linux_{arch}/frpc", Binary: "frpc",
+			Args: func(p map[string]string) []string { return []string{"-c", "frpc.toml"} },
+			Files: func(name string, p map[string]string) map[string]string {
+				addr, err := required(p, "server_addr", "服务端地址")
+				if err != nil {
+					return nil
+				}
+				port, _ := portOf(p, "server_port", "7000")
+				return map[string]string{
+					"frpc.toml": fmt.Sprintf("serverAddr = %s\nserverPort = %s\nauth.token = %s\n", yamlStr(addr), port, yamlStr(p["token"])),
+				}
+			},
+		},
+	},
 }
 
 func orStr(p map[string]string, key, def string) string {
@@ -1463,6 +1495,7 @@ func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	g.POST("/sys-source", sysSourceSet)
 	g.POST("/sys-source/restore", sysSourceRestore)
 	m.registerSourceRoutes(g, admin)
+	m.registerTunnelRoutes(g)
 }
 
 // ---- Docker 镜像源（daemon.json）管理 ----

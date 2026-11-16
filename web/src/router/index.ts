@@ -23,6 +23,7 @@ const router = createRouter({
         { path: 'files', component: () => import('../views/Files.vue'), meta: { title: '文件管理', group: '系统运维', desc: '浏览、编辑、上传下载、压缩解压与回收站删除。' } },
         { path: 'terminal', component: () => import('../views/Terminal.vue'), meta: { title: '终端', group: '站点与服务', desc: '基于登录会话鉴权的 Web 终端，操作全程审计。' } },
         { path: 'proc', component: () => import('../views/Proc.vue'), meta: { title: '进程管理', group: '系统运维', desc: '进程与 systemd 服务的实时状态和控制。' } },
+        { path: 'tunnel', component: () => import('../views/Tunnel.vue'), meta: { title: '隧道穿透', group: '系统运维', desc: '接管 FRP 等内网穿透工具：全系统扫描、配置编辑（语法校验）与服务重启。' } },
         { path: 'nodes', component: () => import('../views/Nodes.vue'), meta: { title: '节点管理', group: '系统运维', desc: 'Agent 反连接入、远程指标与命令执行。' } },
         { path: 'alerts', component: () => import('../views/Alerts.vue'), meta: { title: '告警策略', group: '系统运维', desc: '阈值规则与触发历史，通知渠道在「通知与存储」配置。' } },
         { path: 'softstore', component: () => import('../views/SoftStore.vue'), meta: { title: '软件商店', group: '站点与服务', desc: '浏览软件模板、安装多版本运行时，并在统一工作区管理已部署实例与下载来源。' } },

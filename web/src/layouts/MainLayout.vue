@@ -146,7 +146,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   Odometer, Connection, Coin, Shop, Box, Monitor, Timer, Warning, Folder, Cpu,
   Share, Lock, Stamp, Document, Bell, Avatar, Setting, Expand, Fold, Sunny, Moon,
-  ArrowDown, SwitchButton, Menu, MoreFilled
+  ArrowDown, SwitchButton, Menu, MoreFilled, Tunnel
 } from '../antd-compat'
 import { useAuth } from '../stores/auth'
 import { t as tr } from '../i18n'
@@ -201,6 +201,7 @@ const navGroups = computed(() => [
       { path: '/alerts', label: tr('告警策略'), icon: Warning, c: C.red },
       { path: '/files', label: tr('文件管理'), icon: Folder, c: C.amber },
       { path: '/proc', label: tr('进程管理'), icon: Cpu, c: C.pink },
+      { path: '/tunnel', label: tr('隧道穿透'), icon: Tunnel, c: C.cyan },
       { path: '/nodes', label: tr('节点管理'), icon: Share, c: C.blue },
       { path: '/firewall', label: tr('防火墙'), icon: Lock, c: C.orange },
       { path: '/certs', label: tr('SSL 证书'), icon: Stamp, c: C.violet }
