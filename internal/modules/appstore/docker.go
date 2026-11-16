@@ -470,8 +470,12 @@ func parseComposeDependsOn(content string) map[string][]string {
 			}
 			continue
 		}
-		if inDeps && strings.HasPrefix(t, "- ") {
-			out[svc] = append(out[svc], strings.TrimPrefix(t, "- "))
+		if inDeps {
+			if strings.HasPrefix(t, "- ") { // 依赖列表项
+				out[svc] = append(out[svc], strings.TrimPrefix(t, "- "))
+			} else { // 其他子键（ports/command/environment…）→ 退出依赖段
+				inDeps = false
+			}
 		}
 	}
 	return out

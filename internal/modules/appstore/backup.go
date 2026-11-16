@@ -27,6 +27,9 @@ func appBackupDir(dataDir string) string { return filepath.Join(dataDir, "backup
 // backupFileRe 备份文件名白名单（实例名-时间戳.tar.gz / -rollback- 变体）。
 var backupFileRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,38}[a-z0-9](-rollback)?-\d{8}-\d{6}\.tar\.gz$`)
 
+// backupNameRe 从备份文件名提取实例名（时间戳定界；rollback 回滚点文件不参与恢复）。
+var backupNameRe = regexp.MustCompile(`^([a-z0-9][a-z0-9-]{1,38}[a-z0-9])-\d{8}-\d{6}\.tar\.gz$`)
+
 // appBackup 备份某 compose 实例：实例目录（含 bind 卷）+ named volume 打包。
 func (m *Module) appBackup(c *gin.Context) {
 	name := c.Param("name")
@@ -54,9 +57,12 @@ func (m *Module) appBackup(c *gin.Context) {
 	}
 	defer os.RemoveAll(tmpVol)
 
-	paths := []string{dir}
+	// TarGzAt 以 / 为基（包内相对路径），路径必须绝对
+	absDir, _ := filepath.Abs(dir)
+	paths := []string{absDir}
 	if tmpVol != "" {
-		paths = append(paths, tmpVol)
+		absVol, _ := filepath.Abs(tmpVol)
+		paths = append(paths, absVol)
 	}
 	if err := archive.TarGzAt(ctx, "/", paths, out); err != nil {
 		_ = os.Remove(out)
@@ -232,7 +238,12 @@ func (m *Module) appBackupRestore(c *gin.Context) {
 		core.Err(c, 404, "备份文件不存在")
 		return
 	}
-	name := strings.SplitN(file, "-", 2)[0]
+	// 备份文件名 = 实例名-YYYYMMDD-HHMMSS.tar.gz（实例名可含短横线）：
+	// 从尾部按固定时间戳后缀定界，避免 Split("-") 切错含短横线的实例名
+	name := strings.TrimSuffix(file, ".tar.gz")
+	if m := backupNameRe.FindStringSubmatch(file); len(m) >= 2 {
+		name = m[1]
+	}
 	var row AppInst
 	if err := m.db.Where("name = ?", name).First(&row).Error; err != nil {
 		core.Err(c, 404, "对应实例不存在（备份名需以实例名开头）")
@@ -249,18 +260,37 @@ func (m *Module) appBackupRestore(c *gin.Context) {
 	// 2) 回滚点：当前数据留存（失败不阻断）
 	rollback := appBackupDir(m.dataDir) + "/" + name + "-rollback-" + time.Now().Format("20060102-150405") + ".tar.gz"
 	if _, err := os.Stat(dir); err == nil {
-		if err := archive.TarGzAt(ctx, "/", []string{dir}, rollback); err != nil {
+		absDir, _ := filepath.Abs(dir)
+		if err := archive.TarGzAt(ctx, "/", []string{absDir}, rollback); err != nil {
 			slog.Warn("恢复前回滚点留存失败（继续恢复）", "app", name, "err", err)
 			rollback = ""
 		}
 	}
-	// 3) 清空实例目录并解包
+	// 3) 清空实例目录并解包（包内为绝对路径形态 <opt/hanyuxin/...>/，
+	//    先解到临时目录再把实例子目录内容搬回，兼容包结构）
 	if err := os.RemoveAll(dir); err != nil {
 		core.Err(c, 500, "清空实例目录失败: "+err.Error())
 		return
 	}
-	if err := archive.UnTarGz(src, dir); err != nil {
+	tmpUnpack := filepath.Join(os.TempDir(), "hanyuxin-restore-"+name+"-"+fmt.Sprint(time.Now().Unix()))
+	defer os.RemoveAll(tmpUnpack)
+	if err := archive.UnTarGz(src, tmpUnpack); err != nil {
 		core.Err(c, 500, "解包失败: "+err.Error())
+		return
+	}
+	// 包内实例目录 = <tmp>/opt/.../<dataDir 相对...>/apps/<name> 或直接 <tmp>/apps/<name>（base 相对形态）
+	unpacked := findUnpackedDir(tmpUnpack, name)
+	if unpacked == "" {
+		core.Err(c, 500, "备份包内未找到实例数据（解包目录: "+tmpUnpack+"）")
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	if out, code, err := execx.Run("appstore", 10*time.Minute, "sh", "-c",
+		"cp -a \""+unpacked+"/.\" \""+func() string { d, _ := filepath.Abs(dir); return d }()+"/\""); err != nil {
+		core.Err(c, 500, fmt.Sprintf("数据搬回失败(exit %d): %s", code, tailOf(out)))
 		return
 	}
 	// 4) named volume 还原（备份内有 volumes/ 时逐卷灌回）
@@ -280,6 +310,27 @@ func (m *Module) appBackupRestore(c *gin.Context) {
 	}
 	slog.Info("Docker 应用备份已恢复", "app", name, "file", file, "rollback", rollback)
 	core.OK(c, gin.H{"ok": true, "status": status, "rollback": filepath.Base(rollback)})
+}
+
+// findUnpackedDir 在解包目录内定位实例子目录（兼容绝对路径包结构 opt/.../apps/<name> 与相对 apps/<name>）。
+// 找不到返回空串。
+func findUnpackedDir(tmp, name string) string {
+	// 直接形态：<tmp>/apps/<name>
+	if fi, err := os.Stat(filepath.Join(tmp, "apps", name)); err == nil && fi.IsDir() {
+		return filepath.Join(tmp, "apps", name)
+	}
+	// 绝对路径形态：<tmp>/opt/<...>/apps/<name> —— 向下找 apps/<name>
+	var found string
+	filepath.Walk(tmp, func(p string, info os.FileInfo, err error) error {
+		if err != nil || found != "" {
+			return nil
+		}
+		if info.IsDir() && filepath.Base(filepath.Dir(p)) == "apps" && filepath.Base(p) == name {
+			found = p
+		}
+		return nil
+	})
+	return found
 }
 
 // restoreNamedVolumes 备份包内 volumes/<name>/volume.tar.gz 灌回对应 docker 卷（不存在则创建）。

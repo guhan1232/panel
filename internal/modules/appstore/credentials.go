@@ -299,6 +299,10 @@ func presetOf(appKey string, p map[string]string) (map[string]PresetItem, bool) 
 		add(out, "db_root_pass", "数据库 root 密码", p["root_pass"], true)
 		return out, len(out) > 0
 	case "halo":
+		// Halo 管理员用户名仅小写字母数字（官方校验 ^[a-z0-9][a-z0-9-]{3,63}$ 形态）；提前把关
+		if re := regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,62}$`); p["admin_user"] != "" && !re.MatchString(p["admin_user"]) {
+			return nil, false // 非法用户名不落 preset（部署校验会拒绝）
+		}
 		add(out, "admin_user", "管理员账号", p["admin_user"], false)
 		add(out, "admin_pass", "管理员密码", p["admin_pass"], true)
 		add(out, "db_pass", "数据库密码", p["db_pass"], true)
@@ -373,11 +377,14 @@ func mysqlMajorVer(out string) int {
 func haloAutoSetup(name string, p map[string]string) error {
 	host := mainContainer(name, "halo")
 	deadline := time.Now().Add(3 * time.Minute)
-	form := fmt.Sprintf("username=%s&password=%s&email=&site_title=Halo",
+	// SetupRequest 全字段（源码 SystemSetupEndpoint）：username/password/email/siteTitle/
+	// language/externalUrl——siteTitle 与 externalUrl 必填（@NotBlank/@NotNull @URL）
+	form := fmt.Sprintf("username=%s&password=%s&email=&siteTitle=Halo&language=zh-CN&externalUrl=http://localhost:8090/",
 		urlEncode(p["admin_user"]), urlEncode(p["admin_pass"]))
+	var lastOut string
 	for {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("等待 Halo 就绪超时")
+			return fmt.Errorf("等待 Halo 就绪超时（最后响应: %s）", lastOut)
 		}
 		out, _, err := execx.Run("appstore", 30*time.Second, "docker", "exec", host,
 			"curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST",
@@ -387,12 +394,14 @@ func haloAutoSetup(name string, p map[string]string) error {
 			return fmt.Errorf("docker exec 失败: %s", tailOf(out))
 		}
 		httpCode := strings.TrimSpace(out)
-		if httpCode == "204" || httpCode == "302" || httpCode == "400" {
-			// 204=初始化成功；302=已初始化过；400=表单校验失败（用户名不合法等，报告给日志）
-			if httpCode == "400" {
-				return fmt.Errorf("初始化表单被拒（检查管理员用户名格式，仅小写字母数字）")
-			}
+		lastOut = httpCode
+		if httpCode == "204" || httpCode == "302" {
+			// 204=初始化成功；302=已初始化过
 			return nil
+		}
+		if httpCode == "400" {
+			// 表单校验失败：重试也会被拒（值固定），直接报错
+			return fmt.Errorf("初始化表单被拒（检查管理员用户名/密码格式；用户名仅小写字母数字，密码≥5位）")
 		}
 		time.Sleep(5 * time.Second) // 404/503 等 = 尚未就绪，重试
 	}
