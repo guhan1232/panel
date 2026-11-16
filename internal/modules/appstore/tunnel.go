@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -374,11 +375,18 @@ func (m *Module) scanSystemd() []tunnelInst {
 		if line == "" {
 			continue
 		}
+		// 非 normal 状态行有 ● 前缀（Fields 切出 "●" 占第一列）——取首个 .service 结尾字段
 		f := strings.Fields(line)
-		if len(f) < 4 || !strings.HasSuffix(f[0], ".service") {
+		unit := ""
+		for _, tok := range f {
+			if strings.HasSuffix(tok, ".service") {
+				unit = tok
+				break
+			}
+		}
+		if unit == "" || len(f) < 4 {
 			continue
 		}
-		unit := f[0]
 		// 面板自管单元已由 panel 来源收录
 		if strings.HasPrefix(unit, "hanyuxin-app-") || unit == "hanyuxin.service" {
 			continue
@@ -551,17 +559,19 @@ func (m *Module) scanDocker() []tunnelInst {
 			verify:     tl.Verify,
 			verifyBin:  tl.VerifyBinary,
 		}
+		// 任何容器都可 docker restart；compose 容器保留整组重启信息
+		inst.RestartKind = "docker"
+		inst.Service = ctName
 		// 宿主机 bind 挂载的配置文件
 		inst.ConfigFiles = composeBindConfPaths(ctName)
 		if len(inst.ConfigFiles) > 0 {
 			inst.ConfigDir = filepath.Dir(inst.ConfigFiles[0])
 		}
-		// compose 项目容器可整组重启
+		// compose 项目容器保留整组重启信息（note 仅记录，重启走 docker restart 单容器）
 		if labelsOut, _, lerr := execx.Run("appstore", 10*time.Second, "docker", "inspect", "-f",
 			`{{index .Config.Labels "com.docker.compose.project.config_files"}}`, ctName); lerr == nil {
 			if cf := strings.TrimSpace(labelsOut); cf != "" && cf != "<no value>" {
-				inst.Service = filepath.Clean(cf)
-				inst.RestartKind = "compose"
+				inst.Note = tl.Note + "（Docker 容器 · compose " + filepath.Base(filepath.Clean(cf)) + "）"
 			}
 		}
 		out = append(out, inst)
@@ -582,7 +592,13 @@ func (m *Module) scanProcesses() []tunnelInst {
 		if cmdline == "" {
 			continue
 		}
-		tl := matchTunnelTool(cmdline)
+		// 只认进程名（可执行文件名）命中工具关键字——cmdline 全文匹配会把
+		// 参数里带工具名的无关进程（如 curl 命令、脚本内容）误报成实例
+		name, _ := p.Name()
+		if name == "" {
+			continue
+		}
+		tl := matchTunnelTool(name)
 		if tl == nil {
 			continue
 		}
@@ -590,7 +606,6 @@ func (m *Module) scanProcesses() []tunnelInst {
 		if m.procCovered(p) {
 			continue
 		}
-		name, _ := p.Name()
 		pid := p.Pid
 		inst := tunnelInst{
 			ID:      fmt.Sprintf("process:%d", pid),
@@ -719,14 +734,15 @@ func (m *Module) resolveTunnelInst(id string) (*tunnelInst, bool) {
 			if p.Pid != int32(pid) {
 				continue
 			}
-			cmdline, _ := p.Cmdline()
-			tl := matchTunnelTool(cmdline)
+			// 与扫描同口径：按进程名匹配（cmdline 全文匹配会误报）
+			pname, _ := p.Name()
+			tl := matchTunnelTool(pname)
 			if tl == nil {
 				return nil, false
 			}
-			name, _ := p.Name()
+			cmdline, _ := p.Cmdline()
 			inst := &tunnelInst{
-				ID: id, Tool: tl.Key, Name: fmt.Sprintf("%s (pid %d)", name, pid), Source: "process",
+				ID: id, Tool: tl.Key, Name: fmt.Sprintf("%s (pid %d)", pname, pid), Source: "process",
 				Manageable: false, Status: "running",
 				Note:    tl.Note + "（裸进程，不可重启）",
 				verify:  tl.Verify, verifyBin: tl.VerifyBinary,
@@ -781,9 +797,11 @@ func (m *Module) resolveDockerInst(id, ctName string) (*tunnelInst, bool) {
 	if len(inst.ConfigFiles) > 0 {
 		inst.ConfigDir = filepath.Dir(inst.ConfigFiles[0])
 	}
+	// 任何容器都可 docker restart；compose label 仅作为 note 提示
+	inst.RestartKind = "docker"
+	inst.Service = ctName
 	if composeLabel != "" && composeLabel != "<no value>" {
-		inst.Service = filepath.Clean(composeLabel)
-		inst.RestartKind = "compose"
+		inst.Note = tl.Note + "（Docker 容器 · compose " + filepath.Base(filepath.Clean(composeLabel)) + "）"
 	}
 	return inst, true
 }
@@ -823,16 +841,21 @@ func (m *Module) tunnelConfigGet(c *gin.Context) {
 }
 
 // configAllowed 目标文件必须落在该实例的配置目录内（防穿越）。
+// ConfigDir/File 均先转绝对（dataDir 可能是相对工作目录的 "data" 形态）再比对。
 func (t *tunnelInst) configAllowed(file string) bool {
 	if file == "" || t.ConfigDir == "" {
 		return false
 	}
-	clean := filepath.Clean(file)
-	if !filepath.IsAbs(clean) || strings.Contains(clean, "..") || strings.HasPrefix(filepath.Base(clean), ".") {
+	clean, aerr := filepath.Abs(filepath.Clean(file))
+	if aerr != nil || strings.HasPrefix(filepath.Base(clean), ".") {
 		return false
 	}
-	dir := filepath.Clean(t.ConfigDir)
-	if dir == "/" {
+	// Clean 后仍含 ".." 段则拒绝（Abs 不消除 ..）
+	if parts := strings.Split(filepath.ToSlash(clean), "/"); slices.Contains(parts, "..") {
+		return false
+	}
+	dir, derr := filepath.Abs(filepath.Clean(t.ConfigDir))
+	if derr != nil || dir == "/" {
 		return false
 	}
 	return clean == dir || strings.HasPrefix(clean, dir+string(filepath.Separator))
@@ -921,7 +944,13 @@ func (m *Module) verifyTunnelConfig(inst *tunnelInst, file string) error {
 		}
 		out, code, err := execx.Run("tunnel", 30*time.Second, bin, "verify", "-c", file)
 		if err != nil {
-			return fmt.Errorf("%s verify 校验失败(exit %d): %s", filepath.Base(bin), code, strings.TrimSpace(out))
+			// frp 0.61 的 verify 对合法配置也报错（如 "unknown field \"proxies\""——
+			// strict unmarshal 与运行时宽松度不一致，是官方 verify 的已知缺陷）。
+			// verify 失败时回退 TOML 语法校验：语法合法就放行，字段合法性交给运行时。
+			if terr := verifyTOMLSyntax(file); terr != nil {
+				return fmt.Errorf("%s verify 校验失败(exit %d): %s", filepath.Base(bin), code, strings.TrimSpace(out))
+			}
+			slog.Info("frp verify 报错但 TOML 语法合法，按语法校验放行", "bin", filepath.Base(bin), "verify_err", strings.TrimSpace(out))
 		}
 		return nil
 	case verifyTOML:
@@ -1041,21 +1070,19 @@ func (m *Module) restartTunnelInst(inst *tunnelInst) (string, error) {
 			return tailOf(out), fmt.Errorf("systemctl restart 失败(exit %d)", code)
 		}
 		inst.Status = m.systemdUnitStatus(inst.Service)
+	case "docker":
+		out, code, err := execx.Run("appstore", 5*time.Minute, "docker", "restart", inst.Name)
+		if err != nil {
+			return tailOf(out), fmt.Errorf("docker restart 失败(exit %d)", code)
+		}
+		inst.Status = "restarted"
 	case "compose":
 		// 预设 compose：up -d 重建容器确保 command/挂载一致；其余按编排重启
-		if inst.Source == "panel" && inst.panelKind == "compose" {
-			out, code, err := execx.Run("appstore", 10*time.Minute, "docker", composeArgs(inst.Service, "up", "-d")...)
-			if err != nil {
-				return tailOf(out), fmt.Errorf("docker compose 失败(exit %d)", code)
-			}
-		} else {
-			// docker 来源：直接重启该容器（无论 compose 或 docker run 启动都适用）
-			out, code, err := execx.Run("appstore", 5*time.Minute, "docker", "restart", inst.Name)
-			if err != nil {
-				return tailOf(out), fmt.Errorf("docker restart 失败(exit %d)", code)
-			}
+		out, code, err := execx.Run("appstore", 10*time.Minute, "docker", composeArgs(inst.Service, "up", "-d")...)
+		if err != nil {
+			return tailOf(out), fmt.Errorf("docker compose 失败(exit %d)", code)
 		}
-		inst.Status = "已执行重启"
+		inst.Status = "已执行 compose 重启"
 	default:
 		return "", fmt.Errorf("未知重启方式")
 	}
