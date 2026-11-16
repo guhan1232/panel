@@ -27,55 +27,34 @@
         <template #tab>
           <span class="ops-tab"><AppstoreOutlined /><span class="ops-tab__label">应用商店</span><span class="ops-tab__count">{{ templates.length }}</span></span>
         </template>
-        <a-row :gutter="16" class="store-grid">
-          <a-col :xs="24" :xl="16">
-            <section class="ops-panel">
-              <header class="ops-panel__head">
-                <div>
-                  <h3 class="ops-panel__title">容器模板</h3>
-                  <p class="ops-panel__desc">预设账号密码一键部署，部署时可为镜像选择加速源。</p>
-                </div>
-                <div class="ops-panel__actions">
-                  <WmStatusPill :label="`显示 ${filteredTemplates.length} / ${templates.length}`" tone="neutral" :dot="false" outline />
-                  <a-button v-if="!docker.installed" size="small" type="primary" :loading="installing" @click="installDocker">安装 Docker</a-button>
-                </div>
-              </header>
-              <div class="ops-panel__body">
-                <div class="ops-card-grid" v-if="filteredTemplates.length">
-                  <article v-for="t in filteredTemplates" :key="t.key" class="store-card">
-                    <div class="store-card__head">
-                      <span class="store-card__avatar store-card__avatar--docker">{{ (t.name || '?').slice(0, 1) }}</span>
-                      <div class="store-card__title">
-                        <b class="wm-truncate">{{ t.name }}</b>
-                        <span v-if="t.version" class="store-card__ver">v{{ t.version }}</span>
-                      </div>
-                    </div>
-                    <p class="store-card__desc">{{ t.desc }}</p>
-                    <div class="store-card__tags">
-                      <WmStatusPill :label="t.source === 'remote' ? '镜像源' : '内置'" :tone="t.source === 'remote' ? 'danger' : 'success'" :dot="false" outline />
-                    </div>
-                    <div class="store-card__foot">
-                      <a-button type="primary" size="small" :disabled="!docker.installed || !docker.compose" @click="openInstall(t)">部署</a-button>
-                    </div>
-                  </article>
-                </div>
-                <WmEmptyState v-else compact title="没有匹配的模板" description="试试更换关键词，或把来源筛选切回「全部」。" />
-              </div>
-            </section>
-          </a-col>
-          <a-col :xs="24" :xl="8">
-            <div class="ops-stack">
-              <WmSectionCard title="运行环境" description="Docker 与镜像加速状态">
-                <div class="store-env">
-                  <div><span>引擎</span><WmStatusPill :label="docker.installed ? '已安装' : '未安装'" :tone="docker.installed ? 'success' : 'danger'" /></div>
-                  <div><span>compose 插件</span><WmStatusPill :label="docker.compose ? '就绪' : '缺失'" :tone="docker.compose ? 'success' : 'warning'" /></div>
-                  <div><span>模板来源</span><b>内置 {{ builtinCount }} · 镜像源 {{ remoteCount }}</b></div>
-                </div>
-                <WmNotice tone="neutral" class="wm-mt-4">镜像加速写入 daemon.json，修改前自动备份；保存后需重启 Docker，运行中的容器会短暂中断。</WmNotice>
-              </WmSectionCard>
+        <WmSectionCard title="容器模板" description="预设账号密码一键部署，部署时可为镜像选择加速源。" flush>
+          <template #actions>
+            <div class="env-inline">
+              <WmStatusPill :label="docker.installed ? '引擎 已安装' : '引擎 未安装'" :tone="docker.installed ? 'success' : 'danger'" :dot="false" outline />
+              <WmStatusPill :label="docker.compose ? 'compose 就绪' : 'compose 缺失'" :tone="docker.compose ? 'success' : 'warning'" :dot="false" outline />
+              <a-button v-if="!docker.installed" size="small" type="primary" :loading="installing" @click="installDocker">安装 Docker</a-button>
             </div>
-          </a-col>
-        </a-row>
+          </template>
+          <div class="ops-panel__body">
+            <div class="ops-card-grid apps-six" v-if="filteredTemplates.length">
+              <article v-for="t in filteredTemplates" :key="t.key" class="store-card">
+                <div class="store-card__head">
+                  <span class="store-card__avatar store-card__avatar--docker">{{ (t.name || '?').slice(0, 1) }}</span>
+                  <div class="store-card__title">
+                    <b class="wm-truncate">{{ t.name }}</b>
+                    <span v-if="t.version" class="store-card__ver">v{{ t.version }}</span>
+                  </div>
+                </div>
+                <p class="store-card__desc">{{ t.desc }}</p>
+                <div class="store-card__foot store-card__foot--split">
+                  <WmStatusPill :label="t.source === 'remote' ? '镜像源' : '内置'" :tone="t.source === 'remote' ? 'danger' : 'success'" :dot="false" outline />
+                  <a-button type="primary" size="small" :disabled="!docker.installed || !docker.compose" @click="openInstall(t)">部署</a-button>
+                </div>
+              </article>
+            </div>
+            <WmEmptyState v-else compact title="没有匹配的模板" description="试试更换关键词，或把来源筛选切回「全部」。" />
+          </div>
+        </WmSectionCard>
       </a-tab-pane>
 
       <!-- 总览 -->
