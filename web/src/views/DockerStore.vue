@@ -108,18 +108,18 @@
           </template>
           <WmEmptyState v-if="containers && containers.installed === false" compact title="Docker 未安装" description="先安装 Docker。" />
           <WmTable v-else :data="ctRows" v-loading="ctLoading" empty-title="没有容器" empty-description="先部署 Compose 应用或 docker run。">
-            <WmColumn label="名称" min-width="170"><template #default="{ row }"><b>{{ row.Names }}</b></template></WmColumn>
+            <WmColumn label="名称" min-width="170"><template #default="{ row }"><b><a class="ct-name" @click="openCtDetail(row)">{{ row.Names }}</a></b></template></WmColumn>
             <WmColumn label="镜像" min-width="200"><template #default="{ row }"><span class="wm-mono">{{ row.Image }}</span></template></WmColumn>
             <WmColumn label="状态" width="110"><template #default="{ row }"><WmStatusPill :label="stateLabel(row.State)" :tone="row.State === 'running' ? 'success' : row.State === 'exited' ? 'danger' : 'warning'" :dot="row.State === 'running'" /></template></WmColumn>
             <WmColumn label="端口（站点入口）" min-width="200"><template #default="{ row }"><span class="wm-mono wm-truncate">{{ row.Ports || '-' }}</span></template></WmColumn>
-            <WmColumn label="操作" width="330" fixed="right">
+            <WmColumn label="操作" width="380" fixed="right">
               <template #default="{ row }">
+                <a-button type="link" size="small" @click="openCtDetail(row)">详情</a-button>
                 <a-button v-if="row.State !== 'running'" type="link" size="small" @click="ctAct(row, 'start')">启动</a-button>
                 <a-button v-else type="link" size="small" @click="ctAct(row, 'stop')">停止</a-button>
                 <a-button type="link" size="small" @click="ctAct(row, 'restart')">重启</a-button>
                 <a-button v-if="row.State === 'running'" type="link" size="small" @click="ctTerm(row)">终端</a-button>
                 <a-button type="link" size="small" @click="ctLogs(row)">日志</a-button>
-                <a-button type="link" size="small" @click="downloadLogs(row)">下载日志</a-button>
                 <a-button type="link" size="small" danger @click="ctRemove(row)">删除</a-button>
               </template>
             </WmColumn>
@@ -210,7 +210,12 @@
             <WmColumn label="名称" min-width="180"><template #default="{ row }"><b class="wm-mono">{{ row.Name }}</b></template></WmColumn>
             <WmColumn label="驱动" width="120"><template #default="{ row }">{{ row.Driver }}</template></WmColumn>
             <WmColumn label="范围" width="110"><template #default="{ row }">{{ row.Scope }}</template></WmColumn>
-            <WmColumn label="操作" width="80"><template #default="{ row }"><a-button v-if="!['bridge','host','none'].includes(row.Name)" type="link" size="small" danger @click="delNetwork(row.Name)">删除</a-button></template></WmColumn>
+            <WmColumn label="操作" width="150">
+              <template #default="{ row }">
+                <a-button type="link" size="small" @click="openNetMembers(row.Name)">成员</a-button>
+                <a-button v-if="!['bridge','host','none'].includes(row.Name)" type="link" size="small" danger @click="delNetwork(row.Name)">删除</a-button>
+              </template>
+            </WmColumn>
           </WmTable>
         </WmSectionCard>
       </a-tab-pane>
@@ -225,7 +230,12 @@
           <WmTable :data="volRows" v-loading="volLoading" empty-title="没有存储卷" empty-description="">
             <WmColumn label="名称" min-width="240"><template #default="{ row }"><b class="wm-mono">{{ row.Name }}</b></template></WmColumn>
             <WmColumn label="驱动" width="110"><template #default="{ row }">{{ row.Driver }}</template></WmColumn>
-            <WmColumn label="操作" width="80"><template #default="{ row }"><a-button type="link" size="small" danger @click="delVolume(row.Name)">删除</a-button></template></WmColumn>
+            <WmColumn label="操作" width="130">
+              <template #default="{ row }">
+                <a-button type="link" size="small" @click="openVolDetail(row.Name)">详情</a-button>
+                <a-button type="link" size="small" danger @click="delVolume(row.Name)">删除</a-button>
+              </template>
+            </WmColumn>
           </WmTable>
         </WmSectionCard>
       </a-tab-pane>
@@ -452,6 +462,125 @@
           </a-select>
         </a-form-item>
       </a-form>
+    </a-modal>
+
+    <!-- 容器详情抽屉（宝塔式：左侧导航 + 右侧内容） -->
+    <a-drawer v-model:open="ctDetailDlg" :title="ctDetailName" :width="980" class="ct-detail-drawer" :body-style="{ padding: 0 }">
+      <div class="ct-detail">
+        <aside class="ct-detail__nav">
+          <div v-for="s in ctSections" :key="s.key" class="ct-detail__nav-item" :class="{ active: ctSection === s.key }" @click="ctSection = s.key">{{ s.label }}</div>
+        </aside>
+        <div class="ct-detail__body">
+          <!-- 容器状态 -->
+          <template v-if="ctSection === 'status'">
+            <div class="ct-sec">
+              <div class="ct-sec__field"><span>当前状态</span><b><WmStatusPill :label="stateLabel(ctDetail?.status || '')" :tone="(ctDetail?.status || '') === 'running' ? 'success' : 'danger'" :dot="ctDetail?.status === 'running'" /></b></div>
+              <div style="display: flex; gap: 10px; margin: 16px 0">
+                <a-button v-if="ctDetail?.status !== 'running'" @click="detailAct('start')">启动</a-button>
+                <a-button v-else @click="detailAct('stop')">停止</a-button>
+                <a-button @click="detailAct('restart')">重启</a-button>
+              </div>
+              <div class="ct-sec__field"><span>容器编排</span><b>{{ ctDetail?.project ? `${ctDetail.project}（该容器来自编排，如需管理请前往「编排」界面）` : '独立容器' }}</b></div>
+            </div>
+          </template>
+          <!-- 容器详情 -->
+          <template v-else-if="ctSection === 'info'">
+            <div class="ct-sec">
+              <div class="ct-sec__field"><span>容器编排</span><b>{{ ctDetail?.project || '独立容器' }}</b></div>
+              <div class="ct-sec__field"><span>容器名称</span><b class="wm-mono">{{ ctDetail?.name }}</b></div>
+              <div class="ct-sec__field"><span>容器 ID</span><b class="wm-mono">{{ (ctDetail?.id || '').slice(0, 12) }}</b></div>
+              <div class="ct-sec__field"><span>使用的镜像</span><b class="wm-mono">{{ ctDetail?.image }}</b></div>
+              <div class="ct-sec__field"><span>创建时间</span><b class="wm-mono">{{ fmtTime(ctDetail?.created) }}</b></div>
+              <div class="ct-sec__field"><span>启动时间</span><b class="wm-mono">{{ fmtTime(ctDetail?.started_at) }}</b></div>
+              <div class="ct-sec__field"><span>重启策略</span><b>{{ ctDetail?.restart_policy || '-' }}</b></div>
+              <div class="ct-sec__field"><span>端口</span>
+                <b>
+                  <a-tag v-for="p in ctDetail?.ports || []" :key="p.container_port + p.host_port" color="green">{{ p.host_port }} -&gt; {{ p.container_port }}</a-tag>
+                  <span v-if="!(ctDetail?.ports || []).length">--</span>
+                </b>
+              </div>
+              <div class="ct-sec__field"><span>IP</span><b><a-tag v-if="ctDetail?.ip" color="green">{{ ctDetail.ip }}</a-tag><span v-else>--</span></b></div>
+              <div class="ct-sec__field"><span>IPv6</span><b>{{ ctDetail?.ip6 || '--' }}</b></div>
+            </div>
+          </template>
+          <!-- 数据存储卷 -->
+          <template v-else-if="ctSection === 'mounts'">
+            <WmTable :data="ctMounts" v-loading="ctMountsLoading" size="small" empty-title="没有挂载" empty-description="该容器未声明任何数据卷挂载。">
+              <WmColumn label="类型" width="90"><template #default="{ row }"><WmStatusPill :label="row.type === 'bind' ? 'bind' : row.type === 'volume' ? 'volume' : row.type" tone="info" :dot="false" /></template></WmColumn>
+              <WmColumn label="宿主源" min-width="220"><template #default="{ row }"><span class="wm-mono">{{ row.source }}</span></template></WmColumn>
+              <WmColumn label="容器目标" min-width="180"><template #default="{ row }"><span class="wm-mono">{{ row.destination }}</span></template></WmColumn>
+            </WmTable>
+          </template>
+          <!-- 实时监控 -->
+          <template v-else-if="ctSection === 'stats'">
+            <div style="margin-bottom: 12px"><a-button size="small" @click="loadCtStats"><ReloadOutlined />刷新快照</a-button></div>
+            <div class="wm-grid-4" v-if="ctStats && ctStats.Name">
+              <WmStatCard dense label="CPU" :value="ctStats.CPUPerc" tone="info" />
+              <WmStatCard dense label="内存" :value="ctStats.MemUsage" tone="success" />
+              <WmStatCard dense label="内存占比" :value="ctStats.MemPerc" tone="neutral" />
+              <WmStatCard dense label="网络 I/O" :value="ctStats.NetIO" tone="info" />
+              <WmStatCard dense label="磁盘 I/O" :value="ctStats.BlockIO" tone="neutral" />
+              <WmStatCard dense label="进程数" :value="ctStats.PIDs" tone="warning" />
+            </div>
+            <WmEmptyState v-else compact title="暂无监控数据" description="点击刷新获取容器资源快照。" />
+          </template>
+          <!-- 容器日志 -->
+          <template v-else-if="ctSection === 'logs'">
+            <WmToolbar>
+              <a-button size="small" @click="loadCtLogs(100)">最近 100 行</a-button>
+              <a-button size="small" @click="loadCtLogs(500)">最近 500 行</a-button>
+              <a-button size="small" @click="downloadLogs({ Names: ctDetailName })">下载全量</a-button>
+            </WmToolbar>
+            <WmCodeBlock :content="ctLogContent || '暂无日志'" :label="`${ctDetailName} / logs`" />
+          </template>
+          <!-- 反向代理 -->
+          <template v-else-if="ctSection === 'proxy'">
+            <div class="ct-sec">
+              <WmNotice tone="neutral">为该容器发布端口创建域名反代站点（自动在「网站」模块生成 proxy 站点，绑定域名即可访问）。</WmNotice>
+              <div class="ct-proxy-row">
+                <a-input v-model:value="rpDomain" placeholder="域名，如 halo.example.com" style="flex: 1" />
+                <a-select v-model:value="rpPort" style="width: 140px" placeholder="端口">
+                  <a-select-option v-for="p in rpPorts" :key="p" :value="p">{{ p }}</a-select-option>
+                </a-select>
+                <a-button type="primary" :loading="rpCreating" @click="createReverseProxy">创建反代</a-button>
+              </div>
+              <div class="hint wm-mt-2" v-if="rpUpstream">目标：<span class="wm-mono">{{ rpUpstream }}</span></div>
+              <div class="hint wm-mt-2">创建后可在「网站」模块管理该站点（HTTPS/证书/域名）。</div>
+            </div>
+          </template>
+          <!-- 容器终端 -->
+          <template v-else>
+            <div class="ct-sec">
+              <WmNotice tone="neutral">容器终端在「终端」页面打开（独立标签，支持多容器并行）。</WmNotice>
+              <a-button type="primary" style="margin-top: 12px" @click="ctTerm({ Names: ctDetailName })">打开容器终端</a-button>
+            </div>
+          </template>
+        </div>
+      </div>
+    </a-drawer>
+
+    <!-- 网络成员弹窗 -->
+    <a-modal v-model:open="netMembersDlg" :title="`网络成员 - ${netMembersName}`" width="640px" :footer="null">
+      <WmTable :data="netMembers" v-loading="netMembersLoading" size="small" empty-title="该网络没有运行中的成员容器" empty-description="">
+        <WmColumn label="容器" min-width="180"><template #default="{ row }"><b class="wm-mono">{{ row.name }}</b></template></WmColumn>
+        <WmColumn label="IP" width="160"><template #default="{ row }"><span class="wm-mono">{{ row.ip || '-' }}</span></template></WmColumn>
+      </WmTable>
+    </a-modal>
+
+    <!-- 存储卷详情弹窗 -->
+    <a-modal v-model:open="volDetailDlg" :title="`存储卷 - ${volDetailName}`" width="720px" :footer="null">
+      <template v-if="volDetail">
+        <div class="ct-sec">
+          <div class="ct-sec__field"><span>挂载点</span><b class="wm-mono">{{ volDetail.mountpoint }}</b></div>
+          <div class="ct-sec__field"><span>驱动</span><b>{{ volDetail.driver }}</b></div>
+          <div class="ct-sec__field"><span>占用容器</span>
+            <b>
+              <a-tag v-for="c in volDetail.containers || []" :key="c" class="wm-mono">{{ c }}</a-tag>
+              <span v-if="!(volDetail.containers || []).length" class="wm-text-muted">无（可安全删除）</span>
+            </b>
+          </div>
+        </div>
+      </template>
     </a-modal>
   </div>
 </template>
@@ -781,6 +910,149 @@ async function ctLogs(row: any) {
 // ctTerm 跳转终端页并自动开容器终端标签
 function ctTerm(row: any) {
   router.push({ path: '/terminal', query: { container: row.Names } })
+}
+
+// ---- 容器详情抽屉（宝塔式：左侧导航 + 右侧内容） ----
+const ctDetailDlg = ref(false)
+const ctDetailName = ref('')
+const ctSection = ref('status')
+const ctSections = [
+  { key: 'status', label: '容器状态' },
+  { key: 'info', label: '容器详情' },
+  { key: 'mounts', label: '数据存储卷' },
+  { key: 'stats', label: '实时监控' },
+  { key: 'logs', label: '容器日志' },
+  { key: 'proxy', label: '反向代理' },
+  { key: 'term', label: '容器终端' }
+]
+const ctDetail = ref<any>(null)
+const ctMounts = ref<any[]>([])
+const ctMountsLoading = ref(false)
+const ctStats = ref<any>(null)
+const ctLogContent = ref('')
+const rpDomain = ref('')
+const rpPort = ref<number | undefined>(undefined)
+const rpPorts = ref<number[]>([])
+const rpUpstream = ref('')
+const rpCreating = ref(false)
+
+async function openCtDetail(row: any) {
+  ctDetailName.value = row.Names
+  ctSection.value = 'status'
+  ctDetail.value = null
+  ctMounts.value = []
+  ctStats.value = null
+  ctLogContent.value = ''
+  rpDomain.value = ''
+  rpPort.value = undefined
+  rpPorts.value = []
+  rpUpstream.value = ''
+  ctDetailDlg.value = true
+  // 详情 + 反代端口预览并行拉
+  try {
+    ctDetail.value = (await api.get(`/apps/docker/containers/${encodeURIComponent(row.Names)}/detail`)) as any
+  } catch { /* 详情失败不阻断 */ }
+  try {
+    const pv: any = await api.get(`/apps/docker/containers/${encodeURIComponent(row.Names)}/reverse-proxy/preview`)
+    rpPorts.value = pv.ports || []
+    rpUpstream.value = pv.upstream || ''
+    if (rpPorts.value.length) rpPort.value = rpPorts.value[0]
+  } catch { /* 未发布端口 */ }
+}
+
+async function detailAct(action: string) {
+  await api.post(`/apps/docker/containers/${encodeURIComponent(ctDetailName.value)}/${action}`)
+  ElMessage.success('已' + (action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'))
+  try {
+    ctDetail.value = (await api.get(`/apps/docker/containers/${encodeURIComponent(ctDetailName.value)}/detail`)) as any
+  } catch { /* ignore */ }
+  loadContainers()
+}
+
+watch(() => ctSection.value, async (s) => {
+  if (s === 'mounts') {
+    ctMountsLoading.value = true
+    try {
+      ctMounts.value = (await api.get(`/apps/docker/containers/${encodeURIComponent(ctDetailName.value)}/mounts`)) as any[]
+    } catch {
+      ctMounts.value = []
+    } finally {
+      ctMountsLoading.value = false
+    }
+  } else if (s === 'stats') {
+    loadCtStats()
+  } else if (s === 'logs' && !ctLogContent.value) {
+    loadCtLogs(300)
+  }
+})
+
+async function loadCtStats() {
+  try {
+    ctStats.value = (await api.get(`/apps/docker/containers/${encodeURIComponent(ctDetailName.value)}/stats`)) as any
+  } catch {
+    ctStats.value = null
+  }
+}
+
+async function loadCtLogs(tail: number) {
+  try {
+    const d: any = await api.get(`/apps/docker/containers/${encodeURIComponent(ctDetailName.value)}/logs`, { params: { tail } })
+    ctLogContent.value = d.logs
+  } catch {
+    ctLogContent.value = ''
+  }
+}
+
+async function createReverseProxy() {
+  if (!rpDomain.value.trim()) {
+    ElMessage.warning('请填写域名')
+    return
+  }
+  if (!rpPort.value) {
+    ElMessage.warning('容器未发布端口，无法反代')
+    return
+  }
+  rpCreating.value = true
+  try {
+    const d: any = await api.post(`/apps/docker/containers/${encodeURIComponent(ctDetailName.value)}/reverse-proxy`, { domain: rpDomain.value.trim(), port: rpPort.value }, { timeout: 60000 })
+    ElMessage.success(d.message || '反代站点已创建')
+    rpDomain.value = ''
+  } finally {
+    rpCreating.value = false
+  }
+}
+
+// ---- 网络成员 ----
+const netMembersDlg = ref(false)
+const netMembersName = ref('')
+const netMembers = ref<any[]>([])
+const netMembersLoading = ref(false)
+
+async function openNetMembers(name: string) {
+  netMembersName.value = name
+  netMembersDlg.value = true
+  netMembersLoading.value = true
+  try {
+    netMembers.value = (await api.get(`/apps/docker/networks/${encodeURIComponent(name)}/members`)) as any[]
+  } catch {
+    netMembers.value = []
+  } finally {
+    netMembersLoading.value = false
+  }
+}
+
+// ---- 存储卷详情 ----
+const volDetailDlg = ref(false)
+const volDetailName = ref('')
+const volDetail = ref<any>(null)
+
+async function openVolDetail(name: string) {
+  volDetailName.value = name
+  volDetailDlg.value = true
+  volDetail.value = null
+  try {
+    volDetail.value = (await api.get(`/apps/docker/volumes/${encodeURIComponent(name)}/detail`)) as any
+  } catch { /* ignore */ }
 }
 
 // ---- 日志下载 ----

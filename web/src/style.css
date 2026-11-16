@@ -635,6 +635,20 @@ a { color: inherit; text-decoration: none; }
 .topo-row { display: flex; align-items: center; gap: 10px; padding: 4px 0 4px 18px; font-size: 12px; }
 .topo-row b { font-weight: 500; }
 .topo-row span:last-child { margin-left: auto; white-space: nowrap; }
+/* 容器详情抽屉（宝塔式左导航） */
+.ct-detail { display: flex; min-height: 100%; }
+.ct-detail__nav { width: 150px; flex-shrink: 0; border-right: 1px solid var(--wm-line); padding: 12px 8px; }
+.ct-detail__nav-item { padding: 9px 12px; border-radius: 8px; font-size: 13px; color: var(--wm-ink-2); cursor: pointer; margin-bottom: 2px; transition: background .15s; }
+.ct-detail__nav-item:hover { background: var(--wm-hover, rgba(15, 118, 110, .06)); }
+.ct-detail__nav-item.active { background: var(--wm-primary-soft, rgba(15, 118, 110, .1)); color: var(--wm-primary, #0f766e); font-weight: 550; }
+.ct-detail__body { flex: 1; min-width: 0; padding: 20px 24px; }
+.ct-sec__field { display: flex; align-items: baseline; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--wm-line); font-size: 13px; }
+.ct-sec__field:last-child { border-bottom: 0; }
+.ct-sec__field > span { width: 90px; flex-shrink: 0; color: var(--wm-ink-3); }
+.ct-sec__field > b { min-width: 0; font-weight: 500; word-break: break-all; }
+.ct-proxy-row { display: flex; gap: 10px; margin-top: 14px; }
+.ct-name { cursor: pointer; color: inherit; }
+.ct-name:hover { color: var(--wm-primary, #0f766e); }
 .store-env b { font-weight: 500; }
 .store-subhead { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
 
