@@ -150,26 +150,6 @@ func required(p map[string]string, key, label string) (string, error) {
 
 var templates = []Template{
 	{
-		Key: "nginx", Name: "Nginx", Desc: "Web 服务器/反向代理（容器）", Kind: "compose",
-		Params: []Param{{Key: "port", Label: "宿主机端口", Def: "80", Required: true}},
-		Gen: func(p map[string]string) (string, error) {
-			port, err := portParam(p, "80")
-			if err != nil {
-				return "", err
-			}
-			return fmt.Sprintf(`services:
-  nginx:
-    image: nginx:stable
-    ports:
-      - %q
-    volumes:
-      - ./conf:/etc/nginx/conf.d:ro
-      - ./www:/usr/share/nginx/html:ro
-    restart: always
-`, port+":80"), nil
-		},
-	},
-	{
 		Key: "redis", Name: "Redis 7", Desc: "内存数据库/缓存（容器）", Kind: "compose",
 		Params: []Param{
 			{Key: "port", Label: "宿主机端口", Def: "6379", Required: true},
