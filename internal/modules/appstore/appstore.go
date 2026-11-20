@@ -1369,7 +1369,8 @@ volumes:
 				}
 				return map[string]string{
 					// 首启自动生成 mTLS 证书与管理员一次性密码（admin-one-time-password.txt），
-					// 无需预置 identity；Web 默认仅本机监听，安全。
+					// 无需预置 identity；Web 默认仅本机监听，安全。enroll_enabled=true
+					// 开启客户端注册码接入（客户端引导页凭码自助换取证书）。
 					"server.toml": fmt.Sprintf(`data_dir = "data"
 
 [bridge]
@@ -1379,6 +1380,7 @@ max_client_tunnels = 32
 
 [web]
 addr = "127.0.0.1:%s"
+enroll_enabled = true
 
 [proxy]
 http_addr = ""

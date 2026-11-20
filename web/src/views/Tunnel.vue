@@ -1,6 +1,6 @@
 <template>
   <div class="wm-page tunnel-page">
-    <WmSectionCard title="隧道穿透" description="ReTunnel 专属管理：本面板配套内网穿透工具（cnb.cool/hanyuxin/ReTunnel，mTLS + QUIC），一键安装服务端/客户端、配置在线编辑（ReTunnel 语义校验、失败自动回滚）与服务重启；同时兼容扫描 FRP 等第三方穿透工具。">
+    <WmSectionCard title="隧道穿透" description="ReTunnel 专属管理：本面板配套内网穿透工具（cnb.cool/hanyuxin/ReTunnel，mTLS + QUIC），一键安装、签发客户端（注册码/配对包）、隧道管理与配置编辑；同时兼容扫描 FRP 等第三方穿透工具。">
       <template #actions>
         <a-button size="small" type="primary" ghost :loading="scanning" @click="scan"><ReloadOutlined spin />重新扫描</a-button>
       </template>
@@ -54,8 +54,9 @@
             <span v-else class="wm-text-muted">未找到</span>
           </template>
         </WmColumn>
-        <WmColumn label="操作" width="230" fixed="right">
+        <WmColumn label="操作" width="280" fixed="right">
           <template #default="{ row }">
+            <a-button v-if="row.tool === 'retunnel-server' || row.tool === 'retunnel-client'" type="link" size="small" @click="openManage(row)">管理</a-button>
             <a-button type="link" size="small" :disabled="!row.config_files.length" @click="openEdit(row, row.config_files[0])">编辑配置</a-button>
             <a-button v-if="row.config_files.length > 1" type="link" size="small" @click="showFiles(row)">全部文件</a-button>
             <a-button type="link" size="small" :disabled="!row.restart_kind" @click="restart(row)">重启</a-button>
@@ -96,6 +97,149 @@
       </template>
     </a-modal>
 
+    <!-- ReTunnel 管理抽屉 -->
+    <a-drawer v-model:open="mgrDlg" :title="mgrTitle" :width="760">
+      <a-spin :spinning="mgrLoading">
+        <!-- ===== 服务端 ===== -->
+        <template v-if="mgrData && mgrData.tool === 'retunnel-server'">
+          <div class="rt-mgr-sec">
+            <div class="rt-mgr-sec__title">概览</div>
+            <div class="rt-mgr-grid">
+              <div class="rt-mgr-item"><span class="rt-k">Web 控制台</span><span class="wm-mono">{{ mgrData.web_addr }}<a-tag v-if="mgrData.web_tls" color="green" style="margin-left:6px">TLS</a-tag></span></div>
+              <div class="rt-mgr-item"><span class="rt-k">注册码接入</span><WmStatusPill :label="mgrData.enroll_enabled ? '已开启' : '已关闭'" :tone="mgrData.enroll_enabled ? 'success' : 'muted'" /></div>
+              <div class="rt-mgr-item"><span class="rt-k">数据目录</span><span class="wm-mono wm-truncate">{{ mgrData.data_dir }}</span></div>
+              <div class="rt-mgr-item"><span class="rt-k">控制台探活</span>
+                <a-button size="small" type="link" :loading="checkLoading" @click="doCheck">检测</a-button>
+                <span v-if="checkResult" :style="{color: checkResult.ok ? 'var(--wm-green,#389e0d)' : 'var(--wm-red,#cf1322)'}">{{ checkResult.detail }}</span>
+              </div>
+            </div>
+            <a-alert v-if="mgrData.admin_one_time_password" type="warning" show-icon style="margin-top:10px">
+              <template #message>管理员初始密码（仅显示一次，登录控制台后请立即修改）</template>
+              <template #description>
+                <span class="wm-mono rt-pw">{{ mgrData.admin_one_time_password }}</span>
+                <a-button type="link" size="small" @click="copyText(mgrData.admin_one_time_password)">复制</a-button>
+                <div class="rt-hint">首次登录 Web 控制台后必须改密；改密后此提示不再出现。Web 控制台仅本机监听，远程访问用 SSH 隧道，或在配置中改公网监听 + TLS。</div>
+              </template>
+            </a-alert>
+            <div v-else class="rt-hint" style="margin-top:10px">
+              一次性密码文件已不存在（服务重启会清除）。若 Web 管理密码丢失，
+              <a-popconfirm title="将短暂停服并生成新的一次性管理员密码，确认？" @confirm="doResetPassword">
+                <a-button type="link" size="small" style="padding:0">点此重置管理员密码</a-button>
+              </a-popconfirm>
+              <span v-if="resetPassword" class="rt-pw" style="margin-left:6px;color:var(--wm-red,#cf1322)">{{ resetPassword }}</span>
+            </div>
+          </div>
+
+          <div class="rt-mgr-sec">
+            <div class="rt-mgr-sec__title">签发客户端（注册码 / 配对包）</div>
+            <a-space>
+              <a-input v-model:value="issueID" placeholder="客户端 ID（如 my-laptop）" style="width:240px" />
+              <a-button type="primary" :loading="issuing" @click="doIssue">签发并生成注册码</a-button>
+            </a-space>
+            <div class="rt-hint" style="margin-top:6px">已填 Web 管理密码时经控制台签发（无中断）；未填时自动短暂停服走 CLI 签发（秒级窗口，服务随后自动拉起）。</div>
+            <a-alert v-if="issueResult" type="success" show-icon style="margin-top:10px">
+              <template #message>已签发 {{ issueResult.client_id }}</template>
+              <template #description>
+                <div class="rt-code-line">注册码（24 小时有效，一次性）：<b class="wm-mono rt-pw">{{ issueResult.enroll_code }}</b>
+                  <a-button type="link" size="small" @click="copyText(issueResult.enroll_code)">复制</a-button></div>
+                <div class="rt-actions-line">
+                  <a :href="pairingURL(issueResult.zip)" target="_blank"><a-button size="small">下载配对包 ZIP</a-button></a>
+                </div>
+                <div class="rt-hint">{{ issueResult.hint }}</div>
+              </template>
+            </a-alert>
+          </div>
+
+          <div class="rt-mgr-sec">
+            <div class="rt-mgr-sec__title">客户端（{{ (mgrData.clients || []).length }}）</div>
+            <WmTable :data="mgrData.clients || []" size="small" max-height="220" empty-title="还没有客户端">
+              <WmColumn prop="id" label="ID" min-width="140" />
+              <WmColumn prop="remark" label="备注" min-width="110"><template #default="{ row }">{{ row.remark || '—' }}</template></WmColumn>
+              <WmColumn label="状态" width="100">
+                <template #default="{ row }"><WmStatusPill :label="row.revoked ? '已吊销' : '正常'" :tone="row.revoked ? 'error' : 'success'" /></template>
+              </WmColumn>
+              <WmColumn label="注册码" width="140">
+                <template #default="{ row }">
+                  <span v-if="row.has_code" style="color:var(--wm-green,#389e0d)">可用</span>
+                  <span v-else class="wm-text-muted">无/过期</span>
+                </template>
+              </WmColumn>
+              <WmColumn label="操作" width="180">
+                <template #default="{ row }">
+                  <a-button v-if="!row.revoked" type="link" size="small" :disabled="!consolePwd" @click="regenCode(row.id)">重生成注册码</a-button>
+                  <a-popconfirm v-if="!row.revoked" title="吊销后客户端立即断开且无法重连，确认？" @confirm="clientAction(row.id, 'revoke')">
+                    <a-button type="link" size="small" danger :disabled="!consolePwd">吊销</a-button>
+                  </a-popconfirm>
+                </template>
+              </WmColumn>
+            </WmTable>
+          </div>
+
+          <div class="rt-mgr-sec">
+            <div class="rt-mgr-sec__title">隧道（{{ (mgrData.tunnels || []).length }}）</div>
+            <WmTable :data="mgrData.tunnels || []" size="small" max-height="220" empty-title="还没有隧道">
+              <WmColumn prop="id" label="ID" min-width="120" />
+              <WmColumn prop="client_id" label="客户端" min-width="110" />
+              <WmColumn prop="mode" label="模式" width="80" />
+              <WmColumn label="公网入口" min-width="150">
+                <template #default="{ row }">
+                  <span v-if="row.shared" class="wm-mono">网关 · {{ row.host }}</span>
+                  <span v-else class="wm-mono">:{{ row.port }}</span>
+                </template>
+              </WmColumn>
+              <WmColumn label="状态" width="90">
+                <template #default="{ row }"><WmStatusPill :label="row.disabled ? '已停用' : '启用'" :tone="row.disabled ? 'muted' : 'success'" /></template>
+              </WmColumn>
+            </WmTable>
+            <div class="rt-hint" style="margin-top:8px">隧道的新建/启停/删除在 ReTunnel Web 控制台（{{ mgrData.web_addr }}）操作，功能更完整（监听设置/客户端绑定/热生效）。</div>
+          </div>
+
+          <div class="rt-mgr-sec">
+            <div class="rt-mgr-sec__title">Web 控制台管理（可选）</div>
+            <div class="rt-hint" style="margin-bottom:8px">输入 ReTunnel Web 管理密码后，签发/重生成注册码/吊销等操作将经控制台执行（无停服窗口，密码不落盘）。首次使用（仍未改过初始密码）请先在下方设置正式密码。</div>
+            <a-space>
+              <a-input-password v-model:value="consolePwd" placeholder="ReTunnel Web 管理密码" style="width:260px" />
+              <a-button :disabled="!consolePwd" @click="loadConsole">连接控制台</a-button>
+            </a-space>
+            <a-space style="margin-top:8px">
+              <a-input-password v-model:value="newPwd" placeholder="设置新管理密码（首次使用/改密）" style="width:260px" />
+              <a-button :disabled="!consolePwd || !newPwd" @click="doChangePassword">修改密码</a-button>
+            </a-space>
+            <div v-if="consoleInfo" class="rt-hint" style="margin-top:8px">{{ consoleInfo }}</div>
+          </div>
+        </template>
+
+        <!-- ===== 客户端 ===== -->
+        <template v-else-if="mgrData && mgrData.tool === 'retunnel-client'">
+          <div class="rt-mgr-sec">
+            <div class="rt-mgr-sec__title">概览</div>
+            <div class="rt-mgr-grid">
+              <div class="rt-mgr-item"><span class="rt-k">客户端 ID</span><span class="wm-mono">{{ mgrData.client_id || '—' }}</span></div>
+              <div class="rt-mgr-item"><span class="rt-k">服务端地址</span><span class="wm-mono">{{ mgrData.server_addr || '—' }}</span></div>
+              <div class="rt-mgr-item"><span class="rt-k">身份证书</span><WmStatusPill :label="mgrData.identity_ready ? '已配置' : '待配对'" :tone="mgrData.identity_ready ? 'success' : 'warning'" /></div>
+              <div class="rt-mgr-item"><span class="rt-k">引导页</span><span class="wm-mono">{{ mgrData.bootstrap_addr }}</span></div>
+              <div class="rt-mgr-item"><span class="rt-k">连接检测</span>
+                <a-button size="small" type="link" :loading="checkLoading" @click="doCheck">检测</a-button>
+                <span v-if="checkResult" :style="{color: checkResult.ok ? 'var(--wm-green,#389e0d)' : 'var(--wm-red,#cf1322)'}">{{ checkResult.detail }}</span>
+              </div>
+            </div>
+            <a-alert v-if="!mgrData.identity_ready" type="info" show-icon style="margin-top:10px"
+              message="客户端还没有身份证书" description="两种接入方式任选：① 在服务端签发客户端拿到注册码，本机浏览器打开 127.0.0.1:8800 引导页选「注册码」填服务端地址+注册码；② 在下方上传服务端下载的配对包 ZIP。" />
+          </div>
+
+          <div class="rt-mgr-sec">
+            <div class="rt-mgr-sec__title">导入配对包</div>
+            <a-space direction="vertical" style="width:100%">
+              <a-input v-model:value="importID" placeholder="客户端 ID（需与服务端签发时一致）" />
+              <a-input v-model:value="importFP" placeholder="服务端指纹（可选，用于校验 SPKI SHA-256）" />
+              <input ref="fileRef" type="file" accept=".zip" class="rt-file-input" @change="onPickBundle" />
+              <a-button type="primary" :loading="importing" :disabled="!bundleFile" @click="doImport">导入并重启服务</a-button>
+            </a-space>
+          </div>
+        </template>
+      </a-spin>
+    </a-drawer>
+
     <!-- 安装抽屉 -->
     <a-drawer v-model:open="instDlg" :title="`安装 ${instTpl?.name || ''}`" :width="620">
       <a-form layout="vertical">
@@ -110,7 +254,7 @@
             </a-select>
           </a-form-item>
           <div v-if="instTpl?.key === 'retunnel-server'" class="tunnel-rt-hint">
-            安装后首启自动生成 mTLS 证书与管理员一次性密码，密码写入安装目录 <code>data/admin-one-time-password.txt</code>（改密后自动删除）。Web 管理端默认仅本机监听，远程访问可用 SSH 隧道或配置 TLS。
+            安装后首启自动生成 mTLS 证书与管理员一次性密码（在实例「管理」里查看）。已默认开启注册码接入（enroll_enabled）：本机客户端可在 127.0.0.1:8800 引导页凭码接入；远程客户端需将 [web] 改为公网监听 + TLS。
           </div>
           <div v-if="instTpl?.key === 'retunnel-client'" class="tunnel-rt-hint">
             安装后客户端无身份会自动在 <code>127.0.0.1:8800</code> 起引导页：导入服务端 Web 面板签发的配对包或填注册码后开始转发。
@@ -185,6 +329,15 @@ function installed(key: string) {
   return items.value.some((i) => i.tool === key && i.source === 'panel')
 }
 
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.warning('复制失败，请手动选择复制')
+  }
+}
+
 // ---- 配置编辑 ----
 
 const editDlg = ref(false)
@@ -244,6 +397,148 @@ async function restart(row: any) {
     scan()
   } finally {
     saving.value = false
+  }
+}
+
+// ---- ReTunnel 管理抽屉 ----
+
+const mgrDlg = ref(false)
+const mgrRow = ref<any>(null)
+const mgrData = ref<any>(null)
+const mgrLoading = ref(false)
+const mgrTitle = computed(() => mgrData.value ? `管理 - ${mgrData.value.name}（${mgrData.value.tool === 'retunnel-server' ? '服务端' : '客户端'}）` : '管理')
+
+async function openManage(row: any) {
+  mgrRow.value = row
+  mgrDlg.value = true
+  await loadMgr()
+}
+
+async function loadMgr() {
+  if (!mgrRow.value) return
+  mgrLoading.value = true
+  try {
+    mgrData.value = await api.get('/apps/tunnel/retunnel/overview', { params: { id: mgrRow.value.id } })
+  } finally {
+    mgrLoading.value = false
+  }
+}
+
+// 签发客户端
+const issueID = ref('')
+const issuing = ref(false)
+const issueResult = ref<any>(null)
+
+function pairingURL(zip: string) {
+  return `/api/apps/tunnel/retunnel/pairing?id=${encodeURIComponent(mgrData.value.id)}&zip=${encodeURIComponent(zip)}`
+}
+
+async function doIssue() {
+  const id = issueID.value.trim()
+  if (!id) { ElMessage.warning('请填写客户端 ID'); return }
+  issuing.value = true
+  try {
+    issueResult.value = await api.post('/apps/tunnel/retunnel/issue', { id: mgrData.value.id, client_id: id, password: consolePwd.value || '' })
+    issueID.value = ''
+    loadMgr()
+  } catch { /* 错误提示由拦截器处理 */ } finally {
+    issuing.value = false
+  }
+}
+
+// 连接检测
+const checkLoading = ref(false)
+const checkResult = ref<any>(null)
+async function doCheck() {
+  checkLoading.value = true
+  checkResult.value = null
+  try {
+    checkResult.value = await api.post('/apps/tunnel/retunnel/check', { id: mgrData.value.id })
+  } finally {
+    checkLoading.value = false
+  }
+}
+
+// Web 控制台代理
+const consolePwd = ref('')
+const consoleInfo = ref('')
+const resetPassword = ref('')
+const newPwd = ref('')
+
+async function doChangePassword() {
+  if (!consolePwd.value || !newPwd.value) return
+  const d: any = await consoleOp('change-password', { params: { old: consolePwd.value, new: newPwd.value } })
+  if (d) {
+    ElMessage.success('管理密码已更新')
+    consolePwd.value = newPwd.value
+    newPwd.value = ''
+    loadMgr()
+  }
+}
+
+async function doResetPassword() {
+  const d: any = await api.post('/apps/tunnel/retunnel/reset-password', { id: mgrData.value.id }, { timeout: 180000 })
+  resetPassword.value = d?.password || ''
+  if (resetPassword.value) {
+    copyText(resetPassword.value)
+    ElMessage.success('新管理员密码已生成并复制')
+  }
+  loadMgr()
+}
+
+async function loadConsole() {
+  if (!consolePwd.value) return
+  const d: any = await api.post('/apps/tunnel/retunnel/console', { id: mgrData.value.id, password: consolePwd.value, op: 'clients' })
+  const list = Array.isArray(d) ? d : d?.items || d?.clients || []
+  consoleInfo.value = `控制台连接成功，当前 ${list.length} 个客户端（与本地列表一致时无需额外操作）`
+}
+
+async function consoleOp(op: string, extra: Record<string, any> = {}) {
+  if (!consolePwd.value) { ElMessage.warning('请先填写 Web 管理密码'); return null }
+  return await api.post('/apps/tunnel/retunnel/console', { id: mgrData.value.id, password: consolePwd.value, op, ...extra })
+}
+
+async function regenCode(clientID: string) {
+  const d: any = await consoleOp('regen-code', { client_id: clientID })
+  if (d?.enroll_code) {
+    ElMessage.success('新注册码已生成')
+    copyText(d.enroll_code)
+  }
+  loadMgr()
+}
+
+async function clientAction(clientID: string, action: string) {
+  await consoleOp('client-action', { client_id: clientID, action })
+  ElMessage.success(action === 'revoke' ? '已吊销' : '已轮换')
+  loadMgr()
+}
+
+// 客户端导入配对包
+const importID = ref('')
+const importFP = ref('')
+const importing = ref(false)
+const bundleFile = ref<File | null>(null)
+const fileRef = ref<HTMLInputElement | null>(null)
+
+function onPickBundle(e: any) {
+  bundleFile.value = e?.target?.files?.[0] || null
+}
+
+async function doImport() {
+  if (!bundleFile.value || !importID.value.trim()) { ElMessage.warning('请填写客户端 ID 并选择配对包 zip'); return }
+  importing.value = true
+  try {
+    const fd = new FormData()
+    fd.append('id', mgrData.value.id)
+    fd.append('client_id', importID.value.trim())
+    if (importFP.value.trim()) fd.append('fingerprint', importFP.value.trim())
+    fd.append('bundle', bundleFile.value)
+    const d: any = await api.post('/apps/tunnel/retunnel/import', fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 180000 })
+    ElMessage.success('配对包已导入' + (d?.restart || ''))
+    mgrDlg.value = false
+    scan()
+  } finally {
+    importing.value = false
   }
 }
 
@@ -420,5 +715,51 @@ onMounted(scan)
   background: rgba(0, 0, 0, 0.05);
   padding: 1px 5px;
   border-radius: 4px;
+}
+/* 管理抽屉 */
+.rt-mgr-sec {
+  margin-bottom: 18px;
+}
+.rt-mgr-sec__title {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 8px;
+  padding-left: 8px;
+  border-left: 3px solid var(--wm-primary, #0d9488);
+}
+.rt-mgr-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rt-mgr-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  min-width: 0;
+}
+.rt-k {
+  color: var(--wm-ink-2, #8a8a8a);
+  width: 92px;
+  flex: none;
+}
+.rt-pw {
+  font-size: 14px;
+  word-break: break-all;
+}
+.rt-hint {
+  font-size: 12px;
+  color: var(--wm-ink-2, #8a8a8a);
+  line-height: 1.7;
+}
+.rt-code-line {
+  margin-bottom: 6px;
+}
+.rt-actions-line {
+  margin-bottom: 6px;
+}
+.rt-file-input {
+  font-size: 12px;
 }
 </style>

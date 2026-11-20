@@ -194,6 +194,7 @@ func (m *Module) registerTunnelRoutes(g gin.IRouter) {
 	t.GET("/config", m.tunnelConfigGet)
 	t.POST("/config", m.tunnelConfigSave)
 	t.POST("/restart", m.tunnelRestart)
+	m.registerRetunnelRoutes(g)
 }
 
 // ---- 扫描 ----
