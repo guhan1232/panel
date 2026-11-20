@@ -54,16 +54,33 @@
             <span v-else class="wm-text-muted">未找到</span>
           </template>
         </WmColumn>
-        <WmColumn label="操作" width="280" fixed="right">
+        <WmColumn label="操作" width="320" fixed="right">
           <template #default="{ row }">
             <a-button v-if="row.tool === 'retunnel-server' || row.tool === 'retunnel-client'" type="link" size="small" @click="openManage(row)">管理</a-button>
             <a-button type="link" size="small" :disabled="!row.config_files.length" @click="openEdit(row, row.config_files[0])">编辑配置</a-button>
             <a-button v-if="row.config_files.length > 1" type="link" size="small" @click="showFiles(row)">全部文件</a-button>
             <a-button type="link" size="small" :disabled="!row.restart_kind" @click="restart(row)">重启</a-button>
+            <a-button v-if="row.source !== 'process'" type="link" size="small" danger @click="openUninstall(row)">卸载</a-button>
           </template>
         </WmColumn>
       </WmTable>
     </WmSectionCard>
+
+    <!-- 卸载确认 -->
+    <a-modal v-model:open="uniDlg" title="卸载隧道实例" width="520px" :confirm-loading="uninstalling" @ok="doUninstall">
+      <p v-if="uniRow" style="margin-top:0">
+        确定卸载 <b>{{ uniRow.tool_name }}</b> 实例 <span class="wm-mono">{{ uniRow.name }}</span>（来源：{{ sourceLabel(uniRow.source) }}）？
+      </p>
+      <a-alert v-if="uniRow?.source === 'panel'" type="warning" show-icon style="margin-bottom:12px"
+        message="面板安装实例" description="将停止并移除 systemd 服务与单元文件，并从软件商店实例列表中删除。" />
+      <a-checkbox v-if="uniRow?.source === 'panel' || uniRow?.source === 'system'" v-model:checked="uniPurge" style="margin-bottom:8px">
+        同时删除配置与数据目录（证书/身份/隧道定义，不可恢复）
+      </a-checkbox>
+      <a-alert v-if="uniRow?.source === 'docker'" type="info" show-icon style="margin-bottom:12px"
+        message="Docker 容器来源" description="将强制删除容器；宿主机挂载的配置文件保留，可稍后用文件管理清理。" />
+      <a-alert v-if="uniRow?.source === 'system' && uniPurge" type="error" show-icon
+        message="已勾选删除数据" description="服务停用并移除后，将删除其配置目录与数据目录（仅限安全路径，系统关键目录受保护）。" />
+    </a-modal>
 
     <!-- 多文件选择 -->
     <a-modal v-model:open="filesDlg" title="配置文件" width="680px" :footer="null">
@@ -397,6 +414,39 @@ async function restart(row: any) {
     scan()
   } finally {
     saving.value = false
+  }
+}
+
+// ---- 卸载 ----
+
+const uniDlg = ref(false)
+const uniRow = ref<any>(null)
+const uniPurge = ref(false)
+const uninstalling = ref(false)
+
+function openUninstall(row: any) {
+  uniRow.value = row
+  uniPurge.value = false
+  uniDlg.value = true
+}
+
+async function doUninstall() {
+  if (!uniRow.value) return
+  const row = uniRow.value
+  uninstalling.value = true
+  try {
+    if (row.source === 'panel') {
+      await api.post(`/apps/${encodeURIComponent(String(row.id).replace(/^panel:/, ''))}/uninstall`, { remove_data: uniPurge.value }, { timeout: 300000 })
+    } else {
+      const d: any = await api.post('/apps/tunnel/retunnel/uninstall', { id: row.id, purge: uniPurge.value }, { timeout: 300000 })
+      ElMessage.success(d?.detail || '已卸载')
+    }
+    ElMessage.success('已卸载')
+    uniDlg.value = false
+    if (mgrDlg.value && mgrRow.value?.id === row.id) mgrDlg.value = false
+    scan()
+  } finally {
+    uninstalling.value = false
   }
 }
 

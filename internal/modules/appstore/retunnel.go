@@ -45,6 +45,95 @@ func (m *Module) registerRetunnelRoutes(g gin.IRouter) {
 	r.POST("/import", m.rtImportPairing)
 	r.POST("/check", m.rtCheck)
 	r.POST("/reset-password", m.rtResetPassword)
+	r.POST("/uninstall", m.tunnelUninstall)
+}
+
+// rtSafePurgeDir 卸载清理目录的安全校验：仅允许应用专有目录前缀，
+// 且深度 ≥3；系统关键根与面板自身根受保护。
+func rtSafePurgeDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	abs, err := filepath.Abs(filepath.Clean(dir))
+	if err != nil {
+		return false
+	}
+	abs = filepath.ToSlash(abs)
+	// 深度下限：/opt/retunnel 形态（split 后 3 段）允许；/opt、/etc 等根（2 段）拒绝
+	if abs == "/" || len(strings.Split(abs, "/")) < 3 {
+		return false
+	}
+	allowed := false
+	for _, prefix := range []string{"/opt/", "/srv/", "/root/", "/home/", "/var/lib/", "/etc/retunnel", "/var/log/retunnel"} {
+		if strings.HasPrefix(abs, prefix) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return false
+	}
+	// 面板自身根与数据根不可整目录清除
+	for _, banned := range []string{"/opt/hanyuxin", "/opt/hanyuxin/data"} {
+		if abs == banned {
+			return false
+		}
+	}
+	return true
+}
+
+// tunnelUninstall 卸载非面板来源的隧道实例：systemd 服务（disable+删 unit）与
+// Docker 容器（rm -f）。面板安装实例由前端分流走软件商店 /apps/:id/uninstall。
+func (m *Module) tunnelUninstall(c *gin.Context) {
+	var req struct {
+		ID    string `binding:"required" json:"id"`
+		Purge bool   `json:"purge"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	inst, ok := m.resolveTunnelInst(req.ID)
+	if !ok {
+		core.Err(c, 404, "实例不存在或已失效，请重新扫描")
+		return
+	}
+	switch inst.Source {
+	case "system":
+		unit := inst.Service
+		if !strings.HasSuffix(unit, ".service") || strings.HasPrefix(unit, "hanyuxin") {
+			core.Err(c, 400, "非法服务单元: "+unit)
+			return
+		}
+		_, _, _ = execx.Run("tunnel", 60*time.Second, "systemctl", "disable", "--now", unit)
+		_ = os.Remove(filepath.Join("/etc/systemd/system", unit))
+		_, _, _ = execx.Run("tunnel", 30*time.Second, "systemctl", "daemon-reload")
+		detail := "服务已停止并移除"
+		if req.Purge {
+			purged := false
+			for _, dir := range []string{inst.ConfigDir, m.rtDataDir(inst)} {
+				if rtSafePurgeDir(dir) {
+					_ = os.RemoveAll(dir)
+					purged = true
+				}
+			}
+			if purged {
+				detail += "，配置与数据目录已清理"
+			}
+		}
+		slogTunnel("隧道服务已卸载", inst, unit)
+		core.OK(c, gin.H{"ok": true, "detail": detail})
+	case "docker":
+		out, code, err := execx.Run("appstore", 60*time.Second, "docker", "rm", "-f", inst.Name)
+		if err != nil {
+			core.Err(c, 500, fmt.Sprintf("容器删除失败(exit %d): %s", code, strings.TrimSpace(out)))
+			return
+		}
+		slogTunnel("隧道容器已卸载", inst, inst.Name)
+		core.OK(c, gin.H{"ok": true, "detail": "容器已删除；宿主机挂载的配置文件保留，如需清理请用文件管理"})
+	default:
+		core.Err(c, 400, "该来源不支持在隧道页卸载（裸进程请自行停止）")
+	}
 }
 
 // ---- 实例定位辅助 ----
