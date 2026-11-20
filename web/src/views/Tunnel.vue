@@ -1,22 +1,44 @@
 <template>
   <div class="wm-page tunnel-page">
-    <WmSectionCard title="隧道穿透" description="接管 FRP 等内网穿透工具：全系统扫描识别、配置文件在线编辑（工具语法校验、失败自动回滚）与服务重启。">
+    <WmSectionCard title="隧道穿透" description="ReTunnel 专属管理：本面板配套内网穿透工具（cnb.cool/hanyuxin/ReTunnel，mTLS + QUIC），一键安装服务端/客户端、配置在线编辑（ReTunnel 语义校验、失败自动回滚）与服务重启；同时兼容扫描 FRP 等第三方穿透工具。">
       <template #actions>
         <a-button size="small" type="primary" ghost :loading="scanning" @click="scan"><ReloadOutlined spin />重新扫描</a-button>
       </template>
+      <template #note>
+        <a href="https://cnb.cool/hanyuxin/ReTunnel" target="_blank" rel="noopener" class="tunnel-repo-link">仓库: cnb.cool/hanyuxin/ReTunnel <ExportOutlined /></a>
+      </template>
+
+      <!-- ReTunnel 专属安装区 -->
+      <div class="tunnel-rt-hero">
+        <div class="tunnel-rt-hero__head">
+          <div class="tunnel-rt-logo">RT</div>
+          <div>
+            <div class="tunnel-rt-title">ReTunnel 内网穿透</div>
+            <div class="tunnel-rt-sub">服务端 rtps（桥接 :7000 / QUIC :7001 / Web 管理本机 :7500）· 客户端 rtcp（无身份时自动起 127.0.0.1:8800 引导页）</div>
+          </div>
+        </div>
+        <div class="tunnel-rt-actions">
+          <a-button v-if="!installed('retunnel-server')" type="primary" @click="openInstall('retunnel-server')"><PlusOutlined />安装服务端</a-button>
+          <a-tag v-else color="success">服务端已安装</a-tag>
+          <a-button v-if="!installed('retunnel-client')" @click="openInstall('retunnel-client')"><PlusOutlined />安装客户端</a-button>
+          <a-tag v-else color="success">客户端已安装</a-tag>
+        </div>
+      </div>
+
       <WmToolbar>
         <a-segmented v-model:value="sourceFilter" size="small" :options="sourceOptions" />
         <template #end>
-          <a-button v-if="!installed('frps')" size="small" type="primary" @click="openInstall('frps')"><PlusOutlined />安装 FRP 服务端</a-button>
+          <a-button v-if="!installed('frps')" size="small" @click="openInstall('frps')"><PlusOutlined />安装 FRP 服务端</a-button>
           <a-button v-if="!installed('frpc')" size="small" @click="openInstall('frpc')"><PlusOutlined />安装 FRP 客户端</a-button>
         </template>
         <template #note>共 {{ items.length }} 个实例 · 上次扫描 {{ scannedAtStr }}</template>
       </WmToolbar>
 
-      <WmTable :data="filtered" v-loading="scanning" size="small" max-height="640" empty-title="未发现隧道穿透工具" empty-description="安装 FRP 或在服务器上部署后点击重新扫描。">
-        <WmColumn label="工具" min-width="170">
+      <WmTable :data="filtered" v-loading="scanning" size="small" max-height="640" empty-title="未发现隧道穿透工具" empty-description="安装 ReTunnel 或 FRP 后点击重新扫描。">
+        <WmColumn label="工具" min-width="190">
           <template #default="{ row }">
             <b>{{ row.tool_name }}</b>
+            <a-tag v-if="row.primary" color="cyan" style="margin-left:6px">专属</a-tag>
           </template>
         </WmColumn>
         <WmColumn prop="name" label="实例" min-width="200"><template #default="{ row }"><span class="wm-mono">{{ row.name }}</span></template></WmColumn>
@@ -58,6 +80,8 @@
       <p v-if="editFile" class="wm-mono" style="margin-top:0;font-size:12px;color:var(--wm-ink-2,#595959)">{{ editFile }}</p>
       <a-alert v-if="editRow?.read_only" type="warning" show-icon style="margin-bottom:12px"
         message="该工具配置仅查看" description="配置由工具自身管理（如 tailscale），修改不会生效。" />
+      <a-alert v-else-if="editRow?.tool?.startsWith('retunnel')" type="info" show-icon style="margin-bottom:12px"
+        message="保存时按 ReTunnel 规则校验（语法 + 必填字段 + 端口/隧道模式合法性）" description="校验失败会自动回滚，不会影响运行中的服务；勾选保存并重启可让配置立即生效。" />
       <a-alert v-else type="info" show-icon style="margin-bottom:12px"
         message="保存时自动用工具自带命令校验语法" description="校验失败会自动回滚，不会影响运行中的服务；勾选保存并重启可让配置立即生效。" />
       <a-textarea v-model:value="editContent" :rows="24" class="wm-mono" style="font-size:12px" :disabled="editRow?.read_only" />
@@ -77,7 +101,7 @@
       <a-form layout="vertical">
         <div class="wm-form-sec">
           <div class="wm-form-sec__title">基本信息</div>
-          <a-form-item label="实例名称"><a-input v-model:value="instName" placeholder="如 frp-server" /></a-form-item>
+          <a-form-item label="实例名称"><a-input v-model:value="instName" placeholder="如 retunnel-server" /></a-form-item>
           <a-form-item v-if="instVersions.length" label="版本" style="margin-bottom:0">
             <a-select v-model:value="instVer" style="width:100%">
               <a-select-option v-for="v in instVersions" :key="v.version" :value="v.version">
@@ -85,6 +109,12 @@
               </a-select-option>
             </a-select>
           </a-form-item>
+          <div v-if="instTpl?.key === 'retunnel-server'" class="tunnel-rt-hint">
+            安装后首启自动生成 mTLS 证书与管理员一次性密码，密码写入安装目录 <code>data/admin-one-time-password.txt</code>（改密后自动删除）。Web 管理端默认仅本机监听，远程访问可用 SSH 隧道或配置 TLS。
+          </div>
+          <div v-if="instTpl?.key === 'retunnel-client'" class="tunnel-rt-hint">
+            安装后客户端无身份会自动在 <code>127.0.0.1:8800</code> 起引导页：导入服务端 Web 面板签发的配对包或填注册码后开始转发。
+          </div>
         </div>
         <div class="wm-form-sec" v-if="instParamsTpl.length">
           <div class="wm-form-sec__title">参数</div>
@@ -107,7 +137,7 @@
 import { computed, onMounted, ref } from 'vue'
 import api from '../api'
 import { ElMessage } from '../antd-compat'
-import { ReloadOutlined, PlusOutlined } from '@ant-design/icons-vue'
+import { ReloadOutlined, PlusOutlined, ExportOutlined } from '@ant-design/icons-vue'
 
 const items = ref<any[]>([])
 const scanning = ref(false)
@@ -228,6 +258,23 @@ const instParams = ref<Record<string, string>>({})
 const deploying = ref(false)
 
 const TEMPLATES: Record<string, { key: string; name: string; params: any[] }> = {
+  'retunnel-server': {
+    key: 'retunnel-server',
+    name: 'ReTunnel 服务端',
+    params: [
+      { key: 'bridge_port', label: '桥接 TCP 端口', def: '7000' },
+      { key: 'quic_port', label: 'QUIC UDP 端口（留空关闭）', def: '7001' },
+      { key: 'web_port', label: 'Web 管理端口', def: '7500' }
+    ]
+  },
+  'retunnel-client': {
+    key: 'retunnel-client',
+    name: 'ReTunnel 客户端',
+    params: [
+      { key: 'client_id', label: '客户端 ID（服务端面板签发时使用的 ID）' },
+      { key: 'server_addr', label: '服务端地址（IP/域名:端口，如 tunnel.example.com:7000）' }
+    ]
+  },
   frps: {
     key: 'frps',
     name: 'FRP 服务端',
@@ -251,7 +298,7 @@ async function openInstall(key: string) {
   const t = TEMPLATES[key]
   if (!t) return
   instTpl.value = { key: t.key, name: t.name, params: t.params }
-  instName.value = key === 'frps' ? 'frps' : 'frpc'
+  instName.value = key
   instVer.value = ''
   instVersions.value = []
   instParams.value = {}
@@ -309,5 +356,69 @@ onMounted(scan)
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-all;
+}
+.tunnel-repo-link {
+  font-size: 12px;
+}
+.tunnel-rt-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border: 1px solid var(--wm-line, #e8e8e8);
+  border-radius: 10px;
+  background: linear-gradient(120deg, var(--wm-cyan-soft, rgba(0, 180, 216, 0.08)), transparent 60%);
+}
+.tunnel-rt-hero__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.tunnel-rt-logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #00b4d8, #0077b6);
+  color: #fff;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  flex: none;
+}
+.tunnel-rt-title {
+  font-weight: 600;
+  font-size: 15px;
+}
+.tunnel-rt-sub {
+  font-size: 12px;
+  color: var(--wm-ink-2, #8a8a8a);
+  margin-top: 2px;
+}
+.tunnel-rt-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tunnel-rt-hint {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--wm-info-soft, rgba(0, 180, 216, 0.08));
+  color: var(--wm-ink-2, #555);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.tunnel-rt-hint code {
+  font-family: inherit;
+  background: rgba(0, 0, 0, 0.05);
+  padding: 1px 5px;
+  border-radius: 4px;
 }
 </style>

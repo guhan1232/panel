@@ -1338,6 +1338,99 @@ volumes:
 		},
 	},
 	{
+		Key: "retunnel-server", Name: "ReTunnel 服务端", DefaultVersion: "1.1.0", Desc: "内网穿透服务端（本面板配套工具，mTLS+QUIC，CNB Release 全版本可选，隧道穿透页接管管理）", Kind: "native",
+		VersionList: func() ([]AppVersion, error) {
+			return retunnelVersionList("rtps"), nil
+		},
+		NativeVersionURL: func(ver, goarch string) (string, error) {
+			return retunnelAssetURL("rtps", ver, goarch)
+		},
+		Params: []Param{
+			{Key: "bridge_port", Label: "桥接 TCP 端口", Def: "7000", Required: true},
+			{Key: "quic_port", Label: "QUIC UDP 端口（留空关闭）", Def: "7001"},
+			{Key: "web_port", Label: "Web 管理端口", Def: "7500", Required: true},
+		},
+		Native: &NativeSpec{
+			URLs: map[string]string{
+				"amd64": "https://cnb.cool/hanyuxin/ReTunnel/-/releases/download/v1.1.0/rtps-linux-amd64.tar.gz",
+				"arm64": "https://cnb.cool/hanyuxin/ReTunnel/-/releases/download/v1.1.0/rtps-linux-arm64.tar.gz",
+			},
+			Archive: true, InArchive: "rtps", Binary: "rtps",
+			Args: func(p map[string]string) []string {
+				return []string{"serve", "--config", "server.toml", "--data", "./data"}
+			},
+			Files: func(name string, p map[string]string) map[string]string {
+				bridge, _ := portOf(p, "bridge_port", "7000")
+				quic, _ := portOf(p, "quic_port", "7001")
+				web, _ := portOf(p, "web_port", "7500")
+				quicLine := fmt.Sprintf("quic_addr = \":%s\"\n", quic)
+				if quic == "" {
+					quicLine = ""
+				}
+				return map[string]string{
+					// 首启自动生成 mTLS 证书与管理员一次性密码（admin-one-time-password.txt），
+					// 无需预置 identity；Web 默认仅本机监听，安全。
+					"server.toml": fmt.Sprintf(`data_dir = "data"
+
+[bridge]
+tcp_addr = ":%s"
+%sallow_client_tunnels = true
+max_client_tunnels = 32
+
+[web]
+addr = "127.0.0.1:%s"
+
+[proxy]
+http_addr = ""
+https_addr = ""
+
+[log]
+level = "info"
+`, bridge, quicLine, web),
+				}
+			},
+			Dirs: []string{"data"},
+		},
+	},
+	{
+		Key: "retunnel-client", Name: "ReTunnel 客户端", DefaultVersion: "1.1.0", Desc: "内网穿透客户端，连接 ReTunnel 服务端（CNB Release 全版本可选，隧道穿透页接管管理）", Kind: "native",
+		VersionList: func() ([]AppVersion, error) {
+			return retunnelVersionList("rtcp"), nil
+		},
+		NativeVersionURL: func(ver, goarch string) (string, error) {
+			return retunnelAssetURL("rtcp", ver, goarch)
+		},
+		Params: []Param{
+			{Key: "client_id", Label: "客户端 ID", Required: true},
+			{Key: "server_addr", Label: "服务端地址（IP/域名:端口）", Required: true},
+		},
+		Native: &NativeSpec{
+			URLs: map[string]string{
+				"amd64": "https://cnb.cool/hanyuxin/ReTunnel/-/releases/download/v1.1.0/rtcp-linux-amd64.tar.gz",
+				"arm64": "https://cnb.cool/hanyuxin/ReTunnel/-/releases/download/v1.1.0/rtcp-linux-arm64.tar.gz",
+			},
+			Archive: true, InArchive: "rtcp", Binary: "rtcp",
+			Args: func(p map[string]string) []string {
+				return []string{"start", "--config", "client.toml"}
+			},
+			Files: func(name string, p map[string]string) map[string]string {
+				cid, err := required(p, "client_id", "客户端 ID")
+				if err != nil {
+					return nil
+				}
+				addr, err := required(p, "server_addr", "服务端地址")
+				if err != nil {
+					return nil
+				}
+				return map[string]string{
+					// 首启无身份时自动起 127.0.0.1:8800 引导页，导入服务端配对包/注册码后开始转发。
+					"client.toml": fmt.Sprintf("client_id = %s\nserver_addr = %s\ndata_dir = \"data\"\n\n[tunnels]\n\n", yamlStr(cid), yamlStr(addr)),
+				}
+			},
+			Dirs: []string{"data"},
+		},
+	},
+	{
 		Key: "frps", Name: "FRP 服务端", DefaultVersion: "0.61.1", Desc: "内网穿透服务端（原生，GitHub 全版本可选）", Kind: "native",
 		VersionList: func() ([]AppVersion, error) {
 			return ghVerList("fatedier/frp"), nil
@@ -3412,6 +3505,70 @@ func githubVersionList(repo string) []string {
 		return nil
 	}
 	return parseGitHubVersionTags(data)
+}
+
+// ---- ReTunnel（cnb.cool/hanyuxin/ReTunnel）版本与资产 ----
+
+// retunnelReleasesCache ReTunnel 版本缓存（releases JSON 拉取有网络开销）。
+var retunnelReleasesCache struct {
+	mu sync.Mutex
+	tags []string
+	at time.Time
+}
+
+// retunnelReleases 拉取（带 5 分钟缓存）ReTunnel 仓库 releases JSON。
+func retunnelReleases() ([]string, error) {
+	retunnelReleasesCache.mu.Lock()
+	defer retunnelReleasesCache.mu.Unlock()
+	if len(retunnelReleasesCache.tags) > 0 && time.Since(retunnelReleasesCache.at) < 5*time.Minute {
+		return retunnelReleasesCache.tags, nil
+	}
+	data, err := httpGet("https://cnb.cool/hanyuxin/ReTunnel/-/releases", 20*time.Second, 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	var rels []struct {
+		TagName string `json:"tag_name"`
+	}
+	if json.Unmarshal(data, &rels) != nil {
+		return nil, fmt.Errorf("解析 ReTunnel releases 失败")
+	}
+	tags := []string{}
+	for _, r := range rels {
+		v := strings.TrimPrefix(r.TagName, "v")
+		if cleanVerRe.MatchString(v) {
+			tags = append(tags, v)
+		}
+	}
+	sort.Slice(tags, func(i, j int) bool { return verLess(tags[j], tags[i]) })
+	retunnelReleasesCache.tags = tags
+	retunnelReleasesCache.at = time.Now()
+	return tags, nil
+}
+
+// retunnelVersionList ReTunnel 版本清单。
+func retunnelVersionList(bin string) []AppVersion {
+	tags, err := retunnelReleases()
+	if err != nil || len(tags) == 0 {
+		return []AppVersion{}
+	}
+	out := []AppVersion{}
+	for _, v := range tags {
+		out = append(out, AppVersion{Version: v, Note: "CNB Release"})
+	}
+	return out
+}
+
+// retunnelAssetURL ReTunnel 发布包下载地址（包内含裸二进制 rtps/rtcp）。
+func retunnelAssetURL(bin, ver, goarch string) (string, error) {
+	arch := map[string]string{"amd64": "amd64", "arm64": "arm64", "386": "386", "arm": "arm"}[goarch]
+	if arch == "" {
+		return "", fmt.Errorf("ReTunnel 不支持架构 %s", goarch)
+	}
+	if !cleanVerRe.MatchString(ver) {
+		return "", fmt.Errorf("版本号非法: %s", ver)
+	}
+	return fmt.Sprintf("https://cnb.cool/hanyuxin/ReTunnel/-/releases/download/v%s/%s-linux-%s.tar.gz", ver, bin, arch), nil
 }
 
 func parseGitHubVersionTags(data []byte) []string {

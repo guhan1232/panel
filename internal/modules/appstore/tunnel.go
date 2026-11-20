@@ -1,12 +1,13 @@
 package appstore
 
-// 隧道穿透工具接管：全系统扫描 FRP（frps/frpc）、NPS、ddns-go、tailscale 等实例，
-// 读取/编辑其配置文件（备份→写→工具语法校验→失败回滚→可选重启）。
+// 隧道穿透工具接管：ReTunnel（本面板配套，rtps/rtcp）为主，兼容扫描 FRP（frps/frpc）、
+// NPS、ddns-go、tailscale 等实例，读取/编辑其配置文件（备份→写→工具语法校验→失败回滚→可选重启）。
 // 面板安装的实例复用软件商店安装链路；外部实例按 systemd/docker/裸进程来源识别。
 
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,11 +38,16 @@ const (
 	verifyTOML verifyKind = "toml"   // TOML 语法解析
 	verifyYAML verifyKind = "yaml"   // YAML 语法解析
 	verifyINI  verifyKind = "ini"    // INI 语法解析（nps）
+	// verifyReTunnel ReTunnel 专属校验：TOML 语法 + ReTunnel 语义校验
+	//（必填字段/端口格式/隧道模式字段，对齐 ReTunnel config 包的 LoadServer/LoadClient 校验）。
+	// ReTunnel 无 verify 子命令，运行时校验依赖 strict unmarshal（未知键即拒绝），
+	// 这里用同源结构模拟，比裸 TOML 语法校验更能拦住会导致启动失败的配置错误。
+	verifyReTunnel verifyKind = "retunnel"
 )
 
 // tunnelTool 单个可接管工具的定义。
 type tunnelTool struct {
-	Key string   // 工具标识（frps/frpc/nps/npc/ddns-go/tailscale…）
+	Key string   // 工具标识（retunnel-server/retunnel-client/frps/frpc/nps/npc/ddns-go/tailscale…）
 	Name string  // 展示名
 	// Keywords 二进制名/unit 名/镜像名/cmdline 命中任一即识别（小写）
 	Keywords []string
@@ -54,9 +60,29 @@ type tunnelTool struct {
 	SystemConfigs []string
 	ReadOnly bool   // 配置仅查看不可写（如 tailscale 环境变量文件）
 	Note     string // 来源说明（前端展示）
+	// Primary 专属工具（面板配套，前端置顶展示）
+	Primary bool
 }
 
 var tunnelTools = []tunnelTool{
+	{
+		Key: "retunnel-server", Name: "ReTunnel 服务端 (rtps)",
+		Keywords:       []string{"rtps", "retunnel-server", "retunnelserver"},
+		Verify:         verifyReTunnel,
+		DefaultConfigs: []string{"server.toml"},
+		SystemConfigs:  []string{"/opt/retunnel/server.toml"},
+		Note:           "ReTunnel 服务端（cnb.cool/hanyuxin/ReTunnel）",
+		Primary:        true,
+	},
+	{
+		Key: "retunnel-client", Name: "ReTunnel 客户端 (rtcp)",
+		Keywords:       []string{"rtcp", "retunnel-client", "retunnelclient"},
+		Verify:         verifyReTunnel,
+		DefaultConfigs: []string{"client.toml"},
+		SystemConfigs:  []string{"/opt/retunnel/client.toml"},
+		Note:           "ReTunnel 客户端（cnb.cool/hanyuxin/ReTunnel）",
+		Primary:        true,
+	},
 	{
 		Key: "frps", Name: "FRP 服务端 (frps)",
 		Keywords:       []string{"frps"},
@@ -149,6 +175,7 @@ type tunnelInst struct {
 	Manageable  bool     `json:"manageable"`
 	ReadOnly    bool     `json:"read_only"`
 	Note        string   `json:"note,omitempty"`
+	Primary     bool     `json:"primary"` // 专属工具（ReTunnel），前端置顶展示
 
 	// 内部字段（不输出 JSON）
 	panelAppID  uint       // AppInst.ID（panel 来源）
@@ -190,6 +217,9 @@ func (m *Module) scanAll() []tunnelInst {
 		}
 		seen[inst.ID] = true
 		inst.ToolName = inst.toolName()
+		if tl := findTunnelTool(inst.Tool); tl != nil {
+			inst.Primary = tl.Primary
+		}
 		out = append(out, inst)
 	}
 	for _, inst := range m.scanPanel() {
@@ -205,6 +235,10 @@ func (m *Module) scanAll() []tunnelInst {
 		add(inst)
 	}
 	sort.Slice(out, func(i, j int) bool {
+		// 专属工具（ReTunnel）置顶
+		if out[i].Primary != out[j].Primary {
+			return out[i].Primary
+		}
 		if out[i].Source != out[j].Source {
 			return sourceRank(out[i].Source) < sourceRank(out[j].Source)
 		}
@@ -274,6 +308,7 @@ func (m *Module) buildPanelInst(r *AppInst, tl *tunnelTool) *tunnelInst {
 		panelKind:  r.Kind,
 		verify:     tl.Verify,
 		verifyBin:  tl.VerifyBinary,
+		Primary:    tl.Primary,
 	}
 	if r.Kind == "compose" {
 		inst.Service = m.composeFile(r.Name)
@@ -407,6 +442,7 @@ func (m *Module) scanSystemd() []tunnelInst {
 			Note:        tl.Note + "（systemd）",
 			verify:      tl.Verify,
 			verifyBin:   tl.VerifyBinary,
+			Primary:     tl.Primary,
 		}
 		m.loadUnitDetails(&inst, tl)
 		out = append(out, inst)
@@ -558,6 +594,7 @@ func (m *Module) scanDocker() []tunnelInst {
 			Note:       tl.Note + "（Docker 容器）",
 			verify:     tl.Verify,
 			verifyBin:  tl.VerifyBinary,
+			Primary:    tl.Primary,
 		}
 		// 任何容器都可 docker restart；compose 容器保留整组重启信息
 		inst.RestartKind = "docker"
@@ -616,6 +653,7 @@ func (m *Module) scanProcesses() []tunnelInst {
 			Note:    tl.Note + "（裸进程，不可重启，建议配 systemd 或在软件商店安装）",
 			verify:  tl.Verify,
 			verifyBin: tl.VerifyBinary,
+			Primary: tl.Primary,
 		}
 		// cmdline 提取 -c 配置
 		conf := extractConfArg(cmdline)
@@ -701,6 +739,7 @@ func (m *Module) resolveTunnelInst(id string) (*tunnelInst, bool) {
 			return nil, false
 		}
 		inst := m.buildPanelInst(&r, tl)
+		inst.Primary = tl.Primary
 		if r.Kind == "compose" {
 			m.collectComposeConfigs(inst, r.Name)
 		}
@@ -716,6 +755,7 @@ func (m *Module) resolveTunnelInst(id string) (*tunnelInst, bool) {
 			Service: ident, RestartKind: "systemd", Manageable: true,
 			ReadOnly: tl.ReadOnly, Note: tl.Note + "（systemd）",
 			verify: tl.Verify, verifyBin: tl.VerifyBinary,
+			Primary: tl.Primary,
 		}
 		m.loadUnitDetails(inst, tl)
 		return inst, true
@@ -746,7 +786,7 @@ func (m *Module) resolveTunnelInst(id string) (*tunnelInst, bool) {
 				Manageable: false, Status: "running",
 				Note:    tl.Note + "（裸进程，不可重启）",
 				verify:  tl.Verify, verifyBin: tl.VerifyBinary,
-				ReadOnly: tl.ReadOnly,
+				ReadOnly: tl.ReadOnly, Primary: tl.Primary,
 			}
 			if conf := extractConfArg(cmdline); conf != "" {
 				if _, serr := os.Stat(conf); serr == nil {
@@ -792,6 +832,7 @@ func (m *Module) resolveDockerInst(id, ctName string) (*tunnelInst, bool) {
 		Manageable: true, Status: state,
 		ReadOnly: tl.ReadOnly, Note: tl.Note + "（Docker 容器）",
 		verify: tl.Verify, verifyBin: tl.VerifyBinary,
+		Primary: tl.Primary,
 	}
 	inst.ConfigFiles = composeBindConfPaths(ctName)
 	if len(inst.ConfigFiles) > 0 {
@@ -953,6 +994,8 @@ func (m *Module) verifyTunnelConfig(inst *tunnelInst, file string) error {
 			slog.Info("frp verify 报错但 TOML 语法合法，按语法校验放行", "bin", filepath.Base(bin), "verify_err", strings.TrimSpace(out))
 		}
 		return nil
+	case verifyReTunnel:
+		return verifyReTunnelSyntax(inst.Tool, file)
 	case verifyTOML:
 		return verifyTOMLSyntax(file)
 	case verifyYAML:
@@ -1032,6 +1075,247 @@ func verifyINISyntax(file string) error {
 		return fmt.Errorf("INI 语法错误: %w", err)
 	}
 	return nil
+}
+
+// ---- ReTunnel 专属校验（对齐 ReTunnel config 包 LoadServer/LoadClient 的运行时校验）----
+
+// rtTunnelModes 合法隧道模式（服务端 http/socks5/file 网关由 Web 面板管理；客户端配置支持 tcp/udp/http/https/socks5/file）。
+var rtTunnelModes = map[string]bool{"tcp": true, "udp": true, "http": true, "https": true, "socks5": true, "file": true}
+
+// verifyReTunnelSyntax ReTunnel TOML 语法 + 语义校验。
+// ReTunnel 运行时用 BurntSushi strict unmarshal（未知键拒绝启动），此处同源模拟，
+// 把会导致服务启动失败的错误（未知键/缺必填/端口非法/隧道字段错）在保存前拦下。
+func verifyReTunnelSyntax(tool, file string) error {
+	if err := verifyTOMLSyntax(file); err != nil {
+		return err
+	}
+	data, _ := os.ReadFile(file)
+	var root map[string]any
+	_ = toml.Unmarshal(data, &root)
+	// strict：未知顶层键拒绝（对齐 ReTunnel 运行时行为）
+	known := map[string]bool{"data_dir": true, "client_id": true, "server_addr": true, "quic_addr": true, "bridge": true, "web": true, "proxy": true, "log": true, "tunnels": true}
+	for k := range root {
+		if !known[k] {
+			return fmt.Errorf("ReTunnel 配置存在未知键 %q（ReTunnel 启动时将拒绝该配置）", k)
+		}
+	}
+	switch {
+	case tool == "retunnel-server":
+		return verifyReTunnelServer(root)
+	default:
+		return verifyReTunnelClient(root)
+	}
+}
+
+// verifyReTunnelServer 服务端语义校验。
+func verifyReTunnelServer(root map[string]any) error {
+	// [bridge]
+	if bridge, _ := root["bridge"].(map[string]any); bridge != nil {
+		for _, key := range []string{"tcp_addr", "quic_addr"} {
+			if v, ok := bridge[key]; ok {
+				if v == nil {
+					continue
+				}
+				if s, ok := v.(string); !ok {
+					return fmt.Errorf("bridge.%s 必须是字符串", key)
+				} else if s != "" {
+					if err := rtCheckHostPort("bridge."+key, s); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if v, ok := bridge["max_client_tunnels"]; ok && v != nil {
+			if n, ok := v.(int64); !ok {
+				return fmt.Errorf("bridge.max_client_tunnels 必须是整数")
+			} else if n < 1 || n > 4096 {
+				return fmt.Errorf("bridge.max_client_tunnels 必须在 1-4096 之间")
+			}
+		}
+	}
+	// [web]
+	if web, _ := root["web"].(map[string]any); web != nil {
+		if v, ok := web["addr"]; ok && v != nil {
+			if s, ok := v.(string); !ok {
+				return fmt.Errorf("web.addr 必须是字符串")
+			} else if s != "" {
+				if err := rtCheckHostPort("web.addr", s); err != nil {
+					return err
+				}
+			}
+		}
+		// tls 缺省 false：非 TLS 时 addr 只允许本机地址（对齐 ReTunnel 校验）
+		tlsOn := false
+		if v, ok := web["tls"]; ok && v != nil {
+			tlsOn, _ = v.(bool)
+		}
+		if tlsOn {
+			certFile, _ := web["cert_file"].(string)
+			keyFile, _ := web["key_file"].(string)
+			if certFile == "" || keyFile == "" {
+				return fmt.Errorf("web.tls = true 时必须同时配置 cert_file 与 key_file")
+			}
+		} else {
+			if addr, _ := web["addr"].(string); addr != "" && !rtLoopbackOnly(addr) {
+				return fmt.Errorf("web.addr 非 TLS 监听仅允许本机地址（127.0.0.1 / [::1]），公网监听必须 web.tls = true 并配证书")
+			}
+		}
+	}
+	// [proxy]
+	if proxy, _ := root["proxy"].(map[string]any); proxy != nil {
+		for _, key := range []string{"http_addr", "https_addr"} {
+			if v, ok := proxy[key]; ok && v != nil {
+				if s, ok := v.(string); !ok {
+					return fmt.Errorf("proxy.%s 必须是字符串", key)
+				} else if s != "" {
+					if err := rtCheckHostPort("proxy."+key, s); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if v, ok := proxy["idle_timeout"]; ok && v != nil {
+			if s, ok := v.(string); ok && s != "" {
+				if err := rtCheckIdleTimeout(s); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	// [log]
+	if logv, _ := root["log"].(map[string]any); logv != nil {
+		if v, ok := logv["level"]; ok && v != nil {
+			if s, ok := v.(string); ok {
+				switch strings.ToLower(s) {
+				case "", "info", "debug", "warn", "error":
+				default:
+					return fmt.Errorf("log.level %q 非法（可用 info/debug/warn/error）", s)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// verifyReTunnelClient 客户端语义校验。
+func verifyReTunnelClient(root map[string]any) error {
+	cid, _ := root["client_id"].(string)
+	addr, _ := root["server_addr"].(string)
+	if cid == "" {
+		return fmt.Errorf("client_id 必填")
+	}
+	if addr == "" {
+		return fmt.Errorf("server_addr 必填（格式 host:port）")
+	}
+	if err := rtCheckHostPort("server_addr", addr); err != nil {
+		return err
+	}
+	if v, ok := root["quic_addr"]; ok && v != nil {
+		if s, ok := v.(string); ok && s != "" {
+			if err := rtCheckHostPort("quic_addr", s); err != nil {
+				return err
+			}
+		}
+	}
+	if proxy, _ := root["proxy"].(map[string]any); proxy != nil {
+		if v, ok := proxy["idle_timeout"]; ok && v != nil {
+			if s, ok := v.(string); ok && s != "" {
+				if err := rtCheckIdleTimeout(s); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	// [tunnels]
+	if tun, _ := root["tunnels"].(map[string]any); tun != nil {
+		for id, raw := range tun {
+			b, ok := raw.(map[string]any)
+			if !ok {
+				return fmt.Errorf("tunnels.%s 结构非法", id)
+			}
+			mode, _ := b["mode"].(string)
+			if !rtTunnelModes[mode] {
+				return fmt.Errorf("tunnels.%s.mode %q 非法（可用 tcp/udp/http/https/socks5/file）", id, mode)
+			}
+			target, _ := b["target"].(string)
+			register, _ := b["register"].(bool)
+			port, _ := b["port"].(int64)
+			host, _ := b["host"].(string)
+			if register {
+				if port < 1 || port > 65535 {
+					return fmt.Errorf("tunnels.%s register=true 时必须配置 port（1-65535）", id)
+				}
+				if (mode == "http" || mode == "https") && host == "" {
+					return fmt.Errorf("tunnels.%s register=true 且 mode=%s 时必须配置 host", id, mode)
+				}
+			}
+			switch mode {
+			case "tcp", "udp":
+				if target == "" {
+					return fmt.Errorf("tunnels.%s mode=%s 必须配置 target（host:port）", id, mode)
+				}
+				if err := rtCheckHostPort("tunnels."+id+".target", target); err != nil {
+					return err
+				}
+			case "http", "https":
+				if target != "" {
+					if err := rtCheckHostPort("tunnels."+id+".target", target); err != nil {
+						return err
+					}
+				}
+			case "socks5":
+				if target != "" {
+					return fmt.Errorf("tunnels.%s mode=socks5 不能配置 target（使用请求目标）", id)
+				}
+			case "file":
+				rd, _ := b["root_dir"].(string)
+				user, _ := b["username"].(string)
+				hash, _ := b["password_hash"].(string)
+				if rd == "" || user == "" || hash == "" {
+					return fmt.Errorf("tunnels.%s mode=file 必须同时配置 root_dir、username、password_hash（rtcp hash-password 生成）", id)
+				}
+				if !filepath.IsAbs(rd) {
+					return fmt.Errorf("tunnels.%s mode=file 的 root_dir 建议用绝对路径（相对路径以配置文件所在目录解析）", id)
+				}
+				if !strings.HasPrefix(hash, "$2") {
+					return fmt.Errorf("tunnels.%s 的 password_hash 必须是 bcrypt 哈希（rtcp hash-password 生成，$2 开头）", id)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// rtCheckHostPort host:port 格式校验。
+func rtCheckHostPort(field, value string) error {
+	if _, _, err := net.SplitHostPort(value); err != nil {
+		return fmt.Errorf("%s %q 非法（需 host:port 格式）", field, value)
+	}
+	return nil
+}
+
+// rtCheckIdleTimeout 30s-24h 时长校验（对齐 ReTunnel ParseIdleTimeout）。
+func rtCheckIdleTimeout(value string) error {
+	d, err := time.ParseDuration(value)
+	if err != nil {
+		return fmt.Errorf("proxy.idle_timeout %q 非法（示例 10m / 90s）", value)
+	}
+	if d < 30*time.Second {
+		return fmt.Errorf("proxy.idle_timeout 最小 30s")
+	}
+	if d > 24*time.Hour {
+		return fmt.Errorf("proxy.idle_timeout 最大 24h")
+	}
+	return nil
+}
+
+// rtLoopbackOnly 地址是否仅监听本机（web 非 TLS 安全约束）。
+func rtLoopbackOnly(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	return host == "127.0.0.1" || host == "::1" || host == "localhost"
 }
 
 // ---- 重启 ----
