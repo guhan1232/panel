@@ -2310,9 +2310,12 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 			return "", fail(fmt.Errorf("压缩包内未找到 %s", inArchive))
 		}
 		dst = filepath.Join(dir, spec.Binary)
-		_ = os.Remove(dst)
-		if err := os.Rename(src, dst); err != nil {
-			return "", fail(err)
+		// 包内为裸二进制（InArchive == Binary）时无需 rename（同名 rename 会报错）
+		if inArchive != spec.Binary {
+			_ = os.Remove(dst)
+			if err := os.Rename(src, dst); err != nil {
+				return "", fail(err)
+			}
 		}
 	} else {
 		dst = filepath.Join(dir, spec.Binary)
@@ -3128,6 +3131,42 @@ func httpGet(url string, timeout time.Duration, limit int64) ([]byte, error) {
 	return data, err
 }
 
+// httpGetAccept 带自定义 Accept 头的 GET（CNB releases 页面按 Accept 分流，
+// 不带 Accept: application/json 时返回 HTML 页面而非 JSON）。
+func httpGetAccept(url string, timeout time.Duration, limit int64, accept string) ([]byte, error) {
+	data, _, _, err := httpGetCondAccept(url, timeout, limit, "", accept)
+	return data, err
+}
+
+// httpGetCondAccept httpGetCond 的带 Accept 头版本。
+func httpGetCondAccept(url string, timeout time.Duration, limit int64, lastModified, accept string) (data []byte, notModified bool, respLM string, err error) {
+	client := &http.Client{Timeout: timeout}
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, false, "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	if lastModified != "" {
+		req.Header.Set("If-Modified-Since", lastModified)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, true, lastModified, nil
+	}
+	if resp.StatusCode != 200 {
+		return nil, false, "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	data, err = io.ReadAll(io.LimitReader(resp.Body, limit))
+	return data, false, respLMOf(resp), err
+}
+
 // httpGetCond 带条件请求的 GET：lastModified 非空时携带 If-Modified-Since，
 // 服务端返回 304（内容未变化）时不下载正文，直接返回 notModified=true（调用方沿用缓存）。
 // 返回的 respLM 为本次响应的 Last-Modified 头（304 时为请求传入值，调用方应保留）。
@@ -3523,7 +3562,7 @@ func retunnelReleases() ([]string, error) {
 	if len(retunnelReleasesCache.tags) > 0 && time.Since(retunnelReleasesCache.at) < 5*time.Minute {
 		return retunnelReleasesCache.tags, nil
 	}
-	data, err := httpGet("https://cnb.cool/hanyuxin/ReTunnel/-/releases", 20*time.Second, 1<<20)
+	data, err := httpGetAccept("https://cnb.cool/hanyuxin/ReTunnel/-/releases", 20*time.Second, 1<<20, "application/json")
 	if err != nil {
 		return nil, err
 	}
@@ -3546,11 +3585,17 @@ func retunnelReleases() ([]string, error) {
 	return tags, nil
 }
 
-// retunnelVersionList ReTunnel 版本清单。
+// retunnelKnownVersions CNB releases 拉取失败时的兜底版本（保证安装对话框有可选项）。
+var retunnelKnownVersions = []string{"1.1.0", "1.0.0"}
+
+// retunnelVersionList ReTunnel 版本清单（拉取失败时退回内置已知版本并记录日志）。
 func retunnelVersionList(bin string) []AppVersion {
 	tags, err := retunnelReleases()
-	if err != nil || len(tags) == 0 {
-		return []AppVersion{}
+	if err != nil {
+		slog.Warn("拉取 ReTunnel 版本列表失败，使用内置兜底版本", "err", err)
+	}
+	if len(tags) == 0 {
+		tags = retunnelKnownVersions
 	}
 	out := []AppVersion{}
 	for _, v := range tags {

@@ -24,7 +24,9 @@ func TestVerifyReTunnelServer(t *testing.T) {
 		wantErr bool
 	}{
 		{"合法最小配置", "data_dir = \"data\"\n\n[bridge]\ntcp_addr = \":7000\"\n\n[web]\naddr = \"127.0.0.1:7500\"\n", false},
-		{"未知键拒绝", "data_dir = \"data\"\nfoo = 1\n", true},
+		{"未知顶层键拒绝", "data_dir = \"data\"\nfoo = 1\n", true},
+		{"段尾未知键拒绝（log.foo）", "[log]\nlevel = \"info\"\nfoo = 1\n", true},
+		{"web 段未知键拒绝", "[web]\naddr = \"127.0.0.1:7500\"\nenable_2fa = true\n", true},
 		{"bridge 端口非法", "[bridge]\ntcp_addr = \"7000\"\n", true},
 		{"max_client_tunnels 越界", "[bridge]\ntcp_addr = \":7000\"\nmax_client_tunnels = 5000\n", true},
 		{"web 非 TLS 公网监听拒绝", "[web]\naddr = \"0.0.0.0:7500\"\n", true},
@@ -49,6 +51,7 @@ func TestVerifyReTunnelClient(t *testing.T) {
 		wantErr bool
 	}{
 		{"合法最小配置", "client_id = \"c1\"\nserver_addr = \"t.example.com:7000\"\n\n[tunnels.ssh]\nmode = \"tcp\"\ntarget = \"127.0.0.1:22\"\n", false},
+		{"tunnels 子键未知拒绝", "client_id = \"c1\"\nserver_addr = \"t.example.com:7000\"\n\n[tunnels.ssh]\nmode = \"tcp\"\ntarget = \"127.0.0.1:22\"\nweight = 3\n", true},
 		{"缺 client_id", "server_addr = \"t.example.com:7000\"\n", true},
 		{"缺 server_addr", "client_id = \"c1\"\n", true},
 		{"server_addr 缺端口", "client_id = \"c1\"\nserver_addr = \"t.example.com\"\n", true},

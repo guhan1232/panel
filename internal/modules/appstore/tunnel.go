@@ -33,11 +33,11 @@ import (
 type verifyKind string
 
 const (
-	verifyNone verifyKind = ""       // 无校验能力（如 tailscale 环境变量文件）
-	verifyFRP  verifyKind = "frp"    // <frps|frpc> verify -c <file>
-	verifyTOML verifyKind = "toml"   // TOML 语法解析
-	verifyYAML verifyKind = "yaml"   // YAML 语法解析
-	verifyINI  verifyKind = "ini"    // INI 语法解析（nps）
+	verifyNone verifyKind = ""     // 无校验能力（如 tailscale 环境变量文件）
+	verifyFRP  verifyKind = "frp"  // <frps|frpc> verify -c <file>
+	verifyTOML verifyKind = "toml" // TOML 语法解析
+	verifyYAML verifyKind = "yaml" // YAML 语法解析
+	verifyINI  verifyKind = "ini"  // INI 语法解析（nps）
 	// verifyReTunnel ReTunnel 专属校验：TOML 语法 + ReTunnel 语义校验
 	//（必填字段/端口格式/隧道模式字段，对齐 ReTunnel config 包的 LoadServer/LoadClient 校验）。
 	// ReTunnel 无 verify 子命令，运行时校验依赖 strict unmarshal（未知键即拒绝），
@@ -47,8 +47,8 @@ const (
 
 // tunnelTool 单个可接管工具的定义。
 type tunnelTool struct {
-	Key string   // 工具标识（retunnel-server/retunnel-client/frps/frpc/nps/npc/ddns-go/tailscale…）
-	Name string  // 展示名
+	Key  string // 工具标识（retunnel-server/retunnel-client/frps/frpc/nps/npc/ddns-go/tailscale…）
+	Name string // 展示名
 	// Keywords 二进制名/unit 名/镜像名/cmdline 命中任一即识别（小写）
 	Keywords []string
 	Verify   verifyKind
@@ -58,8 +58,8 @@ type tunnelTool struct {
 	DefaultConfigs []string
 	// SystemConfigs 系统默认配置候选（绝对路径，支持 glob 兜底）
 	SystemConfigs []string
-	ReadOnly bool   // 配置仅查看不可写（如 tailscale 环境变量文件）
-	Note     string // 来源说明（前端展示）
+	ReadOnly      bool   // 配置仅查看不可写（如 tailscale 环境变量文件）
+	Note          string // 来源说明（前端展示）
 	// Primary 专属工具（面板配套，前端置顶展示）
 	Primary bool
 }
@@ -162,8 +162,8 @@ func matchTunnelTool(text string) *tunnelTool {
 
 // tunnelInst 扫描出的一个可接管实例。
 type tunnelInst struct {
-	ID          string   `json:"id"`     // 身份串 <source>:<标识>，前端回传用于解析
-	Tool        string   `json:"tool"`   // 工具 Key
+	ID          string   `json:"id"`   // 身份串 <source>:<标识>，前端回传用于解析
+	Tool        string   `json:"tool"` // 工具 Key
 	ToolName    string   `json:"tool_name"`
 	Name        string   `json:"name"`   // 实例名（unit 名/容器名/进程名）
 	Source      string   `json:"source"` // panel | system | docker | process
@@ -274,7 +274,7 @@ func (t *tunnelInst) toolName() string {
 func (m *Module) scanPanel() []tunnelInst {
 	out := []tunnelInst{}
 	var rows []AppInst
-	if err := m.db.Where("app_key IN ?", []string{"frps", "frpc", "ddns-go", "nps", "npc"}).Find(&rows).Error; err != nil {
+	if err := m.db.Where("app_key IN ?", []string{"retunnel-server", "retunnel-client", "frps", "frpc", "ddns-go", "nps", "npc"}).Find(&rows).Error; err != nil {
 		return out
 	}
 	for _, r := range rows {
@@ -553,7 +553,7 @@ func (m *Module) scanDocker() []tunnelInst {
 	// 面板 compose 实例的容器名前缀（<实例名>-<服务>-1）
 	panelNames := map[string]bool{}
 	var rows []AppInst
-	if err := m.db.Where("app_key IN ?", []string{"frps", "frpc", "ddns-go", "nps", "npc"}).Where("kind = ?", "compose").Find(&rows).Error; err == nil {
+	if err := m.db.Where("app_key IN ?", []string{"retunnel-server", "retunnel-client", "frps", "frpc", "ddns-go", "nps", "npc"}).Where("kind = ?", "compose").Find(&rows).Error; err == nil {
 		for _, r := range rows {
 			panelNames[r.Name] = true
 		}
@@ -645,15 +645,15 @@ func (m *Module) scanProcesses() []tunnelInst {
 		}
 		pid := p.Pid
 		inst := tunnelInst{
-			ID:      fmt.Sprintf("process:%d", pid),
-			Tool:    tl.Key,
-			Name:    fmt.Sprintf("%s (pid %d)", name, pid),
-			Source:  "process",
-			Status:  "running",
-			Note:    tl.Note + "（裸进程，不可重启，建议配 systemd 或在软件商店安装）",
-			verify:  tl.Verify,
+			ID:        fmt.Sprintf("process:%d", pid),
+			Tool:      tl.Key,
+			Name:      fmt.Sprintf("%s (pid %d)", name, pid),
+			Source:    "process",
+			Status:    "running",
+			Note:      tl.Note + "（裸进程，不可重启，建议配 systemd 或在软件商店安装）",
+			verify:    tl.Verify,
 			verifyBin: tl.VerifyBinary,
-			Primary: tl.Primary,
+			Primary:   tl.Primary,
 		}
 		// cmdline 提取 -c 配置
 		conf := extractConfArg(cmdline)
@@ -784,8 +784,8 @@ func (m *Module) resolveTunnelInst(id string) (*tunnelInst, bool) {
 			inst := &tunnelInst{
 				ID: id, Tool: tl.Key, Name: fmt.Sprintf("%s (pid %d)", pname, pid), Source: "process",
 				Manageable: false, Status: "running",
-				Note:    tl.Note + "（裸进程，不可重启）",
-				verify:  tl.Verify, verifyBin: tl.VerifyBinary,
+				Note:   tl.Note + "（裸进程，不可重启）",
+				verify: tl.Verify, verifyBin: tl.VerifyBinary,
 				ReadOnly: tl.ReadOnly, Primary: tl.Primary,
 			}
 			if conf := extractConfArg(cmdline); conf != "" {
@@ -1082,6 +1082,22 @@ func verifyINISyntax(file string) error {
 // rtTunnelModes 合法隧道模式（服务端 http/socks5/file 网关由 Web 面板管理；客户端配置支持 tcp/udp/http/https/socks5/file）。
 var rtTunnelModes = map[string]bool{"tcp": true, "udp": true, "http": true, "https": true, "socks5": true, "file": true}
 
+// rtServerKeys / rtClientKeys 顶层与各段合法键（对齐 ReTunnel Server/Client TOML struct tag）。
+var (
+	rtServerKeys = map[string]map[string]bool{
+		"":       {"data_dir": true, "bridge": true, "web": true, "proxy": true, "log": true},
+		"bridge": {"tcp_addr": true, "quic_addr": true, "allow_client_tunnels": true, "max_client_tunnels": true},
+		"web":    {"addr": true, "tls": true, "cert_file": true, "key_file": true, "enroll_enabled": true},
+		"proxy":  {"http_addr": true, "https_addr": true, "idle_timeout": true},
+		"log":    {"level": true},
+	}
+	rtClientKeys = map[string]map[string]bool{
+		"":        {"client_id": true, "server_addr": true, "quic_addr": true, "data_dir": true, "proxy": true, "tunnels": true},
+		"proxy":   {"idle_timeout": true},
+		"tunnels": {"mode": true, "target": true, "root_dir": true, "username": true, "password_hash": true, "register": true, "port": true, "host": true, "ephemeral": true, "remark": true},
+	}
+)
+
 // verifyReTunnelSyntax ReTunnel TOML 语法 + 语义校验。
 // ReTunnel 运行时用 BurntSushi strict unmarshal（未知键拒绝启动），此处同源模拟，
 // 把会导致服务启动失败的错误（未知键/缺必填/端口非法/隧道字段错）在保存前拦下。
@@ -1092,11 +1108,47 @@ func verifyReTunnelSyntax(tool, file string) error {
 	data, _ := os.ReadFile(file)
 	var root map[string]any
 	_ = toml.Unmarshal(data, &root)
-	// strict：未知顶层键拒绝（对齐 ReTunnel 运行时行为）
-	known := map[string]bool{"data_dir": true, "client_id": true, "server_addr": true, "quic_addr": true, "bridge": true, "web": true, "proxy": true, "log": true, "tunnels": true}
-	for k := range root {
-		if !known[k] {
-			return fmt.Errorf("ReTunnel 配置存在未知键 %q（ReTunnel 启动时将拒绝该配置）", k)
+	keys := rtServerKeys
+	if tool != "retunnel-server" {
+		keys = rtClientKeys
+	}
+	// strict：逐段检查未知键（顶层段+嵌套表；tunnels.<id> 的 id 是动态的，
+	// 第一层循环跳过 tunnels 段，其子键在下面的 tunnels 专项循环校验）
+	for section, allowed := range keys {
+		if section == "tunnels" {
+			continue
+		}
+		var body map[string]any
+		if section == "" {
+			body = root
+		} else if sub, ok := root[section].(map[string]any); ok {
+			body = sub
+		} else {
+			continue
+		}
+		for k := range body {
+			if !allowed[k] {
+				path := k
+				if section != "" {
+					path = section + "." + k
+				}
+				return fmt.Errorf("ReTunnel 配置存在未知键 %q（ReTunnel 启动时将拒绝该配置）", path)
+			}
+		}
+	}
+	if tool != "retunnel-server" {
+		if tun, ok := root["tunnels"].(map[string]any); ok {
+			for id, raw := range tun {
+				b, ok := raw.(map[string]any)
+				if !ok {
+					return fmt.Errorf("tunnels.%s 结构非法", id)
+				}
+				for k := range b {
+					if !rtClientKeys["tunnels"][k] {
+						return fmt.Errorf("tunnels.%s 存在未知键 %q（ReTunnel 启动时将拒绝该配置）", id, k)
+					}
+				}
+			}
 		}
 	}
 	switch {
