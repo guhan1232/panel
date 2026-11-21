@@ -35,6 +35,7 @@ import (
 	rtm "cnb.cool/hanyuxin/panel/internal/modules/runtime"
 	"cnb.cool/hanyuxin/panel/internal/modules/setting"
 	"cnb.cool/hanyuxin/panel/internal/modules/term"
+	"cnb.cool/hanyuxin/panel/internal/modules/vulnscan"
 	"cnb.cool/hanyuxin/panel/internal/modules/website"
 	"cnb.cool/hanyuxin/panel/internal/notify"
 	"cnb.cool/hanyuxin/panel/internal/objectstore"
@@ -169,6 +170,13 @@ func main() {
 		slog.Error("应用商店模块启动失败", "err", err)
 	}
 	appstoreMod.Register(protected, protectedAdmin)
+
+	// 安全中心：设备组件漏洞扫描（OSV 确定性匹配 + AI 分析补全）
+	vulnMod := vulnscan.New(db)
+	if err := vulnMod.Start(); err != nil {
+		slog.Error("安全中心模块启动失败", "err", err)
+	}
+	vulnMod.Register(protected, protectedRW, protectedAdmin)
 
 	// SPA 静态资源（嵌入前端）
 	spaFS := webui.FS()

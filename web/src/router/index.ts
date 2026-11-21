@@ -18,6 +18,7 @@ const router = createRouter({
         { path: 'website', component: () => import('../views/Website.vue'), meta: { title: '网站', group: '站点与服务', desc: '管理 Nginx 站点、域名绑定、SSL 与访问日志。' } },
         { path: 'databases', component: () => import('../views/Databases.vue'), meta: { title: '数据库', group: '站点与服务', desc: 'MySQL / PostgreSQL 连接配置、建库建用户与授权。' } },
         { path: 'firewall', component: () => import('../views/Firewall.vue'), meta: { title: '防火墙', group: '系统运维', desc: '统一抽象 ufw / firewalld，管理端口放行规则。' } },
+        { path: 'security', component: () => import('../views/Security.vue'), meta: { title: '安全中心', group: '系统运维', desc: '盘点本机组件并联网匹配 OSV CVE 数据库，AI 补全风险分析与修复建议。' } },
         { path: 'certs', component: () => import('../views/Certs.vue'), meta: { title: 'SSL 证书', group: '系统运维', desc: '证书上传、Let’s Encrypt 签发与到期续期监控。' } },
         { path: 'cron', component: () => import('../views/Cron.vue'), meta: { title: '计划任务', group: '系统运维', desc: '内置调度引擎，六类任务与完整执行历史。' } },
         { path: 'files', component: () => import('../views/Files.vue'), meta: { title: '文件管理', group: '系统运维', desc: '浏览、编辑、上传下载、压缩解压与回收站删除。' } },

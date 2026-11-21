@@ -11,7 +11,7 @@ import (
 )
 
 // Version 面板版本号。
-var Version = "0.41.0" // 编译时由 -ldflags "-X ...core.Version=<tag>" 注入（CNB tag 构建驱动面板在线升级）
+var Version = "0.42.0" // 编译时由 -ldflags "-X ...core.Version=<tag>" 注入（CNB tag 构建驱动面板在线升级）
 
 // Setting 表的保留键（各模块共享的 JSON 配置）。
 const (
@@ -29,6 +29,9 @@ const (
 	KUpgradeURL     = "upgrade_manifest_url" // 面板在线自升级清单地址（JSON）
 	KPanelName      = "panel_name"           // 自定义面板名称（空 = 默认「寒语馨面板」）
 	KSessionPolicy  = "session_auto_kick"    // 在线会话自动踢出策略（JSON：不登录/不在线超时分钟，0=不启用）
+
+	KAIConfig    = "ai_config_json"    // AI 大模型接入配置（OpenAI 兼容协议，漏洞扫描等模块共用）
+	KVulnScanCfg = "vulnscan_cfg_json" // 漏洞扫描自动扫描配置（开关/频率/上次自动扫描时间）
 
 	// 移动 APP（docs/APP.md §7）：对外地址、APK 分发与自更新检查。
 	KAppPublicURL    = "app_public_url"    // 面板对外访问地址（扫码登录 qr_text 的 host；空 = 自动推导）

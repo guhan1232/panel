@@ -1,0 +1,743 @@
+// Package vulnscan 安全中心：设备组件漏洞扫描（OSV 联网确定性匹配 + AI 分析补全）。
+// 全量盘点本机组件（系统包/Docker/面板应用/运行时/内核等），OSV 覆盖不到或无法确定性
+// 匹配的部分（内核/OpenSSH/glibc/Docker 镜像等）由 AI 大模型（OpenAI 兼容协议）分析补全。
+// 扫描在后台 goroutine 执行，前端轮询 status；结果按组件聚合落库，支持忽略与历史回看。
+package vulnscan
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"cnb.cool/hanyuxin/panel/internal/ai"
+	"cnb.cool/hanyuxin/panel/internal/core"
+)
+
+// VulnScan 一次扫描任务。
+type VulnScan struct {
+	ID         uint       `gorm:"primaryKey" json:"id"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at"`
+	Status     string     `gorm:"size:16" json:"status"` // running | done | failed
+	Step       string     `gorm:"size:128" json:"step"`  // 运行中显示的当前步骤
+	ComponentCount int    `json:"component_count"`
+	HighCount      int    `json:"high_count"`
+	MedCount       int    `json:"med_count"`
+	LowCount       int    `json:"low_count"`
+	OSVOK          bool   `gorm:"column:osv_ok" json:"osv_ok"`         // 本轮 OSV 数据源是否可用
+	OSVAttempted   bool   `gorm:"column:osv_attempted" json:"osv_attempted"` // 本轮是否执行过 OSV 匹配（无系统包时跳过）
+	Summary        string `gorm:"type:text" json:"summary"` // AI 风险报告（或确定性摘要）
+	Error          string `gorm:"type:text" json:"error"`
+}
+
+// VulnFinding 单条发现（按组件聚合：一个组件一行，CVEIDs 逗号分隔取最严重的定级）。
+type VulnFinding struct {
+	ID        uint    `gorm:"primaryKey" json:"id"`
+	ScanID    uint    `gorm:"index" json:"scan_id"`
+	Component string  `gorm:"size:128" json:"component"`
+	Kind      string  `gorm:"size:16" json:"kind"` // system_pkg|docker_image|runtime|app|kernel|service|library|panel
+	Version   string  `gorm:"size:128" json:"version"`
+	Ecosystem string  `gorm:"size:32" json:"ecosystem"`
+	CVEIDs    string  `gorm:"size:512" json:"cve_ids"` // 逗号分隔
+	Severity  string  `gorm:"size:8" json:"severity"`  // high | medium | low
+	CVSS      float64 `json:"cvss"`
+	Title     string  `gorm:"size:256" json:"title"`
+	Source    string  `gorm:"size:8" json:"source"` // osv | ai
+	Note      string  `gorm:"type:text" json:"note"`
+	Fix       string  `gorm:"type:text" json:"fix"`
+	Ignored   bool    `json:"ignored"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ScanCfg 自动扫描配置。
+type ScanCfg struct {
+	Enabled  bool   `json:"enabled"`
+	Freq     string `json:"freq"`    // daily | weekly
+	Weekday  int    `json:"weekday"` // 0=周日 .. 6=周六（weekly 生效）
+	Hour     int    `json:"hour"`    // 0-23
+	LastAuto string `json:"last_auto"` // 上次自动扫描时间（RFC3339）
+}
+
+type Module struct {
+	db       *gorm.DB
+	mu       sync.Mutex
+	scanning bool
+}
+
+func New(db *gorm.DB) *Module { return &Module{db: db} }
+
+func (m *Module) Start() error {
+	if err := m.db.AutoMigrate(&VulnScan{}, &VulnFinding{}); err != nil {
+		return err
+	}
+	go m.autoLoop()
+	return nil
+}
+
+func (m *Module) Register(protected, protectedRW, protectedAdmin gin.IRouter) {
+	// 只读（viewer 可见扫描结果）
+	g := protected.Group("/vulnscan")
+	g.GET("/summary", m.summary)
+	g.GET("/status", m.status)
+	g.GET("/findings", m.findings)
+	g.GET("/history", m.history)
+	// 操作（operator/admin）
+	og := protectedRW.Group("/vulnscan")
+	og.POST("/run", m.run)
+	og.POST("/findings/:id/ignore", m.ignoreFinding)
+	// 配置（含 AI 密钥，仅 admin）
+	ag := protectedAdmin.Group("/vulnscan")
+	ag.GET("/config", m.getConfig)
+	ag.PUT("/config", m.putConfig)
+	ag.POST("/ai/test", m.aiTest)
+	ag.POST("/osv/test", m.osvTest)
+}
+
+// ---- 扫描编排 ----
+
+func (m *Module) tryStart() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.scanning {
+		return false
+	}
+	m.scanning = true
+	return true
+}
+
+func (m *Module) finishLock() {
+	m.mu.Lock()
+	m.scanning = false
+	m.mu.Unlock()
+}
+
+func (m *Module) setStep(scan *VulnScan, step string) {
+	m.db.Model(&VulnScan{}).Where("id = ?", scan.ID).Update("step", step)
+}
+
+// execute 后台扫描主体：盘点 → OSV 匹配 → AI 分析 → 落库。
+func (m *Module) execute(scan *VulnScan) {
+	defer m.finishLock()
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("漏洞扫描异常", "scan", scan.ID, "panic", r)
+			m.failScan(scan, fmt.Sprintf("扫描内部异常: %v", r))
+		}
+	}()
+
+	m.setStep(scan, "盘点设备组件")
+	comps, info := m.collect()
+	if len(comps) == 0 {
+		m.failScan(scan, "未盘点到任何组件（请在面板所在 Linux 服务器上运行）")
+		return
+	}
+
+	findings := []VulnFinding{}
+	extraNotes := []string{}
+	osvOK := false
+	osvAttempted := false
+
+	// OSV 确定性匹配（仅 OSV 覆盖生态内的系统包）
+	sysPkgs := []component{}
+	for _, c := range comps {
+		if c.Kind == "system_pkg" && c.Ecosystem != "" {
+			sysPkgs = append(sysPkgs, c)
+		}
+	}
+	if len(sysPkgs) > 0 {
+		osvAttempted = true
+		m.setStep(scan, fmt.Sprintf("OSV 数据库联网匹配（%d 个系统包）", len(sysPkgs)))
+		if rows, err := m.matchOSV(sysPkgs); err != nil {
+			extraNotes = append(extraNotes, "OSV 数据源不可达，本轮系统包确定性匹配未完成："+err.Error())
+		} else {
+			findings = append(findings, rows...)
+			osvOK = true
+		}
+	} else if info != nil && info.Ecosystem == "" {
+		extraNotes = append(extraNotes, "当前发行版不在 OSV 覆盖范围，本轮依赖 AI 分析")
+	}
+
+	// AI 分析补全（未配置/失败时扫描仍完成，报告降级为确定性摘要）
+	aiSummary := ""
+	if cfg := ai.Load(m.db); cfg.Ready() {
+		m.setStep(scan, "AI 分析组件风险（约 1-2 分钟）")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		summary, aiRows, err := m.aiAnalyze(ctx, info, comps, findings)
+		cancel()
+		if err != nil {
+			extraNotes = append(extraNotes, "AI 分析失败："+err.Error())
+		} else {
+			aiSummary = summary
+			findings = append(findings, aiRows...)
+		}
+	} else {
+		extraNotes = append(extraNotes, "未配置 AI，跳过深度风险分析（可在本页「扫描设置」接入 AI 后重新扫描）")
+	}
+
+	// 统计 + 落库
+	high, med, low := 0, 0, 0
+	for _, f := range findings {
+		switch f.Severity {
+		case "high":
+			high++
+		case "medium":
+			med++
+		default:
+			low++
+		}
+	}
+	if aiSummary == "" {
+		aiSummary = m.basicSummary(info, len(comps), osvOK, osvAttempted, findings, extraNotes)
+	} else if len(extraNotes) > 0 {
+		aiSummary += "\n\n" + strings.Join(extraNotes, "\n")
+	}
+	if len(findings) > 0 {
+		m.db.Where("scan_id = ?", scan.ID).Delete(&VulnFinding{})
+		for i := range findings {
+			findings[i].ScanID = scan.ID
+			findings[i].CreatedAt = time.Now()
+		}
+		m.db.CreateInBatches(findings, 100)
+	}
+	now := time.Now()
+	scan.FinishedAt = &now
+	scan.Status = "done"
+	scan.ComponentCount = len(comps)
+	scan.HighCount, scan.MedCount, scan.LowCount = high, med, low
+	scan.OSVOK = osvOK
+	scan.OSVAttempted = osvAttempted
+	scan.Summary = aiSummary
+	m.db.Model(&VulnScan{}).Where("id = ?", scan.ID).Updates(map[string]any{
+		"finished_at": now, "status": "done", "step": "",
+		"component_count": len(comps), "high_count": high, "med_count": med, "low_count": low,
+		"osv_ok": osvOK, "osv_attempted": osvAttempted, "summary": aiSummary, "error": "",
+	})
+	slog.Info("漏洞扫描完成", "scan", scan.ID, "components", len(comps), "findings", len(findings))
+	m.pruneHistory(20)
+}
+
+func (m *Module) failScan(scan *VulnScan, msg string) {
+	now := time.Now()
+	m.db.Model(&VulnScan{}).Where("id = ?", scan.ID).Updates(map[string]any{
+		"finished_at": now, "status": "failed", "step": "", "error": msg})
+}
+
+// pruneHistory 仅保留最近 N 次扫描（连带删除对应发现）。
+func (m *Module) pruneHistory(keep int) {
+	var ids []uint
+	m.db.Model(&VulnScan{}).Order("id DESC").Offset(keep).Limit(200).Pluck("id", &ids)
+	if len(ids) == 0 {
+		return
+	}
+	m.db.Where("id IN ?", ids).Delete(&VulnFinding{})
+	m.db.Where("id IN ?", ids).Delete(&VulnScan{})
+}
+
+// matchOSV 对系统包批量做 OSV 单包查询，按组件聚合为发现行。
+func (m *Module) matchOSV(pkgs []component) ([]VulnFinding, error) {
+	queries := make([]osvQuery, len(pkgs))
+	for i, p := range pkgs {
+		queries[i] = osvQuery{Package: osvPkg{Name: p.Name, Ecosystem: p.Ecosystem}, Version: p.Version}
+	}
+	results, err := osvScan(queries)
+	if err != nil {
+		return nil, err
+	}
+	findings := []VulnFinding{}
+	for i, vulns := range results {
+		if len(vulns) == 0 {
+			continue
+		}
+		if f := aggregatePackage(pkgs[i], vulns); f != nil {
+			findings = append(findings, *f)
+		}
+	}
+	return findings, nil
+}
+
+// cveHit 单个 CVE 命中（聚合排序用）。
+type cveHit struct {
+	cve   string
+	sev   string
+	score float64
+	title string
+}
+
+// aggregatePackage 把一个包的全部 OSV 漏洞聚合成一条发现（按最高严重度定级，编号截断保存）。
+func aggregatePackage(comp component, vulns []osvVuln) *VulnFinding {
+	seen := map[string]bool{}
+	hits := []cveHit{}
+	for _, v := range vulns {
+		cve := vulnCVE(v)
+		if cve == "" || seen[cve] {
+			continue // 纯 USN/RHSA 无 CVE 编号的记录并入同包统计无意义，跳过
+		}
+		seen[cve] = true
+		sev, score := vulnSev(v)
+		title := strings.TrimSpace(v.Summary)
+		if title == "" {
+			title = v.ID
+		}
+		hits = append(hits, cveHit{cve: cve, sev: sev, score: score, title: title})
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	sort.Slice(hits, func(a, b int) bool {
+		if hits[a].score != hits[b].score {
+			return hits[a].score > hits[b].score
+		}
+		return hits[a].cve > hits[b].cve // 同分取较新年份
+	})
+	worst := hits[0]
+	ids := make([]string, 0, len(hits))
+	var highC, medC, lowC int
+	for _, h := range hits {
+		ids = append(ids, h.cve)
+		switch h.sev {
+		case "high":
+			highC++
+		case "medium":
+			medC++
+		default:
+			lowC++
+		}
+	}
+	if len(ids) > osvMaxCVEs {
+		ids = ids[:osvMaxCVEs]
+	}
+	return &VulnFinding{
+		Component: comp.Name, Kind: comp.Kind, Version: comp.Version, Ecosystem: comp.Ecosystem,
+		CVEIDs: strings.Join(ids, ","), Severity: worst.sev, CVSS: worst.score,
+		Title: truncate(worst.title, 240), Source: "osv",
+		Note: fmt.Sprintf("共命中 %d 个 CVE（高危 %d / 中危 %d / 低危 %d）", len(hits), highC, medC, lowC),
+	}
+}
+
+// ---- AI 分析 ----
+
+// aiAnalyze 调用配置的 AI：补全 OSV 覆盖不到的组件风险 + 生成中文报告。
+// 返回（报告文本，新增发现列表，错误）。AI 发现要求必须带 CVE 编号（防幻觉守门）。
+func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component, osvFindings []VulnFinding) (string, []VulnFinding, error) {
+	cfg := ai.Load(m.db)
+
+	os := "未知发行版（无法读取 /etc/os-release）"
+	if info != nil && info.Pretty != "" {
+		os = info.Pretty
+		if info.Ecosystem == "" {
+			os += "（OSV 数据库未覆盖该发行版）"
+		}
+	}
+	notable := notableForAI(comps, 120)
+	notableJSON, _ := json.Marshal(notable)
+
+	osvBrief := make([]string, 0, len(osvFindings))
+	osvCVEs := map[string]bool{}
+	for _, f := range osvFindings {
+		for _, cve := range strings.Split(f.CVEIDs, ",") {
+			osvCVEs[cve] = true
+		}
+		osvBrief = append(osvBrief, fmt.Sprintf("- %s %s | 严重度 %s | %s",
+			f.Component, f.Version, f.Severity, f.Note))
+	}
+	if len(osvBrief) == 0 {
+		osvBrief = []string{"（本轮 OSV 无匹配结果或数据源不可用）"}
+	}
+	if len(osvBrief) > 60 {
+		osvBrief = osvBrief[:60]
+	}
+
+	user := fmt.Sprintf(`请基于以下设备组件信息做安全风险分析，并补充 OSV 数据库未覆盖的漏洞。
+
+## 设备信息
+发行版：%s
+OSV 生态：%s
+
+## 组件清单（精选，JSON 数组）
+%s
+
+## OSV 已确定性匹配结果（这些不要再重复报告）
+%s
+
+## 要求
+1. 仅报告你有把握的真实漏洞，每条 cve_ids 必须是真实存在的 CVE 编号（CVE-YYYY-NNNNN 格式），严禁编造或推测编号。
+2. 重点检查 OSV 无法覆盖的部分：内核版本、OpenSSH、glibc、OpenSSL 等基础组件的已知 CVE 与利用条件；Docker 镜像 tag 是否已停止维护或镜像内软件已知漏洞；操作系统是否已 EOL；面板应用版本风险。
+3. severity 取值 high/medium/low，按实际可利用性判断；note 写清利用条件与暴露面；fix 给出具体可行的修复建议（版本号或操作步骤）。
+4. summary 用中文写风险总报告：整体评价、最需优先处理的问题 Top3-5（带组件名）、修复路线建议。
+5. 严格输出 JSON：{"summary":"...","findings":[{"component":"...","kind":"kernel|service|library|docker_image|app|runtime|panel|system_pkg","version":"...","cve_ids":"CVE-xxxx,CVE-xxxx","severity":"high|medium|low","title":"...","note":"...","fix":"..."}]}
+6. findings 可为空数组。`,
+		os, func() string {
+			if info != nil && info.Ecosystem != "" {
+				return info.Ecosystem
+			}
+			return "无（发行版未覆盖）"
+		}(), string(notableJSON), strings.Join(osvBrief, "\n"))
+
+	out, err := cfg.Chat(ctx, "你是资深服务器安全分析师，为运维面板「安全中心」输出风险分析。你必须严格输出 JSON，不得输出 JSON 之外的任何文本。", user, true)
+	if err != nil {
+		return "", nil, err
+	}
+	var parsed struct {
+		Summary  string `json:"summary"`
+		Findings []struct {
+			Component string `json:"component"`
+			Kind      string `json:"kind"`
+			Version   string `json:"version"`
+			CVEIDs    string `json:"cve_ids"`
+			Severity  string `json:"severity"`
+			Title     string `json:"title"`
+			Note      string `json:"note"`
+			Fix       string `json:"fix"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(ai.ExtractJSON(out)), &parsed); err != nil {
+		return "", nil, fmt.Errorf("AI 输出解析失败: %w", err)
+	}
+
+	findings := []VulnFinding{}
+	for _, f := range parsed.Findings {
+		if !cveAnyRe.MatchString(f.CVEIDs) {
+			continue // 无 CVE 编号的 AI 结论不予入库（防幻觉）
+		}
+		sev := strings.ToLower(f.Severity)
+		if sev != "high" && sev != "medium" && sev != "low" {
+			sev = "medium"
+		}
+		// 与 OSV 命中去重
+		dup := false
+		for _, cve := range cveRe.FindAllString(f.CVEIDs, -1) {
+			if osvCVEs[cve] {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		findings = append(findings, VulnFinding{
+			Component: truncate(strings.TrimSpace(f.Component), 120),
+			Kind:      f.Kind, Version: truncate(f.Version, 120),
+			CVEIDs:   truncate(strings.TrimSpace(f.CVEIDs), 500),
+			Severity: sev, Title: truncate(strings.TrimSpace(f.Title), 240),
+			Source: "ai", Note: f.Note, Fix: f.Fix,
+		})
+	}
+	return parsed.Summary, findings, nil
+}
+
+var cveAnyRe = regexp.MustCompile(`CVE-\d{4}-\d{4,}`)
+
+// basicSummary 无 AI 时的确定性中文摘要。
+func (m *Module) basicSummary(info *osInfo, compCount int, osvOK, osvAttempted bool, findings []VulnFinding, notes []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "本轮共盘点 %d 个组件", compCount)
+	if info != nil && info.Pretty != "" {
+		fmt.Fprintf(&b, "（%s）", info.Pretty)
+	}
+	fmt.Fprintf(&b, "，命中 %d 条漏洞发现。", len(findings))
+	if !osvOK {
+		if osvAttempted {
+			b.WriteString("OSV 数据源本轮不可用，系统包确定性匹配未完成。")
+		} else {
+			b.WriteString("本机无可进行 OSV 确定性匹配的系统包（未覆盖的发行版或非 Linux 环境）。")
+		}
+	}
+	highs := []VulnFinding{}
+	for _, f := range findings {
+		if f.Severity == "high" {
+			highs = append(highs, f)
+		}
+	}
+	if len(highs) > 0 {
+		b.WriteString("\n\n高危组件：")
+		for i, f := range highs {
+			if i >= 8 {
+				fmt.Fprintf(&b, "\n- …等共 %d 个高危组件", len(highs))
+				break
+			}
+			fmt.Fprintf(&b, "\n- %s %s（%s）", f.Component, f.Version, f.CVEIDs)
+		}
+	}
+	if len(notes) > 0 {
+		b.WriteString("\n\n" + strings.Join(notes, "\n"))
+	}
+	return b.String()
+}
+
+// ---- 自动扫描调度 ----
+
+func (m *Module) loadCfg() ScanCfg {
+	cfg := ScanCfg{Freq: "daily", Hour: 3}
+	if raw := core.GetSetting(m.db, core.KVulnScanCfg); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &cfg)
+	}
+	if cfg.Freq != "daily" && cfg.Freq != "weekly" {
+		cfg.Freq = "daily"
+	}
+	if cfg.Hour < 0 || cfg.Hour > 23 {
+		cfg.Hour = 3
+	}
+	if cfg.Weekday < 0 || cfg.Weekday > 6 {
+		cfg.Weekday = 0
+	}
+	return cfg
+}
+
+func (m *Module) saveCfg(cfg ScanCfg) error {
+	b, _ := json.Marshal(cfg)
+	return core.SetSetting(m.db, core.KVulnScanCfg, string(b))
+}
+
+// autoDue 判断当前时刻是否到达自动扫描时间（错过窗口在同小时内补跑）。
+func (m *Module) autoDue(now time.Time) bool {
+	cfg := m.loadCfg()
+	if !cfg.Enabled || now.Hour() < cfg.Hour {
+		return false
+	}
+	var last time.Time
+	if cfg.LastAuto != "" {
+		if t, err := time.Parse(time.RFC3339, cfg.LastAuto); err == nil {
+			last = t
+		}
+	}
+	if cfg.Freq == "weekly" {
+		if y1, w1 := last.ISOWeek(); y1 == now.Year() {
+			if _, w2 := now.ISOWeek(); w1 == w2 {
+				return false // 本周已跑
+			}
+		}
+		return int(now.Weekday()) == cfg.Weekday
+	}
+	y1, m1, d1 := last.Date()
+	y2, m2, d2 := now.Date()
+	return !(y1 == y2 && m1 == m2 && d1 == d2) // 今日未跑
+}
+
+func (m *Module) autoLoop() {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		if !m.autoDue(time.Now()) || !m.tryStart() {
+			continue
+		}
+		cfg := m.loadCfg()
+		cfg.LastAuto = time.Now().Format(time.RFC3339)
+		_ = m.saveCfg(cfg)
+		scan := &VulnScan{StartedAt: time.Now(), Status: "running", Step: "自动扫描启动中"}
+		m.db.Create(scan)
+		slog.Info("定时漏洞扫描启动", "scan", scan.ID)
+		go m.execute(scan)
+	}
+}
+
+// ---- Handlers ----
+
+// latestDoneScanId 最近一次完成的扫描（无则取最近一条，供轮询场景）。
+func (m *Module) latestScanID() uint {
+	var scan VulnScan
+	if err := m.db.Where("status = ?", "done").Order("id DESC").First(&scan).Error; err == nil {
+		return scan.ID
+	}
+	var any VulnScan
+	if err := m.db.Order("id DESC").First(&any).Error; err == nil {
+		return any.ID
+	}
+	return 0
+}
+
+func (m *Module) summary(c *gin.Context) {
+	var scan VulnScan
+	err := m.db.Order("id DESC").First(&scan).Error
+	var data gin.H
+	if err != nil {
+		data = gin.H{"scan": nil, "ai_ready": ai.Load(m.db).Ready()}
+	} else {
+		data = gin.H{"scan": scan, "ai_ready": ai.Load(m.db).Ready()}
+	}
+	core.OK(c, data)
+}
+
+func (m *Module) status(c *gin.Context) {
+	var scan VulnScan
+	if err := m.db.Order("id DESC").First(&scan).Error; err != nil {
+		core.OK(c, gin.H{"status": "none"})
+		return
+	}
+	core.OK(c, gin.H{"status": scan.Status, "step": scan.Step, "scan_id": scan.ID,
+		"error": scan.Error, "started_at": scan.StartedAt})
+}
+
+func (m *Module) findings(c *gin.Context) {
+	scanID := uint(0)
+	if v := c.Query("scan_id"); v != "" {
+		id, _ := strconv.Atoi(v)
+		scanID = uint(id)
+	}
+	if scanID == 0 {
+		scanID = m.latestScanID()
+	}
+	q := m.db.Where("scan_id = ?", scanID)
+	if sev := c.Query("severity"); sev != "" {
+		q = q.Where("severity = ?", sev)
+	}
+	if c.Query("ignored") != "1" {
+		q = q.Where("ignored = ?", false)
+	}
+	rows := []VulnFinding{}
+	q.Order("CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, cvss DESC").Find(&rows)
+	core.OK(c, gin.H{"scan_id": scanID, "rows": rows})
+}
+
+func (m *Module) history(c *gin.Context) {
+	rows := []VulnScan{}
+	m.db.Order("id DESC").Limit(20).Find(&rows)
+	core.OK(c, gin.H{"rows": rows})
+}
+
+func (m *Module) run(c *gin.Context) {
+	if !m.tryStart() {
+		core.Err(c, 409, "已有扫描任务进行中，请稍候")
+		return
+	}
+	scan := &VulnScan{StartedAt: time.Now(), Status: "running", Step: "排队中"}
+	if err := m.db.Create(scan).Error; err != nil {
+		m.finishLock()
+		core.Err(c, 500, "创建扫描任务失败: "+err.Error())
+		return
+	}
+	go m.execute(scan)
+	core.OK(c, gin.H{"scan_id": scan.ID})
+}
+
+func (m *Module) ignoreFinding(c *gin.Context) {
+	id, _ := strconv.Atoi(c.Param("id"))
+	var body struct {
+		Ignored *bool `json:"ignored"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Ignored == nil {
+		core.BindErr(c, fmt.Errorf("需要 ignored 布尔字段"))
+		return
+	}
+	res := m.db.Model(&VulnFinding{}).Where("id = ?", id).Update("ignored", *body.Ignored)
+	if res.Error != nil {
+		core.Err(c, 500, "更新失败: "+res.Error.Error())
+		return
+	}
+	if res.RowsAffected == 0 {
+		core.Err(c, 404, "发现条目不存在")
+		return
+	}
+	core.OK(c, gin.H{"ignored": *body.Ignored})
+}
+
+func (m *Module) getConfig(c *gin.Context) {
+	core.OK(c, gin.H{
+		"ai":      ai.Masked(ai.Load(m.db)),
+		"auto":    m.loadCfg(),
+		"presets": ai.Presets,
+	})
+}
+
+func (m *Module) putConfig(c *gin.Context) {
+	var body struct {
+		AI *struct {
+			Enabled    bool    `json:"enabled"`
+			Preset     string  `json:"preset"`
+			BaseURL    string  `json:"base_url"`
+			APIKey     *string `json:"api_key"` // nil 或空串 = 不变更旧密钥
+			Model      string  `json:"model"`
+			TimeoutSec int     `json:"timeout_sec"`
+		} `json:"ai"`
+		Auto *ScanCfg `json:"auto"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	if body.AI != nil {
+		cfg := ai.Load(m.db)
+		cfg.Enabled = body.AI.Enabled
+		cfg.Preset = body.AI.Preset
+		cfg.BaseURL = strings.TrimSpace(body.AI.BaseURL)
+		cfg.Model = strings.TrimSpace(body.AI.Model)
+		if body.AI.TimeoutSec > 0 {
+			cfg.TimeoutSec = body.AI.TimeoutSec
+		}
+		if body.AI.APIKey != nil && *body.AI.APIKey != "" {
+			cfg.APIKey = strings.TrimSpace(*body.AI.APIKey)
+		}
+		if err := ai.Save(m.db, cfg); err != nil {
+			core.Err(c, 500, "保存 AI 配置失败: "+err.Error())
+			return
+		}
+	}
+	if body.Auto != nil {
+		cfg := *body.Auto
+		if cfg.Freq != "daily" && cfg.Freq != "weekly" {
+			core.Err(c, 400, "freq 仅支持 daily/weekly")
+			return
+		}
+		if cfg.Hour < 0 || cfg.Hour > 23 || cfg.Weekday < 0 || cfg.Weekday > 6 {
+			core.Err(c, 400, "hour 取值 0-23，weekday 取值 0-6")
+			return
+		}
+		old := m.loadCfg()
+		cfg.LastAuto = old.LastAuto // 手动修改配置不重置自动扫描节奏
+		if err := m.saveCfg(cfg); err != nil {
+			core.Err(c, 500, "保存自动扫描配置失败: "+err.Error())
+			return
+		}
+	}
+	core.OK(c, gin.H{"ok": true})
+}
+
+// aiTest 用「传入值或已存配置」测试 AI 连通性。
+func (m *Module) aiTest(c *gin.Context) {
+	cfg := ai.Load(m.db)
+	var body struct {
+		Preset  string  `json:"preset"`
+		BaseURL string  `json:"base_url"`
+		APIKey  *string `json:"api_key"` // nil/空 = 用已存密钥
+		Model   string  `json:"model"`
+	}
+	_ = c.ShouldBindJSON(&body)
+	if body.BaseURL != "" {
+		cfg.BaseURL = strings.TrimSpace(body.BaseURL)
+	}
+	if body.Model != "" {
+		cfg.Model = strings.TrimSpace(body.Model)
+	}
+	if body.Preset != "" {
+		cfg.Preset = body.Preset
+	}
+	if body.APIKey != nil && *body.APIKey != "" {
+		cfg.APIKey = strings.TrimSpace(*body.APIKey)
+	}
+	cfg.Enabled = true
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := cfg.Test(ctx); err != nil {
+		core.Err(c, 500, "AI 连通性测试失败: "+err.Error())
+		return
+	}
+	core.OK(c, gin.H{"ok": true, "model": cfg.Model})
+}
+
+func (m *Module) osvTest(c *gin.Context) {
+	ms, err := osvTest()
+	if err != nil {
+		core.Err(c, 500, "OSV 数据源测试失败: "+err.Error())
+		return
+	}
+	core.OK(c, gin.H{"ok": true, "latency_ms": ms})
+}

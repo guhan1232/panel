@@ -142,6 +142,10 @@ var opRules = []struct {
 	{regexp.MustCompile(`^POST /api/runtimes/php/versions`), "PHP 版本操作"},
 	{regexp.MustCompile(`^POST /api/scripts/upload`), "上传脚本"},
 	{regexp.MustCompile(`^DELETE /api/scripts/`), "删除脚本"},
+	{regexp.MustCompile(`^POST /api/vulnscan/run$`), "启动漏洞扫描"},
+	{regexp.MustCompile(`^POST /api/vulnscan/findings/[^/]+/ignore$`), "忽略/恢复漏洞条目"},
+	{regexp.MustCompile(`^PUT /api/vulnscan/config$`), "修改安全中心配置"},
+	{regexp.MustCompile(`^POST /api/vulnscan/(ai|osv)/test$`), "测试安全中心数据源"},
 }
 
 func describe(method, path string) string {

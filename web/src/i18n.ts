@@ -23,6 +23,7 @@ const dicts: Record<string, Dict> = {
     '进程管理': 'Processes',
     '节点管理': 'Nodes',
     '防火墙': 'Firewall',
+    '安全中心': 'Security',
     'SSL 证书': 'SSL Certs',
     '审计日志': 'Audit Log',
     '通知与存储': 'Notify & Storage',

@@ -48,6 +48,7 @@ var scopePrefixes = []struct {
 	{"setting", []string{"/api/setting", "/api/users"}},
 	{"auth", []string{"/api/auth/me", "/api/auth/logout", "/api/auth/sessions", "/api/sessions"}},
 	{"mcp", []string{"/api/mcp"}},
+	{"vulnscan", []string{"/api/vulnscan"}},
 }
 
 // ScopesKnown 全部可用 scope（前端权限编辑用）。
