@@ -1,6 +1,7 @@
 // 应用源（多仓库）：软件商店从多个 git 仓库清单源获取软件安装脚本与源码声明。
-// 内置默认源（寒语馨脚本仓库）+ 用户自建仓库源（任意 http(s) 清单 URL，可启停/刷新/删除）。
-// 每源独立缓存清单（内嵌在源记录里），合并进模板列表并按源顺序去重。清单格式见 docs/catalog.example.json。
+// 内置默认源（寒语馨脚本仓库，jiaoben 分支）+ 用户自建仓库源（任意 http(s) 清单 URL，可启停/刷新/删除）。
+// 每源独立缓存清单（内嵌在源记录里），合并进模板列表并按源顺序去重。
+// 清单格式与脚本编写规范见脚本仓库 jiaoben 分支 docs/DEVELOPMENT.md。
 package appstore
 
 import (
@@ -115,8 +116,9 @@ func remoteToTemplate(def remoteApp) *Template {
 	return t
 }
 
-// DefaultAppSource 寒语馨脚本仓库（默认内置源，jiaoben 目录清单）。
-const DefaultAppSource = "https://cnb.cool/hanyuxin/panel/-/git/raw/main/jiaoben/catalog.json"
+// DefaultAppSource 寒语馨脚本仓库（默认内置源，jiaoben 分支根清单）。
+// CNB raw 直链对非默认分支同样可用（2026-11-21 实测），脚本仓库 push 即生效，无需合并 main。
+const DefaultAppSource = "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json"
 
 const DefaultSourceName = "寒语馨脚本仓库"
 
@@ -138,6 +140,7 @@ func (m *Module) loadSources() []AppSource {
 	var list []AppSource
 	if raw != "" {
 		if json.Unmarshal([]byte(raw), &list) == nil && list != nil {
+			m.migrateBuiltinURL(list)
 			return list
 		}
 		return []AppSource{}
@@ -169,6 +172,21 @@ func (m *Module) saveSources(list []AppSource) {
 	raw, _ := json.Marshal(list)
 	if err := core.SetSetting(m.db, core.KAppSources, string(raw)); err != nil {
 		slog.Warn("保存应用源失败", "err", err.Error())
+	}
+}
+
+// migrateBuiltinURL 内置源 URL 跟随默认值：默认源地址调整后，已安装面板无需重建源记录。
+func (m *Module) migrateBuiltinURL(list []AppSource) {
+	migrated := false
+	for i := range list {
+		if list[i].Builtin && list[i].URL != DefaultAppSource {
+			slog.Info("内置应用源地址迁移", "old", list[i].URL, "new", DefaultAppSource)
+			list[i].URL = DefaultAppSource
+			migrated = true
+		}
+	}
+	if migrated {
+		m.saveSources(list)
 	}
 }
 
@@ -297,11 +315,12 @@ func candidateCatalogURLs(u string) []string {
 	}
 	// 已是 raw 链接形态则按序尝试补 catalog.json
 	cands := []string{
-		u + "/-/git/raw/main/catalog.json",      // CNB
-		u + "/-/git/raw/main/jiaoben/catalog.json", // CNB 仓库约定子目录
-		u + "/-/raw/main/catalog.json",          // GitLab / Gitea
+		u + "/-/git/raw/main/catalog.json",         // CNB 默认分支
+		u + "/-/git/raw/main/jiaoben/catalog.json", // CNB 仓库约定子目录（旧）
+		u + "/-/git/raw/jiaoben/catalog.json",      // CNB jiaoben 分支约定（寒语馨脚本仓库形态）
+		u + "/-/raw/main/catalog.json",             // GitLab / Gitea
 		u + "/-/raw/master/catalog.json",
-		u + "/raw/main/catalog.json", // GitHub blob raw 形态
+		u + "/raw/main/catalog.json",  // GitHub blob raw 形态
 		u + "/raw/master/catalog.json",
 	}
 	// GitHub 仓库地址（github.com/<owner>/<repo>）走 raw.githubusercontent.com
@@ -488,6 +507,49 @@ func (m *Module) EnsureDefaultSource() {
 		}
 	}
 	slog.Info("软件商店源就绪", "sources", len(list), "apps", total)
+	// 后台自动刷新：让仓库脚本更新与新应用免手动进入商店
+	go m.autoRefreshSources()
+}
+
+// autoRefreshSources 启动后 10 秒首刷，之后每 6 小时刷新全部启用源（脚本仓库 push 即生效的落地）。
+func (m *Module) autoRefreshSources() {
+	time.Sleep(10 * time.Second)
+	m.refreshEnabledSources("启动")
+	t := time.NewTicker(6 * time.Hour)
+	defer t.Stop()
+	for range t.C {
+		m.refreshEnabledSources("定时")
+	}
+}
+
+// refreshEnabledSources 拉取全部启用源清单并写回缓存；失败记录到源 Err，不影响其他源。
+func (m *Module) refreshEnabledSources(via string) {
+	list := m.loadSources()
+	for i := range list {
+		if !list[i].Enabled {
+			continue
+		}
+		defs, err := fetchCatalog(list[i].URL)
+		if err != nil {
+			slog.Warn("应用源自动刷新失败", "via", via, "name", list[i].Name, "err", err.Error())
+			list[i].Err = err.Error()
+			continue
+		}
+		if !sameCatalog(list[i].Cache, defs) {
+			slog.Info("应用源清单有更新", "via", via, "name", list[i].Name, "apps", len(defs))
+		}
+		list[i].Cache = defs
+		list[i].Updated = time.Now().Format("2006-01-02 15:04")
+		list[i].Err = ""
+	}
+	m.saveSources(list)
+}
+
+// sameCatalog 比较两份清单内容是否一致（SourceID/SourceName 不序列化，不影响比较）。
+func sameCatalog(a, b []remoteApp) bool {
+	ab, err1 := json.Marshal(a)
+	bb, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && string(ab) == string(bb)
 }
 
 // registerSourceRoutes 注册仓库源路由：读挂 apps 组（/api/apps/sources），写挂 admin 组。

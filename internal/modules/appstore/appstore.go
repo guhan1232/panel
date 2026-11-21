@@ -1515,7 +1515,7 @@ func (m *Module) Start() error {
 	if err := m.db.AutoMigrate(&AppInst{}); err != nil {
 		return err
 	}
-	m.EnsureDefaultSource() // 默认脚本仓库（jiaoben 分支）清单
+	m.EnsureDefaultSource() // 默认脚本仓库（jiaoben 分支）清单 + 后台自动刷新
 	// 后台预取版本缓存（nginx pool 海外拉取较慢；启动预热让安装对话框秒开）
 	go func() {
 		time.Sleep(3 * time.Second)
