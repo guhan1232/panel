@@ -37,7 +37,7 @@
     </WmSectionCard>
 
     <!-- 发现列表 -->
-    <WmSectionCard title="漏洞发现" description="按组件聚合展示，严重度排序；点击详情查看利用条件与修复建议" flush>
+    <WmSectionCard title="漏洞发现" description="按组件聚合展示，严重度排序；点击详情查看利用条件与修复建议。组件已是仓库最新版时仍有发现，多为发行版对低优先级 CVE 不回补丁（策略性保留），一键升级会将此类组件标记为「无修复版本」。" flush>
       <WmToolbar>
         <a-radio-group v-model:value="sevFilter" size="small" button-style="solid" @change="loadFindings">
           <a-radio-button value="">全部</a-radio-button>
@@ -217,7 +217,7 @@
         <a-tag v-else-if="fixJob.finished" color="success">已完成</a-tag>
         <span v-if="fixJob.step">{{ fixJob.step }}</span>
         <span class="wm-mono" style="margin-left: auto">
-          {{ fixJob.success }}/{{ fixJob.total }} 成功<template v-if="fixJob.failed">，{{ fixJob.failed }} 失败</template>
+          升级 {{ fixJob.upgraded }}/{{ fixJob.total }}<template v-if="fixJob.no_fix">，无修复版本 {{ fixJob.no_fix }}</template><template v-if="fixJob.failed">，失败 {{ fixJob.failed }}</template>
         </span>
       </div>
       <pre class="fix-log">{{ fixJob.lines.join('\n') || '准备中…' }}</pre>
@@ -422,7 +422,7 @@ function goSettings() {
 // ---- 一键升级修复 ----
 const fixableCount = computed(() => rows.value.filter(r => r.kind === 'system_pkg' && !r.ignored).length)
 const fixDlg = ref(false)
-const fixJob = reactive({ running: false, step: '', lines: [] as string[], summary: '', total: 0, success: 0, failed: 0, finished: false })
+const fixJob = reactive({ running: false, step: '', lines: [] as string[], summary: '', total: 0, upgraded: 0, no_fix: 0, failed: 0, finished: false })
 let fixTimer: ReturnType<typeof setInterval> | null = null
 
 function stopFixPoll() {
@@ -434,7 +434,7 @@ async function confirmFix(components: string[]) {
   const label = components.length ? `组件「${components.join('、')}」` : `${fixableCount.value} 个存在漏洞的系统包`
   try {
     await ElMessageBox.confirm(
-      `将对${label}执行系统包管理器（apt/dnf）自动升级，全程可能持续数分钟。注意：内核类组件升级后需重启才能生效；升级过程中请勿在系统上手动执行 apt/dnf 操作。`,
+      `将对${label}执行系统包管理器（apt/dnf）自动升级，全程可能持续数分钟。注意：内核类组件升级后需重启才能生效；升级过程中请勿在系统上手动执行 apt/dnf 操作。另外，Debian/RHEL 对部分低优先级 CVE 不回补丁——已是仓库最新版本的组件会标记「无修复版本」，升级后其发现仍会保留，属发行版策略。`,
       '确认一键升级',
       { type: 'warning', confirmButtonText: '开始升级', cancelButtonText: '取消' }
     )
@@ -467,7 +467,8 @@ async function pollFix(silent = false) {
     fixJob.lines = d.lines || []
     fixJob.summary = d.summary || ''
     fixJob.total = d.total || 0
-    fixJob.success = d.success || 0
+    fixJob.upgraded = d.upgraded || 0
+    fixJob.no_fix = d.no_fix || 0
     fixJob.failed = d.failed || 0
     if (!d.running && (d.lines || []).length > 0) {
       fixJob.finished = true

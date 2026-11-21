@@ -28,7 +28,8 @@ type fixJob struct {
 	Finished  time.Time `json:"finished_at"`
 	Summary   string    `json:"summary"`
 	Total     int       `json:"total"`
-	Success   int       `json:"success"` // 含已是最新版
+	Upgraded  int       `json:"upgraded"` // 实际升级（仓库有修复版本）
+	NoFix     int       `json:"no_fix"`   // 已是仓库最新版：发行版暂未提供修复（Debian 低优先级 CVE 不回补丁策略）
 	Failed    int       `json:"failed"`
 }
 
@@ -57,17 +58,17 @@ func (m *Module) fixLog(line string) {
 	m.fixMu.Unlock()
 }
 
-func (m *Module) finishFix(summary string, total, success, failed int) {
+func (m *Module) finishFix(summary string, total, upgraded, noFix, failed int) {
 	m.fixMu.Lock()
 	m.fix.Running = false
 	m.fix.Step = ""
 	m.fix.Finished = time.Now()
 	m.fix.Summary = summary
-	m.fix.Total, m.fix.Success, m.fix.Failed = total, success, failed
+	m.fix.Total, m.fix.Upgraded, m.fix.NoFix, m.fix.Failed = total, upgraded, noFix, failed
 	lines := append([]string(nil), m.fix.Lines...)
 	m.fixMu.Unlock()
 	m.saveFixLog(lines, summary)
-	slog.Info("漏洞组件修复任务完成", "total", total, "success", success, "failed", failed)
+	slog.Info("漏洞组件修复任务完成", "total", total, "upgraded", upgraded, "no_fix", noFix, "failed", failed)
 }
 
 // fixLogDir 升级日志目录 data/vulnscan/；保留最近 10 个文件。
@@ -190,7 +191,7 @@ func (m *Module) runFix(targets []string) {
 	dnf := fileExists("/usr/bin/dnf")
 	yum := !dnf && fileExists("/usr/bin/yum")
 	if !apt && !dnf && !yum {
-		m.finishFix("未找到 apt-get/dnf/yum，无法自动升级（请使用系统自带包管理器处理）", 0, 0, 0)
+		m.finishFix("未找到 apt-get/dnf/yum，无法自动升级（请使用系统自带包管理器处理）", 0, 0, 0, 0)
 		return
 	}
 
@@ -207,11 +208,24 @@ func (m *Module) runFix(targets []string) {
 		}
 	}
 
-	total, success, failed := 0, 0, 0
-	var failedNames []string
+	total, upgraded, noFix, failed := 0, 0, 0, 0
+	var failedNames, noFixNames []string
 	for i, pkg := range targets {
 		total++
-		m.fixStep(fmt.Sprintf("升级组件（%d/%d）：%s", i+1, len(targets), pkg))
+		m.fixStep(fmt.Sprintf("处理组件（%d/%d）：%s", i+1, len(targets), pkg))
+
+		// apt 系升级前预检：Installed == Candidate 说明仓库没有修复版本（Debian 对低优先级
+		// CVE 不回补丁策略），跑 apt install 只会是无效操作——直接归类说明，管理预期
+		if apt {
+			installed, candidate := aptVersions(pkg)
+			if installed != "" && candidate != "" && !debVersionGreater(candidate, installed) {
+				noFix++
+				noFixNames = append(noFixNames, pkg)
+				m.fixLog(fmt.Sprintf("[无修复版本] %s：已是仓库最新版（%s）；该组件相关 CVE 发行版暂未提供修复", pkg, installed))
+				continue
+			}
+		}
+
 		var out string
 		var code int
 		var err error
@@ -228,11 +242,12 @@ func (m *Module) runFix(targets []string) {
 		}
 		joined := strings.ToLower(firstNonEmpty(lastLine(out), errStr(err)))
 		switch {
-		case err == nil && code == 0 && strings.Contains(joined, "already the newest version"):
-			success++
-			m.fixLog(fmt.Sprintf("[已是最新] %s（当前版本已无可升级项）", pkg))
+		case err == nil && code == 0 && (strings.Contains(joined, "already the newest version") || strings.Contains(joined, "already installed") || strings.Contains(joined, "nothing to do")):
+			noFix++
+			noFixNames = append(noFixNames, pkg)
+			m.fixLog(fmt.Sprintf("[无修复版本] %s：已是仓库最新版；该组件相关 CVE 发行版暂未提供修复", pkg))
 		case err == nil && code == 0:
-			success++
+			upgraded++
 			m.fixLog(fmt.Sprintf("[已升级] %s", pkg))
 		default:
 			failed++
@@ -241,12 +256,51 @@ func (m *Module) runFix(targets []string) {
 		}
 	}
 
-	summary := fmt.Sprintf("升级完成：%d 个组件，成功 %d（含已是最新），失败 %d。", total, success, failed)
+	summary := fmt.Sprintf("升级完成：%d 个组件，实际升级 %d，无修复版本 %d，失败 %d。", total, upgraded, noFix, failed)
+	if upgraded > 0 {
+		summary += " 内核（linux-image*/kernel*）若被升级需重启后生效。"
+	}
+	if noFix > 0 {
+		summary += " 「无修复版本」组件已是仓库最新版——Debian/RHEL 对低优先级 CVE 不回补丁，升级后 OSV 仍会保留命中，属发行版策略而非未修复。"
+	}
 	if failed > 0 {
 		summary += " 失败组件：" + truncate(strings.Join(failedNames, "、"), 200)
 	}
-	summary += " 内核（linux-image*/kernel*）若被升级需重启后生效；建议重新扫描验证修复结果。"
-	m.finishFix(summary, total, success, failed)
+	summary += " 建议重新扫描验证修复结果。"
+	m.finishFix(summary, total, upgraded, noFix, failed)
+}
+
+// aptVersions 取 apt-cache policy 的 Installed/Candidate 版本（解析失败返回空串）。
+func aptVersions(pkg string) (string, string) {
+	if !pkgNameRe.MatchString(pkg) {
+		return "", ""
+	}
+	out, code, err := execx.Run("vulnscan-fix", 15*time.Second, "apt-cache", "policy", pkg)
+	if err != nil || code != 0 {
+		return "", ""
+	}
+	installed, candidate := "", ""
+	for _, l := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "Installed:") {
+			installed = strings.TrimSpace(strings.TrimPrefix(t, "Installed:"))
+		} else if strings.HasPrefix(t, "Candidate:") {
+			candidate = strings.TrimSpace(strings.TrimPrefix(t, "Candidate:"))
+		}
+	}
+	if installed == "(none)" {
+		installed = ""
+	}
+	if candidate == "(none)" {
+		candidate = ""
+	}
+	return installed, candidate
+}
+
+// debVersionGreater 用 dpkg --compare-versions 判断 a > b（deb 版本比较规则）。
+func debVersionGreater(a, b string) bool {
+	_, code, _ := execx.Run("vulnscan-fix", 5*time.Second, "dpkg", "--compare-versions", a, "gt", b)
+	return code == 0
 }
 
 func (m *Module) runFixHandler(c *gin.Context) {

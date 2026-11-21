@@ -464,6 +464,7 @@ func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component,
 		overview = overview[:15]
 	}
 	summaryUser := fmt.Sprintf(`基于以下信息写一段 200 字以内的中文设备安全风险总报告：整体评价一句、最需优先处理的问题 Top3-5（带组件名）、修复路线一句。不要罗列 CVE 编号。
+注意：Debian/RHEL 系发行版对低优先级 CVE 不回补丁——组件已是仓库最新版本时 OSV 仍会命中这些 CVE，属发行版策略而非未修复，报告中如涉及请向用户说明，避免误导为「升级无效」。
 设备：%s
 OSV 确定性匹配摘要：
 %s
