@@ -376,43 +376,73 @@ func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component,
 	}
 
 	type batchRes struct {
+		idx      int
+		comps    []component
 		findings []VulnFinding
 		err      error
 	}
 	resCh := make(chan batchRes, len(batches))
+	// 并发上限：Token Plan 等免费通道并发/频率限制低，全量并行会触发 429 限流
+	sem := make(chan struct{}, 3)
 	var wg sync.WaitGroup
 	for bi, batch := range batches {
 		wg.Add(1)
 		go func(bi int, batch []component) {
 			defer wg.Done()
-			// 批级超时：独立于扫描整体 ctx，单批失败不拖垮其他批
-			bctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSec)*time.Second)
-			defer cancel()
-			fs, berr := m.aiBatch(bctx, cfg, os, batch)
-			resCh <- batchRes{findings: fs, err: berr}
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			call := func() ([]VulnFinding, error) {
+				// 批级超时：独立于扫描整体 ctx，单批失败不拖垮其他批
+				bctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSec)*time.Second)
+				defer cancel()
+				return m.aiBatch(bctx, cfg, os, batch)
+			}
+			fs, berr := call()
+			// 429 限流按指数退避重试（15s/30s），非限流错误仅快速重试一次
+			for attempt := 0; berr != nil && attempt < 2; attempt++ {
+				backoff := 3 * time.Second
+				if ai.IsRateLimited(berr) {
+					backoff = time.Duration(15*(attempt+1)) * time.Second
+				}
+				slog.Warn("AI 分批调用失败，退避重试", "batch", bi+1, "backoff", backoff.String(), "err", berr)
+				select {
+				case <-time.After(backoff):
+				case <-ctx.Done(): // 扫描整体终止
+					resCh <- batchRes{idx: bi, comps: batch, err: ctx.Err()}
+					return
+				}
+				fs, berr = call()
+			}
+			if berr != nil {
+				slog.Warn("AI 分批调用重试后仍失败", "batch", bi+1, "comps", len(batch), "err", berr)
+			}
+			resCh <- batchRes{idx: bi, comps: batch, findings: fs, err: berr}
 		}(bi, batch)
 	}
 	wg.Wait()
 	close(resCh)
 
 	findings := []VulnFinding{}
-	failedBatches := 0
-	firstBatchErr := error(nil)
+	batchErrs := []string{}
+	skippedComps := []string{}
 	for r := range resCh {
 		if r.err != nil {
-			failedBatches++
-			if firstBatchErr == nil {
-				firstBatchErr = r.err
+			compNames := make([]string, 0, len(r.comps))
+			for _, c := range r.comps {
+				compNames = append(compNames, c.Name)
 			}
+			batchErrs = append(batchErrs, fmt.Sprintf("批%v（%s）: %s", r.idx+1, compNames[0]+"等"+fmt.Sprint(len(r.comps))+"个", truncate(errStr(r.err), 120)))
+			skippedComps = append(skippedComps, compNames...)
 			continue
 		}
 		findings = append(findings, r.findings...)
 	}
-	if failedBatches == len(batches) {
-		return "", nil, notes, fmt.Errorf("全部分批（%d）调用失败（首个错误: %v）", len(batches), firstBatchErr)
+	if len(batchErrs) == len(batches) {
+		return "", nil, notes, fmt.Errorf("全部分批（%d）调用失败（首个错误: %s）", len(batches), batchErrs[0])
 	}
-	if failedBatches > 0 {
-		notes = append(notes, fmt.Sprintf("AI 分批分析中 %d/%d 批失败，已跳过（可重新扫描补全）", failedBatches, len(batches)))
+	if len(batchErrs) > 0 {
+		notes = append(notes, fmt.Sprintf("AI 分批分析中 %d/%d 批失败已跳过（含重试；可重新扫描补全）。失败详情：%s。未分析到的组件：%s",
+			len(batchErrs), len(batches), strings.Join(batchErrs, "；"), truncate(strings.Join(skippedComps, "、"), 200)))
 	}
 
 	// 总结报告单独调用（输入仅为 OSV 摘要 + AI 发现概览，生成快）

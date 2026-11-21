@@ -196,6 +196,16 @@ func (c Config) Test(ctx context.Context) error {
 	return nil
 }
 
+// IsRateLimited 判断错误是否为厂商限流（429/rate limit），供调用方做退避重试。
+func IsRateLimited(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "429") || strings.Contains(strings.ToLower(s), "rate limit") ||
+		strings.Contains(strings.ToLower(s), "rate_limit") || strings.Contains(s, "过于频繁")
+}
+
 // ExtractJSON 从模型输出中提取第一个 JSON 对象文本（优先 ```json 围栏，退回首尾大括号）。
 func ExtractJSON(s string) string {
 	if m := jsonFenceRe.FindStringSubmatch(s); m != nil {
