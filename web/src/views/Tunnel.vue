@@ -50,15 +50,15 @@
         </WmColumn>
         <WmColumn label="配置文件" min-width="220">
           <template #default="{ row }">
-            <span v-if="row.config_files.length" class="wm-mono wm-truncate">{{ row.config_files.join('、') }}</span>
+            <span v-if="row.config_files.length" class="wm-mono wm-truncate">{{ (row.config_files || []).join('、') }}</span>
             <span v-else class="wm-text-muted">未找到</span>
           </template>
         </WmColumn>
         <WmColumn label="操作" width="320" fixed="right">
           <template #default="{ row }">
             <a-button v-if="row.tool === 'retunnel-server' || row.tool === 'retunnel-client'" type="link" size="small" @click="openManage(row)">管理</a-button>
-            <a-button type="link" size="small" :disabled="!row.config_files.length" @click="openEdit(row, row.config_files[0])">编辑配置</a-button>
-            <a-button v-if="row.config_files.length > 1" type="link" size="small" @click="showFiles(row)">全部文件</a-button>
+            <a-button type="link" size="small" :disabled="!(row.config_files || []).length" @click="openEdit(row, row.config_files[0])">编辑配置</a-button>
+            <a-button v-if="(row.config_files || []).length > 1" type="link" size="small" @click="showFiles(row)">全部文件</a-button>
             <a-button type="link" size="small" :disabled="!row.restart_kind" @click="restart(row)">重启</a-button>
             <a-button v-if="row.source !== 'process'" type="link" size="small" danger @click="openUninstall(row)">卸载</a-button>
           </template>

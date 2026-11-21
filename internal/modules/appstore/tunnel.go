@@ -5,6 +5,7 @@ package appstore
 // 面板安装的实例复用软件商店安装链路；外部实例按 systemd/docker/裸进程来源识别。
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
@@ -183,6 +184,17 @@ type tunnelInst struct {
 	verify      verifyKind // 校验方式
 	verifyBin   string     // verify=frp 时的二进制路径
 	composeFile string     // panel compose 实例的编排文件路径
+}
+
+// MarshalJSON config_files 永远输出数组（nil slice 直接序列化成 null，
+// 前端对 null 取 .length 会抛错导致整行操作列渲染失败）。
+func (t tunnelInst) MarshalJSON() ([]byte, error) {
+	type alias tunnelInst
+	a := alias(t)
+	if a.ConfigFiles == nil {
+		a.ConfigFiles = []string{}
+	}
+	return json.Marshal(a)
 }
 
 // ---- 路由 ----

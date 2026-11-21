@@ -108,6 +108,9 @@ func (m *Module) tunnelUninstall(c *gin.Context) {
 		_, _, _ = execx.Run("tunnel", 60*time.Second, "systemctl", "disable", "--now", unit)
 		_ = os.Remove(filepath.Join("/etc/systemd/system", unit))
 		_, _, _ = execx.Run("tunnel", 30*time.Second, "systemctl", "daemon-reload")
+		// unit 文件已删的 failed (not-found) 残留条目：reset-failed 清掉 systemd 里的
+		// 失败记录，否则 list-units --all 会一直列出这个幽灵条目
+		_, _, _ = execx.Run("tunnel", 30*time.Second, "systemctl", "reset-failed", unit)
 		detail := "服务已停止并移除"
 		if req.Purge {
 			purged := false
