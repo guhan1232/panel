@@ -56,7 +56,7 @@ func Load(db *gorm.DB) Config {
 	if raw := core.GetSetting(db, core.KAIConfig); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &cfg)
 	}
-	if cfg.TimeoutSec <= 0 || cfg.TimeoutSec > 600 {
+	if cfg.TimeoutSec <= 0 || cfg.TimeoutSec > 900 {
 		cfg.TimeoutSec = 240
 	}
 	return cfg
@@ -64,7 +64,7 @@ func Load(db *gorm.DB) Config {
 
 // Save 写回 AI 配置。
 func Save(db *gorm.DB, cfg Config) error {
-	if cfg.TimeoutSec <= 0 || cfg.TimeoutSec > 600 {
+	if cfg.TimeoutSec <= 0 || cfg.TimeoutSec > 900 {
 		cfg.TimeoutSec = 240
 	}
 	b, err := json.Marshal(cfg)
@@ -104,7 +104,7 @@ func (c Config) Chat(ctx context.Context, system, user string, jsonMode bool) (s
 	}
 	timeout := time.Duration(c.TimeoutSec) * time.Second
 	url := strings.TrimRight(c.BaseURL, "/") + "/chat/completions"
-	call := func(useJSON bool) ([]byte, int, error) {
+	call := func(useJSON, useReasoning bool) ([]byte, int, error) {
 		payload := map[string]any{
 			"model": c.Model,
 			"messages": []map[string]string{
@@ -116,6 +116,11 @@ func (c Config) Chat(ctx context.Context, system, user string, jsonMode bool) (s
 		}
 		if useJSON {
 			payload["response_format"] = map[string]string{"type": "json_object"}
+		}
+		if useReasoning {
+			// 抑制思维链：带 reasoning 的模型对长分析 prompt 思考 token 爆炸（实测商汤 19s→6.6s）；
+			// 不支持的厂商返回 4xx 时自动降级去掉。
+			payload["reasoning_effort"] = "low"
 		}
 		body, _ := json.Marshal(payload)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
@@ -134,15 +139,19 @@ func (c Config) Chat(ctx context.Context, system, user string, jsonMode bool) (s
 		return data, resp.StatusCode, err
 	}
 
-	data, status, err := call(jsonMode)
-	if err == nil && status == http.StatusOK && jsonMode {
-		// response_format 不被支持时部分厂商直接 4xx，降级重试
+	hasErr := func(data []byte) bool {
 		var probe struct {
 			Error *struct{ Message string `json:"message"` } `json:"error"`
 		}
-		_ = json.Unmarshal(data, &probe)
-		if probe.Error != nil {
-			data, status, err = call(false)
+		return json.Unmarshal(data, &probe) == nil && probe.Error != nil
+	}
+
+	data, status, err := call(jsonMode, true)
+	if err == nil && status >= 400 && hasErr(data) {
+		// 逐级降级：reasoning_effort 不被支持 → 去掉；response_format 不被支持 → 去掉
+		data, status, err = call(jsonMode, false)
+		if err == nil && status >= 400 && hasErr(data) && jsonMode {
+			data, status, err = call(false, false)
 		}
 	}
 	if err != nil {

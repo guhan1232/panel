@@ -170,15 +170,16 @@ func (m *Module) execute(scan *VulnScan) {
 	// AI 分析补全（未配置/失败时扫描仍完成，报告降级为确定性摘要）
 	aiSummary := ""
 	if cfg := ai.Load(m.db); cfg.Ready() {
-		m.setStep(scan, "AI 分析组件风险（约 1-2 分钟）")
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		summary, aiRows, err := m.aiAnalyze(ctx, info, comps, findings)
+		m.setStep(scan, "AI 分析组件风险（分批并行，约 1-2 分钟）")
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+		summary, aiRows, batchNotes, err := m.aiAnalyze(ctx, info, comps, findings)
 		cancel()
 		if err != nil {
 			extraNotes = append(extraNotes, "AI 分析失败："+err.Error())
 		} else {
 			aiSummary = summary
 			findings = append(findings, aiRows...)
+			extraNotes = append(extraNotes, batchNotes...)
 		}
 	} else {
 		extraNotes = append(extraNotes, "未配置 AI，跳过深度风险分析（可在本页「扫描设置」接入 AI 后重新扫描）")
@@ -327,9 +328,12 @@ func aggregatePackage(comp component, vulns []osvVuln) *VulnFinding {
 // ---- AI 分析 ----
 
 // aiAnalyze 调用配置的 AI：补全 OSV 覆盖不到的组件风险 + 生成中文报告。
-// 返回（报告文本，新增发现列表，错误）。AI 发现要求必须带 CVE 编号（防幻觉守门）。
-func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component, osvFindings []VulnFinding) (string, []VulnFinding, error) {
+// 组件分批并行调用（单次大 prompt 会触发思维链模型海量推理 token，实测 300s 都生成不完；
+// 每批独立小调用 30-90s 内可完成），最后单独一次调用生成总结报告。
+// 返回（报告文本，新增发现列表，附加说明，错误）。AI 发现要求必须带 CVE 编号（防幻觉守门）。
+func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component, osvFindings []VulnFinding) (string, []VulnFinding, []string, error) {
 	cfg := ai.Load(m.db)
+	notes := []string{}
 
 	os := "未知发行版（无法读取 /etc/os-release）"
 	if info != nil && info.Pretty != "" {
@@ -338,8 +342,6 @@ func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component,
 			os += "（OSV 数据库未覆盖该发行版）"
 		}
 	}
-	notable := notableForAI(comps, 120)
-	notableJSON, _ := json.Marshal(notable)
 
 	osvBrief := make([]string, 0, len(osvFindings))
 	osvCVEs := map[string]bool{}
@@ -353,43 +355,115 @@ func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component,
 	if len(osvBrief) == 0 {
 		osvBrief = []string{"（本轮 OSV 无匹配结果或数据源不可用）"}
 	}
-	if len(osvBrief) > 40 {
-		osvBrief = osvBrief[:40]
+	if len(osvBrief) > 20 {
+		osvBrief = osvBrief[:20]
 	}
 
-	user := fmt.Sprintf(`请基于以下设备组件信息做安全风险分析，并补充 OSV 数据库未覆盖的漏洞。
+	// 分批并行：每批 8 个组件（思维链模型对真实组件的逐项推理很重，批越大越容易撞超时；
+	// 小批并行让最慢批的生成时间可控，单批失败仅跳过不拖垮整体）
+	const batchSize = 8
+	notable := notableForAI(comps, 60)
+	batches := [][]component{}
+	for i := 0; i < len(notable); i += batchSize {
+		end := i + batchSize
+		if end > len(notable) {
+			end = len(notable)
+		}
+		batches = append(batches, notable[i:end])
+	}
+	if len(batches) == 0 {
+		batches = [][]component{{}}
+	}
 
-## 设备信息
-发行版：%s
-OSV 生态：%s
+	type batchRes struct {
+		findings []VulnFinding
+		err      error
+	}
+	resCh := make(chan batchRes, len(batches))
+	var wg sync.WaitGroup
+	for bi, batch := range batches {
+		wg.Add(1)
+		go func(bi int, batch []component) {
+			defer wg.Done()
+			// 批级超时：独立于扫描整体 ctx，单批失败不拖垮其他批
+			bctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSec)*time.Second)
+			defer cancel()
+			fs, berr := m.aiBatch(bctx, cfg, os, batch)
+			resCh <- batchRes{findings: fs, err: berr}
+		}(bi, batch)
+	}
+	wg.Wait()
+	close(resCh)
 
-## 组件清单（精选，JSON 数组）
-%s
-
-## OSV 已确定性匹配结果（这些不要再重复报告）
-%s
-
-## 要求
-1. 仅报告你有把握的真实漏洞，每条 cve_ids 必须是真实存在的 CVE 编号（CVE-YYYY-NNNNN 格式），严禁编造或推测编号。
-2. 重点检查 OSV 无法覆盖的部分：内核版本、OpenSSH、glibc、OpenSSL 等基础组件的已知 CVE 与利用条件；Docker 镜像 tag 是否已停止维护或镜像内软件已知漏洞；操作系统是否已 EOL；面板应用版本风险。
-3. severity 取值 high/medium/low，按实际可利用性判断；note 写清利用条件与暴露面；fix 给出具体可行的修复建议（版本号或操作步骤）。
-4. summary 用中文写风险总报告，控制在 300 字以内：整体评价一句、最需优先处理的问题 Top3-5（带组件名）、修复路线一句。不要罗列全部 CVE 编号。
-5. findings 最多 10 条，只报最有价值/风险最高的；无把握的宁可漏报不误报。
-6. 严格输出 JSON：{"summary":"...","findings":[{"component":"...","kind":"kernel|service|library|docker_image|app|runtime|panel|system_pkg","version":"...","cve_ids":"CVE-xxxx,CVE-xxxx","severity":"high|medium|low","title":"...","note":"...","fix":"..."}]}
-7. findings 可为空数组。输出越精炼越好。`,
-		os, func() string {
-			if info != nil && info.Ecosystem != "" {
-				return info.Ecosystem
+	findings := []VulnFinding{}
+	failedBatches := 0
+	firstBatchErr := error(nil)
+	for r := range resCh {
+		if r.err != nil {
+			failedBatches++
+			if firstBatchErr == nil {
+				firstBatchErr = r.err
 			}
-			return "无（发行版未覆盖）"
-		}(), string(notableJSON), strings.Join(osvBrief, "\n"))
+			continue
+		}
+		findings = append(findings, r.findings...)
+	}
+	if failedBatches == len(batches) {
+		return "", nil, notes, fmt.Errorf("全部分批（%d）调用失败（首个错误: %v）", len(batches), firstBatchErr)
+	}
+	if failedBatches > 0 {
+		notes = append(notes, fmt.Sprintf("AI 分批分析中 %d/%d 批失败，已跳过（可重新扫描补全）", failedBatches, len(batches)))
+	}
 
-	out, err := cfg.Chat(ctx, "你是资深服务器安全分析师，为运维面板「安全中心」输出风险分析。你必须严格输出 JSON，不得输出 JSON 之外的任何文本。", user, true)
+	// 总结报告单独调用（输入仅为 OSV 摘要 + AI 发现概览，生成快）
+	overview := make([]string, 0, len(findings))
+	for _, f := range findings {
+		overview = append(overview, fmt.Sprintf("- %s %s（%s）：%s", f.Component, f.Version, f.Severity, f.Title))
+	}
+	if len(overview) == 0 {
+		overview = []string{"（AI 分批分析未新增发现）"}
+	}
+	if len(overview) > 15 {
+		overview = overview[:15]
+	}
+	summaryUser := fmt.Sprintf(`基于以下信息写一段 200 字以内的中文设备安全风险总报告：整体评价一句、最需优先处理的问题 Top3-5（带组件名）、修复路线一句。不要罗列 CVE 编号。
+设备：%s
+OSV 确定性匹配摘要：
+%s
+AI 补充发现概览：
+%s
+严格输出 JSON：{"summary":"..."}`,
+		os, strings.Join(osvBrief, "\n"), strings.Join(overview, "\n"))
+	summaryOut, serr := cfg.Chat(ctx, "你是资深服务器安全分析师。你必须严格输出 JSON，不得输出 JSON 之外的任何文本。", summaryUser, true)
+	aiSummary := ""
+	if serr == nil {
+		var sp struct {
+			Summary string `json:"summary"`
+		}
+		if json.Unmarshal([]byte(ai.ExtractJSON(summaryOut)), &sp) == nil && strings.TrimSpace(sp.Summary) != "" {
+			aiSummary = strings.TrimSpace(sp.Summary)
+		}
+	}
+	if aiSummary == "" {
+		aiSummary = "AI 总结报告生成失败，以下为确定性摘要。"
+		notes = append(notes, "AI 总结调用失败："+errStr(serr))
+	}
+	return aiSummary, findings, notes, nil
+}
+
+// aiBatch 单批组件分析调用。
+func (m *Module) aiBatch(ctx context.Context, cfg ai.Config, os string, batch []component) ([]VulnFinding, error) {
+	batchJSON, _ := json.Marshal(batch)
+	user := fmt.Sprintf(`你是服务器安全分析师。分析下列设备组件（JSON 数组）是否存在已知漏洞，补充 OSV 数据库覆盖不到的部分（内核/OpenSSH/glibc/OpenSSL/EOL 状态/Docker 镜像 tag 过期/应用版本风险）。
+设备：%s
+组件：%s
+要求：1. 仅报告有把握的真实漏洞，cve_ids 必须是真实 CVE 编号（CVE-YYYY-NNNNN 格式），严禁编造。2. severity 取值 high/medium/low，note 写利用条件与暴露面，fix 给具体修复建议。3. findings 最多 3 条，无把握宁漏报不误报，可为空数组。4. 严格输出 JSON：{"findings":[{"component":"...","kind":"kernel|service|library|docker_image|app|runtime|panel|system_pkg","version":"...","cve_ids":"CVE-xxxx","severity":"high|medium|low","title":"...","note":"...","fix":"..."}]}`,
+		os, string(batchJSON))
+	out, err := cfg.Chat(ctx, "你是服务器安全分析师。你必须严格输出 JSON，不得输出 JSON 之外的任何文本。", user, true)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	var parsed struct {
-		Summary  string `json:"summary"`
 		Findings []struct {
 			Component string `json:"component"`
 			Kind      string `json:"kind"`
@@ -402,9 +476,8 @@ OSV 生态：%s
 		} `json:"findings"`
 	}
 	if err := json.Unmarshal([]byte(ai.ExtractJSON(out)), &parsed); err != nil {
-		return "", nil, fmt.Errorf("AI 输出解析失败: %w", err)
+		return nil, fmt.Errorf("AI 输出解析失败: %w", err)
 	}
-
 	findings := []VulnFinding{}
 	for _, f := range parsed.Findings {
 		if !cveAnyRe.MatchString(f.CVEIDs) {
@@ -414,17 +487,6 @@ OSV 生态：%s
 		if sev != "high" && sev != "medium" && sev != "low" {
 			sev = "medium"
 		}
-		// 与 OSV 命中去重
-		dup := false
-		for _, cve := range cveRe.FindAllString(f.CVEIDs, -1) {
-			if osvCVEs[cve] {
-				dup = true
-				break
-			}
-		}
-		if dup {
-			continue
-		}
 		findings = append(findings, VulnFinding{
 			Component: truncate(strings.TrimSpace(f.Component), 120),
 			Kind:      f.Kind, Version: truncate(f.Version, 120),
@@ -433,7 +495,14 @@ OSV 生态：%s
 			Source: "ai", Note: f.Note, Fix: f.Fix,
 		})
 	}
-	return parsed.Summary, findings, nil
+	return findings, nil
+}
+
+func errStr(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 var cveAnyRe = regexp.MustCompile(`CVE-\d{4}-\d{4,}`)

@@ -135,8 +135,8 @@
               <a-input v-model:value="aiForm.model" placeholder="deepseek-chat" />
             </a-form-item>
             <a-form-item label="请求超时（秒）">
-              <a-input-number v-model:value="aiForm.timeout_sec" :min="10" :max="600" :step="10" />
-              <div class="hint">非流式调用需等模型完整生成，漏洞分析建议 300 秒以上</div>
+              <a-input-number v-model:value="aiForm.timeout_sec" :min="10" :max="900" :step="10" />
+              <div class="hint">非流式调用需等模型完整生成；部分思维链模型对长输入较慢，建议 300-600 秒</div>
             </a-form-item>
             <a-form-item>
               <a-button size="small" :loading="testingAI" @click="testAI">测试 AI 连接</a-button>
