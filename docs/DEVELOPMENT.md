@@ -54,9 +54,11 @@ jiaoben 分支（根目录即仓库根）
 └── scripts/
     ├── hello-test.sh          # 连通性测试（无副作用）
     ├── system-tune.sh         # 系统基础优化
-    ├── nginx-log-clean.sh     # Nginx 日志轮转清理
-    └── ddns-cloudflare.sh     # Cloudflare DDNS
+    └── nginx-log-clean.sh     # Nginx 日志轮转清理
 ```
+
+> 实际可安装应用以 catalog.json 为准——除上述脚本外，DDNS-GO 以 `kind: "native"` 条目
+> 直接定义在清单中（二进制 + systemd 托管，无需脚本）。
 
 命名约束：脚本文件名建议与清单 `key` 一致，小写字母数字连字符，`<name>.sh`。
 

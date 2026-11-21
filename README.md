@@ -27,9 +27,10 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 └── scripts/                  # 安装脚本（文件名 = 清单 key）
     ├── hello-test.sh
     ├── system-tune.sh
-    ├── nginx-log-clean.sh
-    └── ddns-cloudflare.sh
+    └── nginx-log-clean.sh
 ```
+
+> DDNS-GO 为 `kind: "native"` 条目（二进制 + systemd 托管），直接定义在 catalog.json，无需脚本。
 
 ## 三步新增一个脚本应用
 
@@ -46,4 +47,4 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | hello-test | 连通性测试（无副作用） | note |
 | system-tune | 时区 / Swap / 句柄 / 内核参数优化 | timezone, swap_size |
 | nginx-log-clean | Nginx 日志按大小轮转与过期清理 | max_mb, keep_days |
-| ddns-cloudflare | Cloudflare A 记录 DDNS | cf_token, zone, record |
+| ddns-go | 多服务商动态域名解析（native·网页配置） | web_port, interval |

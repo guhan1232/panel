@@ -36,17 +36,28 @@
       ]
     },
     {
-      "key": "ddns-cloudflare",
-      "name": "Cloudflare DDNS",
-      "desc": "用 Cloudflare API 把本机公网 IP 更新到指定 A 记录（需 API Token 与 Zone 权限）。",
-      "kind": "script",
-      "version": "1.0.1",
-      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/ddns-cloudflare.sh",
+      "key": "ddns-go",
+      "name": "DDNS-GO",
+      "desc": "ddns-go 6.18.0：多服务商动态域名解析（阿里云/腾讯云/Cloudflare/DNSPod 等 20+），systemd 服务托管；装后浏览器访问 http://服务器IP:配置端口 完成网页化配置（首次需设置账号密码），防火墙需放行该端口。配置存于 /root/.ddns_go_config.yaml，卸载应用不删除该文件。",
+      "kind": "native",
+      "version": "6.18.0",
+      "category": "网络",
+      "icon": "🌐",
       "params": [
-        { "key": "cf_token", "label": "API Token", "def": "", "required": true },
-        { "key": "zone", "label": "Zone 名称（根域名）", "def": "example.com", "required": true },
-        { "key": "record", "label": "A 记录完整主机名", "def": "home.example.com", "required": true }
-      ]
+        { "key": "web_port", "label": "配置界面端口", "def": "9876", "required": true },
+        { "key": "interval", "label": "同步检查间隔（秒）", "def": "300" }
+      ],
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/jeessy2/ddns-go/releases/download/v6.18.0/ddns-go_6.18.0_linux_x86_64.tar.gz",
+          "arm64": "https://github.com/jeessy2/ddns-go/releases/download/v6.18.0/ddns-go_6.18.0_linux_arm64.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "ddns-go",
+        "binary": "ddns-go",
+        "args": ["-l", ":{{web_port}}", "-f", "{{interval}}"],
+        "env": { "HOME": "/root" }
+      }
     }
   ]
 }
