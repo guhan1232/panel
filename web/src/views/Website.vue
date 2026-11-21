@@ -318,7 +318,10 @@ async function load() {
   loading.value = true
   try {
     nginx.value = await api.get('/sites/nginx/status')
-    sites.value = (await api.get('/sites')) as any
+    // /api/sites 返回 {conf_exists, site} 包装（站点+vhost 状态）；扁平化为站点对象并合并 conf_exists，
+    // 供行渲染（row.name/domains）与启停开关（row.conf_exists）直接取用，兼容旧扁平形态
+    const raw = (await api.get('/sites')) as any
+    sites.value = (raw || []).map((x: any) => (x && x.site) ? { ...x.site, conf_exists: x.conf_exists } : x)
     try {
       certs.value = (await api.get('/certs')) as any
     } catch {
