@@ -1,40 +1,36 @@
 <template>
-  <div class="wm-page store-page ops-page">
-    <section class="ops-commandbar">
-      <div class="ops-commandbar__group">
-        <template v-if="activeTab === 'apps'">
-          <a-input v-model:value="keyword" placeholder="搜索容器模板" allow-clear style="width: 230px">
-            <template #prefix><SearchOutlined /></template>
-          </a-input>
-          <a-segmented v-model:value="sourceFilter" size="small" :options="[
-            { value: 'all', label: `全部 ${templates.length}` },
-            { value: 'builtin', label: `内置 ${builtinCount}` },
-            { value: 'remote', label: `镜像源 ${remoteCount}` }
-          ]" />
+  <div class="wm-page dockerstore-page">
+    <WmSectionCard title="Docker 容器管理" description="统一管理容器模板、运行状态、镜像、网络、存储卷和 Compose 编排。" flush>
+      <template #actions>
+        <div class="dk-env">
+          <WmStatusPill :label="docker.installed ? '引擎 已安装' : '引擎 未安装'" :tone="docker.installed ? 'success' : 'danger'" :dot="false" outline />
+          <WmStatusPill :label="docker.compose ? 'compose 就绪' : 'compose 缺失'" :tone="docker.compose ? 'success' : 'warning'" :dot="false" outline />
+          <a-button v-if="!docker.installed" size="small" type="primary" :loading="installing" @click="installDocker">安装 Docker</a-button>
+          <a-button size="small" @click="refreshCurrent"><ReloadOutlined />刷新</a-button>
+        </div>
+      </template>
+      <a-tabs v-model:activeKey="activeTab" class="dk-tabs">
+        <template #tabBarExtraContent>
+          <div class="dk-tools">
+            <template v-if="activeTab === 'apps'">
+              <a-input v-model:value="keyword" placeholder="搜索容器模板" allow-clear style="width: 180px">
+                <template #prefix><SearchOutlined /></template>
+              </a-input>
+              <a-segmented v-model:value="sourceFilter" size="small" :options="[
+                { value: 'all', label: '全部' },
+                { value: 'builtin', label: '内置' },
+                { value: 'remote', label: '镜像源' }
+              ]" />
+            </template>
+            <a-button v-if="activeTab === 'apps' || activeTab === 'compose'" size="small" :disabled="!docker.installed || !docker.compose" @click="openCustom">自定义 Compose</a-button>
+          </div>
         </template>
-        <span v-else class="ops-commandbar__hint">{{ docker.installed ? 'Docker 已就绪，按当前视图刷新。' : '安装 Docker 后可管理容器、镜像、网络和存储卷。' }}</span>
-      </div>
-      <div class="ops-commandbar__group ops-commandbar__group--end">
-        <a-button v-if="!docker.installed" type="primary" :loading="installing" @click="installDocker">安装 Docker</a-button>
-        <a-button v-if="activeTab === 'apps' || activeTab === 'compose'" :disabled="!docker.installed || !docker.compose" @click="openCustom">自定义 Compose</a-button>
-        <a-button @click="refreshCurrent"><ReloadOutlined />刷新</a-button>
-      </div>
-    </section>
-
-    <a-tabs v-model:activeKey="activeTab" tab-position="top" class="store-tabs ops-tabs">
       <!-- 应用商店 -->
       <a-tab-pane key="apps">
         <template #tab>
-          <span class="ops-tab"><AppstoreOutlined /><span class="ops-tab__label">应用商店</span><span class="ops-tab__count">{{ templates.length }}</span></span>
+          <span class="dk-tab"><span>应用商店</span><span class="dk-tab__count">{{ templates.length }}</span></span>
         </template>
         <WmSectionCard title="容器模板" description="预设账号密码一键部署，部署时可为镜像选择加速源。" flush>
-          <template #actions>
-            <div class="env-inline">
-              <WmStatusPill :label="docker.installed ? '引擎 已安装' : '引擎 未安装'" :tone="docker.installed ? 'success' : 'danger'" :dot="false" outline />
-              <WmStatusPill :label="docker.compose ? 'compose 就绪' : 'compose 缺失'" :tone="docker.compose ? 'success' : 'warning'" :dot="false" outline />
-              <a-button v-if="!docker.installed" size="small" type="primary" :loading="installing" @click="installDocker">安装 Docker</a-button>
-            </div>
-          </template>
           <div class="ops-panel__body">
             <div class="ops-card-grid apps-six" v-if="filteredTemplates.length">
               <article v-for="t in filteredTemplates" :key="t.key" class="store-card">
@@ -60,7 +56,7 @@
       <!-- 总览 -->
       <a-tab-pane key="overview">
         <template #tab>
-          <span class="ops-tab"><DashboardOutlined /><span class="ops-tab__label">总览</span></span>
+          <span class="dk-tab"><span>总览</span></span>
         </template>
         <WmSectionCard title="Docker 总览" description="引擎版本、资源统计与容器拓扑">
           <template #actions><a-button size="small" @click="loadOverview"><ReloadOutlined />刷新</a-button></template>
@@ -100,7 +96,7 @@
       <!-- 容器（含容器站点语义：端口列即站点入口） -->
       <a-tab-pane key="containers">
         <template #tab>
-          <span class="ops-tab"><ContainerOutlined /><span class="ops-tab__label">容器</span><span class="ops-tab__count">{{ ctRows.length }}</span></span>
+          <span class="dk-tab"><span>容器</span><span class="ops-tab__count">{{ ctRows.length }}</span></span>
         </template>
         <WmSectionCard title="容器列表" description="全量容器：启停/重启/终端/日志/删除；发布端口的容器即建站类应用" flush>
           <template #actions>
@@ -131,9 +127,9 @@
       <!-- 镜像（线上搜索 + 本地列表合并） -->
       <a-tab-pane key="images">
         <template #tab>
-          <span class="ops-tab"><PictureOutlined /><span class="ops-tab__label">镜像</span><span class="ops-tab__count">{{ imgRows.length }}</span></span>
+          <span class="dk-tab"><span>镜像</span><span class="ops-tab__count">{{ imgRows.length }}</span></span>
         </template>
-        <div class="ops-stack">
+        <div class="dk-stack">
           <WmSectionCard title="本地镜像" description="docker images 全量镜像与清理" flush>
             <template #actions>
               <a-button size="small" danger @click="pruneImages">清理未使用</a-button>
@@ -164,7 +160,7 @@
       <!-- 容器编排 -->
       <a-tab-pane key="compose">
         <template #tab>
-          <span class="ops-tab"><DeploymentUnitOutlined /><span class="ops-tab__label">编排</span><span class="ops-tab__count">{{ apps.length }}</span></span>
+          <span class="dk-tab"><span>编排</span><span class="ops-tab__count">{{ apps.length }}</span></span>
         </template>
         <WmSectionCard title="已部署编排" description="Compose 实例：凭证/更新/备份/历史/编排编辑" flush>
           <template #actions>
@@ -199,7 +195,7 @@
       <!-- 网络 -->
       <a-tab-pane key="networks">
         <template #tab>
-          <span class="ops-tab"><ClusterOutlined /><span class="ops-tab__label">网络</span><span class="ops-tab__count">{{ netRows.length }}</span></span>
+          <span class="dk-tab"><span>网络</span><span class="ops-tab__count">{{ netRows.length }}</span></span>
         </template>
         <WmSectionCard title="Docker 网络" description="bridge/host/none 为内置网络不可删除" flush>
           <template #actions>
@@ -223,7 +219,7 @@
       <!-- 存储卷 -->
       <a-tab-pane key="volumes">
         <template #tab>
-          <span class="ops-tab"><HddOutlined /><span class="ops-tab__label">存储卷</span><span class="ops-tab__count">{{ volRows.length }}</span></span>
+          <span class="dk-tab"><span>存储卷</span><span class="ops-tab__count">{{ volRows.length }}</span></span>
         </template>
         <WmSectionCard title="Docker 存储卷" description="数据卷列表与删除（删除前确认容器未使用）" flush>
           <template #actions><a-button size="small" @click="loadVolumes"><ReloadOutlined />刷新</a-button></template>
@@ -243,7 +239,7 @@
       <!-- 仓库 -->
       <a-tab-pane key="registry">
         <template #tab>
-          <span class="ops-tab"><DatabaseOutlined /><span class="ops-tab__label">镜像仓库</span></span>
+          <span class="dk-tab"><span>镜像仓库</span></span>
         </template>
         <WmSectionCard title="镜像仓库登录" description="docker login 私有仓库；凭据由本机 credential store 保存，面板不落库">
           <a-form layout="vertical" style="max-width: 460px">
@@ -261,7 +257,7 @@
       <!-- 设置 -->
       <a-tab-pane key="settings">
         <template #tab>
-          <span class="ops-tab"><SettingOutlined /><span class="ops-tab__label">镜像源设置</span></span>
+          <span class="dk-tab"><span>镜像源设置</span></span>
         </template>
         <WmSectionCard title="镜像源配置（daemon.json）" description="加速镜像源与私有仓库白名单">
           <a-form layout="vertical">
@@ -288,6 +284,7 @@
         </WmSectionCard>
       </a-tab-pane>
     </a-tabs>
+    </WmSectionCard>
 
     <a-drawer v-model:open="dlg" :title="`部署 ${cur?.name || ''}`" :width="680">
       <a-form layout="vertical">
@@ -1412,3 +1409,57 @@ onMounted(() => {
 })
 watch(activeTab, switchTab)
 </script>
+
+<style scoped>
+/* 外壳：单卡承载 + 原生 tabs 导航 + 右侧上下文工具 */
+.dk-env {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dk-tabs :deep(.ant-tabs-nav) {
+  margin: 0 16px;
+}
+.dk-tabs :deep(.ant-tabs-tab) {
+  padding: 12px 2px;
+  margin-inline: 0 14px !important;
+}
+.dk-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.dk-tab__count {
+  min-width: 20px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--wm-ink-soft, rgba(0, 0, 0, 0.06));
+  color: var(--wm-ink-2, #8a8a8a);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+.dk-tabs :deep(.ant-tabs-tab-active .dk-tab__count) {
+  background: var(--wm-primary-soft, rgba(13, 148, 136, 0.12));
+  color: var(--wm-primary, #0d9488);
+}
+.dk-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dk-tabs :deep(.ant-tabs-content-holder) {
+  border-top: 1px solid var(--wm-line, #e8e8e8);
+}
+.dk-tabs :deep(.ant-tabs-content) {
+  padding: 16px;
+}
+.dk-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+</style>
