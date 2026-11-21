@@ -70,6 +70,7 @@ type ScanCfg struct {
 
 type Module struct {
 	db       *gorm.DB
+	dataDir  string
 	mu       sync.Mutex
 	scanning bool
 
@@ -77,7 +78,7 @@ type Module struct {
 	fix   fixJob // 漏洞组件升级任务（内存态）
 }
 
-func New(db *gorm.DB) *Module { return &Module{db: db} }
+func New(db *gorm.DB, dataDir string) *Module { return &Module{db: db, dataDir: dataDir} }
 
 func (m *Module) Start() error {
 	if err := m.db.AutoMigrate(&VulnScan{}, &VulnFinding{}); err != nil {

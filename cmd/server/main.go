@@ -172,7 +172,7 @@ func main() {
 	appstoreMod.Register(protected, protectedAdmin)
 
 	// 安全中心：设备组件漏洞扫描（OSV 确定性匹配 + AI 分析补全）
-	vulnMod := vulnscan.New(db)
+	vulnMod := vulnscan.New(db, cfg.DataDir)
 	if err := vulnMod.Start(); err != nil {
 		slog.Error("安全中心模块启动失败", "err", err)
 	}

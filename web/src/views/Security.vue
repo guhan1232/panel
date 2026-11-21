@@ -52,6 +52,8 @@
           :loading="fixJob.running"
           @click="confirmFix([])"
         >一键升级修复（{{ fixableCount }} 个系统包）</a-button>
+        <a-button v-if="auth.role === 'admin' && fixableCount === 0" size="small" style="margin-left: auto" @click="openFixLog">升级日志</a-button>
+        <a-button v-if="auth.role === 'admin' && fixableCount > 0" size="small" style="margin-left: 8px" @click="openFixLog">升级日志</a-button>
       </WmToolbar>
       <WmTable :data="rows" v-loading="loadingRows" empty-title="暂无发现" empty-description="扫描完成后，存在已知漏洞的组件会展示在这里。">
         <WmColumn label="组件" min-width="220">
@@ -452,7 +454,7 @@ async function confirmFix(components: string[]) {
   fixTimer = setInterval(pollFix, 2000)
 }
 
-async function pollFix() {
+async function pollFix(silent = false) {
   try {
     const d: any = await api.get('/vulnscan/fix/status')
     fixJob.running = d.running
@@ -465,10 +467,18 @@ async function pollFix() {
     if (!d.running && (d.lines || []).length > 0) {
       fixJob.finished = true
       stopFixPoll()
-      if (d.failed > 0) ElMessage.warning('升级部分完成，存在失败组件，详情见日志')
-      else ElMessage.success('升级任务已完成')
+      if (!silent) {
+        if (d.failed > 0) ElMessage.warning('升级部分完成，存在失败组件，详情见日志')
+        else if (d.total > 0) ElMessage.success('升级任务已完成')
+      }
     }
   } catch { /* 拉取失败不打断轮询 */ }
+}
+
+// 随时查看最近一次升级日志（任务中实时、结束后回看、面板重启读落盘文件）
+async function openFixLog() {
+  fixDlg.value = true
+  await pollFix(true)
 }
 
 // ---- 展示工具 ----

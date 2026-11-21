@@ -7,6 +7,8 @@ package vulnscan
 import (
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -62,8 +64,76 @@ func (m *Module) finishFix(summary string, total, success, failed int) {
 	m.fix.Finished = time.Now()
 	m.fix.Summary = summary
 	m.fix.Total, m.fix.Success, m.fix.Failed = total, success, failed
+	lines := append([]string(nil), m.fix.Lines...)
 	m.fixMu.Unlock()
+	m.saveFixLog(lines, summary)
 	slog.Info("漏洞组件修复任务完成", "total", total, "success", success, "failed", failed)
+}
+
+// fixLogDir 升级日志目录 data/vulnscan/；保留最近 10 个文件。
+func (m *Module) fixLogDir() string {
+	return filepath.Join(m.dataDir, "vulnscan")
+}
+
+// saveFixLog 任务结束时把日志落盘（面板重启/任务结束后仍可回看）。
+func (m *Module) saveFixLog(lines []string, summary string) {
+	if m.dataDir == "" {
+		return
+	}
+	dir := m.fixLogDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	content := strings.Join(lines, "\n") + "\n\n===== 摘要 =====\n" + summary + "\n"
+	name := "fix-" + time.Now().Format("20060102-150405") + ".log"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+		slog.Warn("修复日志写盘失败", "err", err)
+		return
+	}
+	entries, _ := os.ReadDir(dir)
+	var logs []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "fix-") && strings.HasSuffix(e.Name(), ".log") {
+			logs = append(logs, e.Name())
+		}
+	}
+	if len(logs) > 10 {
+		for _, old := range logs[:len(logs)-10] {
+			_ = os.Remove(filepath.Join(dir, old))
+		}
+	}
+}
+
+// readLatestFixLog 读最近一次任务日志（内存无任务时的回看兜底）。
+func (m *Module) readLatestFixLog() (lines []string, summary string, modTime time.Time, ok bool) {
+	entries, err := os.ReadDir(m.fixLogDir())
+	if err != nil {
+		return nil, "", time.Time{}, false
+	}
+	var latest string
+	var latestT time.Time
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "fix-") || !strings.HasSuffix(e.Name(), ".log") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().After(latestT) {
+			latest = filepath.Join(m.fixLogDir(), e.Name())
+			latestT = info.ModTime()
+		}
+	}
+	if latest == "" {
+		return nil, "", time.Time{}, false
+	}
+	raw, err := os.ReadFile(latest)
+	if err != nil {
+		return nil, "", time.Time{}, false
+	}
+	parts := strings.SplitN(string(raw), "\n\n===== 摘要 =====\n", 2)
+	lines = strings.Split(strings.TrimRight(parts[0], "\n"), "\n")
+	if len(parts) == 2 {
+		summary = strings.TrimSpace(parts[1])
+	}
+	return lines, summary, latestT, true
 }
 
 // fixTargets 解析待升级组件：body.components 非空用之（校验包名字符集），
@@ -202,6 +272,15 @@ func (m *Module) fixStatus(c *gin.Context) {
 	m.fixMu.Lock()
 	snap := m.fix
 	m.fixMu.Unlock()
+	// 内存无任务时回看最近一次落盘日志（面板重启后仍可查看历史）
+	if !snap.Running && len(snap.Lines) == 0 && m.dataDir != "" {
+		if lines, summary, mt, ok := m.readLatestFixLog(); ok {
+			snap.Lines = lines
+			snap.Summary = summary
+			snap.Finished = mt
+			snap.StartedAt = mt
+		}
+	}
 	core.OK(c, snap)
 }
 
