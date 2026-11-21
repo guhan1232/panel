@@ -47,4 +47,4 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | hello-test | 连通性测试（无副作用） | note |
 | system-tune | 时区 / Swap / 句柄 / 内核参数优化 | timezone, swap_size |
 | nginx-log-clean | Nginx 日志按大小轮转与过期清理 | max_mb, keep_days |
-| ddns-go | 多服务商动态域名解析（native·网页配置） | web_port, interval |
+| ddns-go-native | 多服务商动态域名解析（native·网页配置） | web_port, interval |
