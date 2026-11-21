@@ -27,6 +27,10 @@ var mirrors = []MirrorDef{
 	{ID: "off", Name: "官方直连", Desc: "不使用任何加速，直连官方源"},
 	{ID: "daocloud", Name: "DaoCloud", Docker: "docker.m.daocloud.io", Desc: "Docker Hub 镜像加速"},
 	{ID: "1ms", Name: "毫秒镜像", Docker: "docker.1ms.run", Desc: "Docker Hub 镜像加速"},
+	{ID: "ratdev", Name: "Rat.Dev", Docker: "hub.rat.dev", Desc: "Docker Hub 镜像加速"},
+	{ID: "nju", Name: "南京大学", Docker: "docker.nju.edu.cn", Desc: "Docker Hub 镜像加速"},
+	{ID: "ustc", Name: "中科大", Docker: "docker.mirrors.ustc.edu.cn", Desc: "Docker Hub 镜像加速"},
+	{ID: "163", Name: "网易 163", Docker: "hub-mirror.c.163.com", Desc: "Docker Hub 镜像加速"},
 	{ID: "ghfast", Name: "GitHub 加速 ghfast", GitHub: "https://ghfast.top", Desc: "GitHub Release 下载加速"},
 	{ID: "ghproxy", Name: "GitHub 加速 gh-proxy", GitHub: "https://gh-proxy.com", Desc: "GitHub Release 下载加速"},
 }
