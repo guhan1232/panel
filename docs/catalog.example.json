@@ -1,0 +1,60 @@
+{
+  "apps": [
+    {
+      "key": "example-script",
+      "name": "示例脚本应用",
+      "desc": "kind=script 示例：bash 一键执行，参数 {{占位符}} 由面板渲染（幂等）。",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "运维工具",
+      "icon": "🛠️",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/hello-test.sh",
+      "params": [
+        { "key": "note", "label": "备注", "def": "" },
+        { "key": "port", "label": "监听端口", "def": "8080", "required": true }
+      ]
+    },
+    {
+      "key": "example-compose",
+      "name": "示例容器应用",
+      "desc": "kind=compose 示例：docker-compose YAML 文本，{{参数}} 替换后由 systemd 托管。",
+      "kind": "compose",
+      "version": "1.0",
+      "category": "网络",
+      "icon": "🐳",
+      "params": [
+        { "key": "port", "label": "宿主机端口", "def": "8088", "required": true }
+      ],
+      "compose": "services:\n  nginx:\n    image: nginx:stable\n    ports:\n      - \"{{port}}:80\"\n    restart: always\n"
+    },
+    {
+      "key": "example-native",
+      "name": "示例原生应用",
+      "desc": "kind=native 示例：按架构下载二进制（tar.gz），systemd 服务托管。",
+      "kind": "native",
+      "version": "1.0.0",
+      "category": "监控",
+      "icon": "📡",
+      "params": [
+        { "key": "port", "label": "监听端口", "def": "9101", "required": true }
+      ],
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.linux-amd64.tar.gz",
+          "arm64": "https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.linux-arm64.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "node_exporter-{ver}.linux-{arch}/node_exporter",
+        "binary": "node_exporter",
+        "args": ["--web.listen-address", ":{{port}}"],
+        "env": {},
+        "files": {},
+        "dirs": [],
+        "tool": false,
+        "arch_alias": {},
+        "mirror_paths": {},
+        "version_mirror_paths": {}
+      }
+    }
+  ]
+}
