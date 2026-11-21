@@ -45,15 +45,21 @@ type PromptOptions = {
 
 function confirm(msg: string, title = '确认', options: ConfirmOptions = {}) {
   return new Promise<string>((resolve, reject) => {
-    Modal.confirm({
-      title,
-      content: msg,
-      okText: options.confirmButtonText || '确定',
-      cancelText: options.cancelButtonText || '取消',
-      okType: options.type === 'error' ? 'danger' : 'primary',
-      onOk: () => resolve('confirm'),
-      onCancel: () => reject('cancel')
-    })
+    try {
+      Modal.confirm({
+        title,
+        content: msg,
+        okText: options.confirmButtonText || '确定',
+        cancelText: options.cancelButtonText || '取消',
+        okType: options.type === 'error' ? 'danger' : 'primary',
+        onOk: () => resolve('confirm'),
+        onCancel: () => reject('cancel')
+      })
+    } catch (e: any) {
+      // executor 内 throw 会被调用方 catch 静默吞掉——显式暴露，否则表现为「点了没反应」
+      console.error('确认弹窗创建失败:', e)
+      reject(new Error('确认弹窗创建失败: ' + (e?.message || e)))
+    }
   })
 }
 

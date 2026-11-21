@@ -232,7 +232,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from '../antd-compat'
+import { ElMessage, ElMessageBox } from '../antd-compat'
 import api from '../api'
 import { fmtTime } from '../utils'
 import { useAuth } from '../stores/auth'
@@ -430,6 +430,7 @@ function stopFixPoll() {
 }
 
 async function confirmFix(components: string[]) {
+  fixDlg.value = false // 若升级日志弹窗开着，先关闭避免遮罩误解为「点了没反应」
   const label = components.length ? `组件「${components.join('、')}」` : `${fixableCount.value} 个存在漏洞的系统包`
   try {
     await ElMessageBox.confirm(
@@ -437,7 +438,11 @@ async function confirmFix(components: string[]) {
       '确认一键升级',
       { type: 'warning', confirmButtonText: '开始升级', cancelButtonText: '取消' }
     )
-  } catch { return }
+  } catch (e) {
+    // cancel = 用户主动取消，静默；其余异常必须提示（此前被静默吞掉表现为点击无反应）
+    if (e !== 'cancel') ElMessage.error('无法打开确认弹窗: ' + (e?.message || e))
+    return
+  }
   try {
     await api.post('/vulnscan/fix', components.length ? { components } : {})
   } catch { return }
