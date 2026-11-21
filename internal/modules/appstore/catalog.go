@@ -140,7 +140,7 @@ func (m *Module) loadSources() []AppSource {
 	var list []AppSource
 	if raw != "" {
 		if json.Unmarshal([]byte(raw), &list) == nil && list != nil {
-			m.migrateBuiltinURL(list)
+			m.migrateSources(list)
 			return list
 		}
 		return []AppSource{}
@@ -175,17 +175,43 @@ func (m *Module) saveSources(list []AppSource) {
 	}
 }
 
-// migrateBuiltinURL 内置源 URL 跟随默认值：默认源地址调整后，已安装面板无需重建源记录。
-func (m *Module) migrateBuiltinURL(list []AppSource) {
-	migrated := false
+// legacyAppSource v0.42.3 前的默认清单地址（main 的 jiaoben/ 目录已清理，现为 404）。
+// 旧版单源迁移产物（名为「我的应用源」的自建源）通常仍指向它，缓存旧清单导致商店不更新。
+const legacyAppSource = "https://cnb.cool/hanyuxin/panel/-/git/raw/main/jiaoben/catalog.json"
+
+// migrateSourceURLs 源地址迁移（纯函数，返回是否发生变更）：
+//   - 内置源：URL 恒等于当前默认值（默认源地址调整后旧安装自动跟随）
+//   - 指向旧默认地址的自建源：已有内置源时仅改址；无内置源（旧版单源迁移产物）
+//     则收编为内置源并更名，此后默认源调整自动跟随
+func migrateSourceURLs(list []AppSource) bool {
+	hasBuiltin := false
 	for i := range list {
-		if list[i].Builtin && list[i].URL != DefaultAppSource {
-			slog.Info("内置应用源地址迁移", "old", list[i].URL, "new", DefaultAppSource)
-			list[i].URL = DefaultAppSource
-			migrated = true
+		if list[i].Builtin {
+			hasBuiltin = true
 		}
 	}
-	if migrated {
+	changed := false
+	for i := range list {
+		switch {
+		case list[i].Builtin && list[i].URL != DefaultAppSource:
+			list[i].URL = DefaultAppSource
+			changed = true
+		case !list[i].Builtin && list[i].URL == legacyAppSource:
+			list[i].URL = DefaultAppSource
+			if !hasBuiltin {
+				list[i].Builtin = true
+				list[i].Name = DefaultSourceName
+			}
+			changed = true
+		}
+	}
+	return changed
+}
+
+// migrateSources 执行源地址迁移并持久化（loadSources 每次读取时调用，未变更时零开销）。
+func (m *Module) migrateSources(list []AppSource) {
+	if migrateSourceURLs(list) {
+		slog.Info("应用源地址已迁移", "url", DefaultAppSource)
 		m.saveSources(list)
 	}
 }

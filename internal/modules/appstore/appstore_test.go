@@ -6,6 +6,41 @@ import (
 	"testing"
 )
 
+func TestMigrateSourceURLs(t *testing.T) {
+	// 旧版单源迁移产物（无内置源）：指向旧默认地址 → 收编为内置源并更名
+	list := []AppSource{{ID: "s1", Name: "我的应用源", URL: legacyAppSource, Enabled: true}}
+	if !migrateSourceURLs(list) {
+		t.Fatal("应发生迁移")
+	}
+	if !list[0].Builtin || list[0].Name != DefaultSourceName || list[0].URL != DefaultAppSource {
+		t.Errorf("收编失败: %+v", list[0])
+	}
+	// 已有内置源：旧地址自建源仅改址，不收编
+	list2 := []AppSource{
+		{ID: "b", Name: DefaultSourceName, URL: DefaultAppSource, Enabled: true, Builtin: true},
+		{ID: "c", Name: "我的应用源", URL: legacyAppSource, Enabled: true},
+	}
+	if !migrateSourceURLs(list2) {
+		t.Fatal("应发生迁移")
+	}
+	if !list2[0].Builtin || list2[1].Builtin || list2[1].URL != DefaultAppSource {
+		t.Errorf("自建源应仅改址: %+v", list2[1])
+	}
+	// 内置源地址漂移 → 同步回默认值
+	list3 := []AppSource{{ID: "b", Name: DefaultSourceName, URL: "https://old.example/catalog.json", Enabled: true, Builtin: true}}
+	if !migrateSourceURLs(list3) || list3[0].URL != DefaultAppSource {
+		t.Errorf("内置源应同步默认地址: %+v", list3[0])
+	}
+	// 无需迁移
+	list4 := []AppSource{
+		{ID: "b", Name: DefaultSourceName, URL: DefaultAppSource, Enabled: true, Builtin: true},
+		{ID: "c", Name: "自建", URL: "https://example.com/catalog.json", Enabled: true},
+	}
+	if migrateSourceURLs(list4) {
+		t.Fatal("无需迁移时不应改动")
+	}
+}
+
 func TestProxyImage(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"mysql:8", "docker.m.daocloud.io/library/mysql:8"},
