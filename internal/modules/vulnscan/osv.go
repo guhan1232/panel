@@ -19,10 +19,22 @@ import (
 
 const (
 	osvQueryURL = "https://api.osv.dev/v1/query"
-	osvWorkers  = 8              // 并发查询数（OSV 单包查询实测约 0.3-0.8s）
+	osvWorkers  = 16             // 并发查询数（OSV 单包查询实测约 0.3-0.8s；真机 528 包 8 并发 68s → 16 并发约 35s）
 	osvTimeout  = 20 * time.Second
 	osvMaxCVEs  = 40             // 单包聚合 CVE 编号上限
 )
+
+// osvHTTPClient 复用连接池：默认 Transport 的 MaxIdleConnsPerHost=2 会让高并发单域名
+// 场景反复重建 TLS 握手，显式调大才能吃满并发。
+var osvHTTPClient = &http.Client{
+	Timeout: osvTimeout,
+	Transport: &http.Transport{
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	},
+}
 
 // osvPkg OSV 查询的包描述。
 type osvPkg struct {
@@ -86,15 +98,30 @@ func osvQueryOne(ctx context.Context, hc *http.Client, q osvQuery) ([]osvVuln, e
 }
 
 // osvScan 并发扫描全部查询，按输入顺序返回结果（失败项返回 nil 不中断整体）。
+// 相同 name+ecosystem+version 的查询自动去重共享结果（多源组件重复出现时不重复请求）。
 // 若首个查询即失败（网络不可达/接口异常），返回错误以便上层整体降级。
 func osvScan(queries []osvQuery) ([][]osvVuln, error) {
 	out := make([][]osvVuln, len(queries))
-	hc := &http.Client{Timeout: osvTimeout}
+
+	// 去重：相同查询只发一次
+	dedupe := map[string]int{} // key -> 首次出现下标
+	idxOf := make([]int, len(queries))
+	uniq := []osvQuery{}
+	for i, q := range queries {
+		key := q.Package.Ecosystem + "\x00" + q.Package.Name + "\x00" + q.Version
+		if first, ok := dedupe[key]; ok {
+			idxOf[i] = first
+		} else {
+			dedupe[key] = len(uniq)
+			idxOf[i] = len(uniq)
+			uniq = append(uniq, q)
+		}
+	}
 
 	// 先做一次探测查询验证连通性，避免几百次无效请求
-	if len(queries) > 0 {
+	if len(uniq) > 0 {
 		probeCtx, cancel := context.WithTimeout(context.Background(), osvTimeout)
-		_, err := osvQueryOne(probeCtx, hc, queries[0])
+		_, err := osvQueryOne(probeCtx, osvHTTPClient, uniq[0])
 		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("OSV 数据源不可达: %w", err)
@@ -111,7 +138,7 @@ func osvScan(queries []osvQuery) ([][]osvVuln, error) {
 			defer wg.Done()
 			for idx := range jobs {
 				ctx, cancel := context.WithTimeout(context.Background(), osvTimeout)
-				vulns, err := osvQueryOne(ctx, hc, queries[idx])
+				vulns, err := osvQueryOne(ctx, osvHTTPClient, uniq[idx])
 				cancel()
 				if err != nil {
 					mu.Lock()
@@ -125,13 +152,19 @@ func osvScan(queries []osvQuery) ([][]osvVuln, error) {
 			}
 		}()
 	}
-	for i := range queries {
+	for i := range uniq {
 		jobs <- i
 	}
 	close(jobs)
 	wg.Wait()
 	if firstErr != nil && allEmpty(out) {
 		return nil, firstErr // 全部失败才视为数据源故障；部分失败继续用已有结果
+	}
+	// 回填去重项的结果
+	for i := range queries {
+		if out[i] == nil && idxOf[i] != i {
+			out[i] = out[idxOf[i]]
+		}
 	}
 	return out, nil
 }

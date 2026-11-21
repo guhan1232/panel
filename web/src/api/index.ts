@@ -10,7 +10,8 @@ api.interceptors.response.use(
     if (d && typeof d === 'object' && 'code' in d) {
       if (d.code !== 0) {
         ElMessage.error(d.msg || '操作失败')
-        return Promise.reject(d)
+        // 统一包装为 Error：裸对象 rejection 会在 Vue 全局 errorHandler 里打印成 "Object" 难以排查
+        return Promise.reject(new Error(d.msg || '操作失败'))
       }
       return d.data
     }

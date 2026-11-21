@@ -136,6 +136,7 @@
             </a-form-item>
             <a-form-item label="请求超时（秒）">
               <a-input-number v-model:value="aiForm.timeout_sec" :min="10" :max="600" :step="10" />
+              <div class="hint">非流式调用需等模型完整生成，漏洞分析建议 300 秒以上</div>
             </a-form-item>
             <a-form-item>
               <a-button size="small" :loading="testingAI" @click="testAI">测试 AI 连接</a-button>
@@ -308,9 +309,11 @@ async function loadHistory() {
 }
 
 async function toggleIgnore(row: any) {
-  await api.post(`/vulnscan/findings/${row.id}/ignore`, { ignored: !row.ignored })
-  ElMessage.success(row.ignored ? '已恢复' : '已忽略')
-  loadFindings()
+  try {
+    await api.post(`/vulnscan/findings/${row.id}/ignore`, { ignored: !row.ignored })
+    ElMessage.success(row.ignored ? '已恢复' : '已忽略')
+    loadFindings()
+  } catch { /* 失败提示已由拦截器弹出 */ }
 }
 
 // ---- 设置（仅 admin 加载） ----
@@ -358,7 +361,7 @@ async function saveCfg() {
     ElMessage.success('设置已保存')
     loadCfg()
     loadSummary()
-  } finally {
+  } catch { /* 失败提示已由拦截器弹出 */ } finally {
     savingCfg.value = false
   }
 }
@@ -370,7 +373,7 @@ async function testAI() {
     if (aiForm.api_key) body.api_key = aiForm.api_key
     const d: any = await api.post('/vulnscan/ai/test', body)
     ElMessage.success(`AI 连接正常（模型 ${d.model}）`)
-  } finally {
+  } catch { /* 失败提示已由拦截器弹出 */ } finally {
     testingAI.value = false
   }
 }
@@ -378,9 +381,9 @@ async function testAI() {
 async function testOSV() {
   testingOSV.value = true
   try {
-    const d: any = await api.post('/vulnscan/osv/test')
+    const d: any = await api.post('/vulnscan/osv/test', {})
     ElMessage.success(`OSV 数据源连通正常（${d.latency_ms}ms）`)
-  } finally {
+  } catch { /* 失败提示已由拦截器弹出 */ } finally {
     testingOSV.value = false
   }
 }

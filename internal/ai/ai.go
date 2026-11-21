@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -43,18 +45,19 @@ var Presets = []Preset{
 	{Key: "glm", Name: "智谱 GLM", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-4-flash"},
 	{Key: "kimi", Name: "Kimi (Moonshot)", BaseURL: "https://api.moonshot.cn/v1", Model: "moonshot-v1-8k"},
 	{Key: "qwen", Name: "通义千问", BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", Model: "qwen-plus"},
+	{Key: "sensenova", Name: "商汤 SenseNova", BaseURL: "https://api.sensenova.cn/compatible-mode/v1", Model: "sensenova-6.8-flash-lite"},
 	{Key: "openai", Name: "OpenAI", BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini"},
 	{Key: "custom", Name: "自定义", BaseURL: "", Model: ""},
 }
 
 // Load 读取 AI 配置（含默认值兜底）。
 func Load(db *gorm.DB) Config {
-	cfg := Config{Preset: "custom", TimeoutSec: 120}
+	cfg := Config{Preset: "custom", TimeoutSec: 240}
 	if raw := core.GetSetting(db, core.KAIConfig); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &cfg)
 	}
 	if cfg.TimeoutSec <= 0 || cfg.TimeoutSec > 600 {
-		cfg.TimeoutSec = 120
+		cfg.TimeoutSec = 240
 	}
 	return cfg
 }
@@ -62,7 +65,7 @@ func Load(db *gorm.DB) Config {
 // Save 写回 AI 配置。
 func Save(db *gorm.DB, cfg Config) error {
 	if cfg.TimeoutSec <= 0 || cfg.TimeoutSec > 600 {
-		cfg.TimeoutSec = 120
+		cfg.TimeoutSec = 240
 	}
 	b, err := json.Marshal(cfg)
 	if err != nil {
@@ -143,6 +146,12 @@ func (c Config) Chat(ctx context.Context, system, user string, jsonMode bool) (s
 		}
 	}
 	if err != nil {
+		// 超时/网络类错误给出可操作的中文提示：非流式调用要等模型完整生成才返回响应头，
+		// 长分析 prompt 下短超时必挂；端点填错（如把 OAuth 域名当 API 域名）也表现为超时。
+		var ne net.Error
+		if (errors.As(err, &ne) && ne.Timeout()) || errors.Is(err, context.DeadlineExceeded) {
+			return "", fmt.Errorf("AI 请求超时（等待响应超过 %d 秒无响应头）。请确认：① 接口地址是厂商的 OpenAI 兼容端点（而非 OAuth/控制台域名，如商汤应为 https://api.sensenova.cn/compatible-mode/v1）；② 网络可访问该域名；③ 大模型分析较慢时在设置中调大「请求超时」（建议 300 秒以上）", c.TimeoutSec)
+		}
 		return "", fmt.Errorf("AI 请求失败: %w", err)
 	}
 	if status != http.StatusOK {

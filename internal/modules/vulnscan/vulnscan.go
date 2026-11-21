@@ -353,8 +353,8 @@ func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component,
 	if len(osvBrief) == 0 {
 		osvBrief = []string{"（本轮 OSV 无匹配结果或数据源不可用）"}
 	}
-	if len(osvBrief) > 60 {
-		osvBrief = osvBrief[:60]
+	if len(osvBrief) > 40 {
+		osvBrief = osvBrief[:40]
 	}
 
 	user := fmt.Sprintf(`请基于以下设备组件信息做安全风险分析，并补充 OSV 数据库未覆盖的漏洞。
@@ -373,9 +373,10 @@ OSV 生态：%s
 1. 仅报告你有把握的真实漏洞，每条 cve_ids 必须是真实存在的 CVE 编号（CVE-YYYY-NNNNN 格式），严禁编造或推测编号。
 2. 重点检查 OSV 无法覆盖的部分：内核版本、OpenSSH、glibc、OpenSSL 等基础组件的已知 CVE 与利用条件；Docker 镜像 tag 是否已停止维护或镜像内软件已知漏洞；操作系统是否已 EOL；面板应用版本风险。
 3. severity 取值 high/medium/low，按实际可利用性判断；note 写清利用条件与暴露面；fix 给出具体可行的修复建议（版本号或操作步骤）。
-4. summary 用中文写风险总报告：整体评价、最需优先处理的问题 Top3-5（带组件名）、修复路线建议。
-5. 严格输出 JSON：{"summary":"...","findings":[{"component":"...","kind":"kernel|service|library|docker_image|app|runtime|panel|system_pkg","version":"...","cve_ids":"CVE-xxxx,CVE-xxxx","severity":"high|medium|low","title":"...","note":"...","fix":"..."}]}
-6. findings 可为空数组。`,
+4. summary 用中文写风险总报告，控制在 300 字以内：整体评价一句、最需优先处理的问题 Top3-5（带组件名）、修复路线一句。不要罗列全部 CVE 编号。
+5. findings 最多 10 条，只报最有价值/风险最高的；无把握的宁可漏报不误报。
+6. 严格输出 JSON：{"summary":"...","findings":[{"component":"...","kind":"kernel|service|library|docker_image|app|runtime|panel|system_pkg","version":"...","cve_ids":"CVE-xxxx,CVE-xxxx","severity":"high|medium|low","title":"...","note":"...","fix":"..."}]}
+7. findings 可为空数组。输出越精炼越好。`,
 		os, func() string {
 			if info != nil && info.Ecosystem != "" {
 				return info.Ecosystem
