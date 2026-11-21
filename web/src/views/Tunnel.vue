@@ -2,7 +2,7 @@
   <div class="wm-page tunnel-page">
     <WmSectionCard title="隧道穿透" description="ReTunnel 专属管理：本面板配套内网穿透工具（cnb.cool/hanyuxin/ReTunnel，mTLS + QUIC），一键安装、签发客户端（注册码/配对包）、隧道管理与配置编辑；同时兼容扫描 FRP 等第三方穿透工具。">
       <template #actions>
-        <a-button size="small" type="primary" ghost :loading="scanning" @click="scan"><ReloadOutlined spin />重新扫描</a-button>
+        <a-button size="small" type="primary" ghost :loading="scanning" @click="scan"><ReloadOutlined />重新扫描</a-button>
       </template>
       <template #note>
         <a href="https://cnb.cool/hanyuxin/ReTunnel" target="_blank" rel="noopener" class="tunnel-repo-link">仓库: cnb.cool/hanyuxin/ReTunnel <ExportOutlined /></a>
@@ -27,10 +27,6 @@
 
       <WmToolbar>
         <a-segmented v-model:value="sourceFilter" size="small" :options="sourceOptions" />
-        <template #end>
-          <a-button v-if="!installed('frps')" size="small" @click="openInstall('frps')"><PlusOutlined />安装 FRP 服务端</a-button>
-          <a-button v-if="!installed('frpc')" size="small" @click="openInstall('frpc')"><PlusOutlined />安装 FRP 客户端</a-button>
-        </template>
         <template #note>共 {{ items.length }} 个实例 · 上次扫描 {{ scannedAtStr }}</template>
       </WmToolbar>
 
@@ -618,23 +614,6 @@ const TEMPLATES: Record<string, { key: string; name: string; params: any[] }> = 
     params: [
       { key: 'client_id', label: '客户端 ID（服务端面板签发时使用的 ID）' },
       { key: 'server_addr', label: '服务端地址（IP/域名:端口，如 tunnel.example.com:7000）' }
-    ]
-  },
-  frps: {
-    key: 'frps',
-    name: 'FRP 服务端',
-    params: [
-      { key: 'port', label: '绑定端口', def: '7000' },
-      { key: 'token', label: '认证 Token' }
-    ]
-  },
-  frpc: {
-    key: 'frpc',
-    name: 'FRP 客户端',
-    params: [
-      { key: 'server_addr', label: '服务端地址（IP 或域名）' },
-      { key: 'server_port', label: '服务端端口', def: '7000' },
-      { key: 'token', label: '认证 Token' }
     ]
   }
 }
