@@ -72,6 +72,9 @@ type Module struct {
 	db       *gorm.DB
 	mu       sync.Mutex
 	scanning bool
+
+	fixMu sync.Mutex
+	fix   fixJob // 漏洞组件升级任务（内存态）
 }
 
 func New(db *gorm.DB) *Module { return &Module{db: db} }
@@ -101,6 +104,9 @@ func (m *Module) Register(protected, protectedRW, protectedAdmin gin.IRouter) {
 	ag.PUT("/config", m.putConfig)
 	ag.POST("/ai/test", m.aiTest)
 	ag.POST("/osv/test", m.osvTest)
+	// 修复动作（动系统包，仅 admin）
+	ag.POST("/fix", m.runFixHandler)
+	ag.GET("/fix/status", m.fixStatus)
 }
 
 // ---- 扫描编排 ----

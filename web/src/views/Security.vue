@@ -46,6 +46,12 @@
           <a-radio-button value="low">低危</a-radio-button>
         </a-radio-group>
         <a-checkbox v-model:checked="showIgnored" style="margin-left: 12px" @change="loadFindings">显示已忽略</a-checkbox>
+        <a-button
+          v-if="auth.role === 'admin' && fixableCount > 0"
+          type="primary" danger size="small" style="margin-left: auto"
+          :loading="fixJob.running"
+          @click="confirmFix([])"
+        >一键升级修复（{{ fixableCount }} 个系统包）</a-button>
       </WmToolbar>
       <WmTable :data="rows" v-loading="loadingRows" empty-title="暂无发现" empty-description="扫描完成后，存在已知漏洞的组件会展示在这里。">
         <WmColumn label="组件" min-width="220">
@@ -75,10 +81,11 @@
         <WmColumn label="来源" width="90">
           <template #default="{ row }"><a-tag :color="row.source === 'osv' ? 'geekblue' : 'purple'">{{ row.source === 'osv' ? 'OSV' : 'AI' }}</a-tag></template>
         </WmColumn>
-        <WmColumn v-if="auth.role !== 'viewer'" label="操作" width="140" fixed="right">
+        <WmColumn v-if="auth.role !== 'viewer'" label="操作" :width="auth.role === 'admin' ? 190 : 140" fixed="right">
           <template #default="{ row }">
             <a-button type="link" size="small" @click="openDetail(row)">详情</a-button>
             <a-button type="link" size="small" @click="toggleIgnore(row)">{{ row.ignored ? '恢复' : '忽略' }}</a-button>
+            <a-button v-if="auth.role === 'admin' && row.kind === 'system_pkg'" type="link" size="small" danger @click="confirmFix([row.component])">升级</a-button>
           </template>
         </WmColumn>
       </WmTable>
@@ -200,6 +207,24 @@
         <a-button v-if="auth.role !== 'viewer'" style="margin-top: 16px" @click="toggleIgnore(detail); detailDlg = false">{{ detail.ignored ? '恢复该条' : '忽略该条' }}</a-button>
       </template>
     </a-drawer>
+
+    <!-- 修复任务进度弹窗 -->
+    <a-modal v-model:open="fixDlg" title="漏洞组件升级任务" :footer="null" :width="640">
+      <div class="fix-status-line">
+        <a-tag v-if="fixJob.running" color="processing">进行中</a-tag>
+        <a-tag v-else-if="fixJob.finished" color="success">已完成</a-tag>
+        <span v-if="fixJob.step">{{ fixJob.step }}</span>
+        <span class="wm-mono" style="margin-left: auto">
+          {{ fixJob.success }}/{{ fixJob.total }} 成功<template v-if="fixJob.failed">，{{ fixJob.failed }} 失败</template>
+        </span>
+      </div>
+      <pre class="fix-log">{{ fixJob.lines.join('\n') || '准备中…' }}</pre>
+      <div v-if="fixJob.summary" class="fix-summary">{{ fixJob.summary }}</div>
+      <div v-if="!fixJob.running && fixJob.finished" style="margin-top: 12px; display: flex; gap: 8px; justify-content: flex-end">
+        <a-button @click="fixDlg = false">关闭</a-button>
+        <a-button type="primary" @click="fixDlg = false; runScan()">重新扫描验证</a-button>
+      </div>
+    </a-modal>
   </div>
 </template>
 
@@ -392,6 +417,60 @@ function goSettings() {
   settingsCard.value?.$el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
+// ---- 一键升级修复 ----
+const fixableCount = computed(() => rows.value.filter(r => r.kind === 'system_pkg' && !r.ignored).length)
+const fixDlg = ref(false)
+const fixJob = reactive({ running: false, step: '', lines: [] as string[], summary: '', total: 0, success: 0, failed: 0, finished: false })
+let fixTimer: ReturnType<typeof setInterval> | null = null
+
+function stopFixPoll() {
+  if (fixTimer) { clearInterval(fixTimer); fixTimer = null }
+}
+
+async function confirmFix(components: string[]) {
+  const label = components.length ? `组件「${components.join('、')}」` : `${fixableCount.value} 个存在漏洞的系统包`
+  try {
+    await ElMessageBox.confirm(
+      `将对${label}执行系统包管理器（apt/dnf）自动升级，全程可能持续数分钟。注意：内核类组件升级后需重启才能生效；升级过程中请勿在系统上手动执行 apt/dnf 操作。`,
+      '确认一键升级',
+      { type: 'warning', confirmButtonText: '开始升级', cancelButtonText: '取消' }
+    )
+  } catch { return }
+  try {
+    await api.post('/vulnscan/fix', components.length ? { components } : {})
+  } catch { return }
+  fixDlg.value = true
+  fixJob.running = true
+  fixJob.finished = false
+  fixJob.lines = []
+  fixJob.summary = ''
+  fixJob.step = ''
+  fixJob.total = components.length || fixableCount.value
+  fixJob.success = 0
+  fixJob.failed = 0
+  stopFixPoll()
+  fixTimer = setInterval(pollFix, 2000)
+}
+
+async function pollFix() {
+  try {
+    const d: any = await api.get('/vulnscan/fix/status')
+    fixJob.running = d.running
+    fixJob.step = d.step || ''
+    fixJob.lines = d.lines || []
+    fixJob.summary = d.summary || ''
+    fixJob.total = d.total || 0
+    fixJob.success = d.success || 0
+    fixJob.failed = d.failed || 0
+    if (!d.running && (d.lines || []).length > 0) {
+      fixJob.finished = true
+      stopFixPoll()
+      if (d.failed > 0) ElMessage.warning('升级部分完成，存在失败组件，详情见日志')
+      else ElMessage.success('升级任务已完成')
+    }
+  } catch { /* 拉取失败不打断轮询 */ }
+}
+
 // ---- 展示工具 ----
 const kindMap: Record<string, string> = {
   system_pkg: '系统包', docker_image: 'Docker 镜像', runtime: '运行时', app: '应用',
@@ -421,7 +500,7 @@ onMounted(() => {
   if (auth.role === 'admin') loadCfg()
 })
 
-onBeforeUnmount(stopPoll)
+onBeforeUnmount(() => { stopPoll(); stopFixPoll() })
 </script>
 
 <style scoped>
@@ -462,4 +541,33 @@ onBeforeUnmount(stopPoll)
 .detail-sec { margin-bottom: 14px; font-size: 13px; line-height: 1.7; }
 .detail-title { font-weight: 600; margin-bottom: 6px; }
 .fix-body { white-space: pre-wrap; }
+.fix-status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+.fix-log {
+  background: var(--wm-code-bg, #10162b);
+  color: #d8e2f0;
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.7;
+  max-height: 300px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
+}
+.fix-summary {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(13, 148, 136, 0.08);
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
 </style>

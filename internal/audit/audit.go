@@ -146,6 +146,7 @@ var opRules = []struct {
 	{regexp.MustCompile(`^POST /api/vulnscan/findings/[^/]+/ignore$`), "忽略/恢复漏洞条目"},
 	{regexp.MustCompile(`^PUT /api/vulnscan/config$`), "修改安全中心配置"},
 	{regexp.MustCompile(`^POST /api/vulnscan/(ai|osv)/test$`), "测试安全中心数据源"},
+	{regexp.MustCompile(`^POST /api/vulnscan/fix$`), "一键升级漏洞组件"},
 }
 
 func describe(method, path string) string {
