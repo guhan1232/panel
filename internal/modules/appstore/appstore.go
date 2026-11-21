@@ -1535,7 +1535,8 @@ func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	g.GET("/templates", m.listTemplates)
 	g.GET("/versions", m.listVersions)
 	g.GET("/mirrors", listMirrors)
-	g.GET("/soft-sources", listSoftSources)
+	g.GET("/soft-sources", m.listSoftSourcesView)
+	g.GET("/github-accel", m.getGithubAccel)
 	g.GET("/docker/status", dockerStatus)
 	g.POST("/docker/install", installDocker)
 	g.GET("/docker/containers", m.dockerContainers)
@@ -1590,6 +1591,7 @@ func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	g.POST("/sys-source", sysSourceSet)
 	g.POST("/sys-source/restore", sysSourceRestore)
 	m.registerSourceRoutes(g, admin)
+	admin.PUT("/apps/github-accel", m.setGithubAccel)
 	m.registerTunnelRoutes(g)
 }
 
@@ -1891,13 +1893,14 @@ func (m *Module) listVersions(c *gin.Context) {
 func (m *Module) listTemplates(c *gin.Context) {
 	// 模板的 Gen/Native 为函数字段，JSON 不支持，输出 DTO；
 	// 合并顺序：内置 → 仓库源（多源按序去重）→ 本地三方脚本包（custom: 前缀）
+	ghAccel := core.GetSetting(m.db, core.KGithubAccel)
 	out := make([]gin.H, 0, len(templates))
 	for _, t := range templates {
 		item := gin.H{"key": t.Key, "name": t.Name, "desc": t.Desc, "kind": t.Kind, "params": t.Params, "source": "builtin", "default_version": t.DefaultVersion}
 		if t.Kind == "package" {
 			item["soft_sources"] = supportedPkgSources()
 		} else if t.Kind == "native" && t.Native != nil {
-			item["soft_sources"] = supportedSoftSources(t.Native.URLs, t.Native.MirrorPaths, t.Native.VersionMirrorPaths)
+			item["soft_sources"] = supportedSoftSources(t.Native.URLs, t.Native.MirrorPaths, t.Native.VersionMirrorPaths, ghAccel)
 			item["tool"] = t.Native.Tool
 		}
 		out = append(out, item)
@@ -1915,7 +1918,7 @@ func (m *Module) listTemplates(c *gin.Context) {
 		if d.Kind == "package" {
 			item["soft_sources"] = supportedPkgSources()
 		} else if d.Kind == "native" && d.Native != nil {
-			item["soft_sources"] = supportedSoftSources(d.Native.URLs, d.Native.MirrorPaths, d.Native.VersionMirrorPaths)
+			item["soft_sources"] = supportedSoftSources(d.Native.URLs, d.Native.MirrorPaths, d.Native.VersionMirrorPaths, ghAccel)
 			item["tool"] = d.Native.Tool
 		}
 		out = append(out, item)
@@ -1991,7 +1994,7 @@ func aptMirrorInstallShell(msrc SoftwareSource, pkgs []string) string {
 }
 
 // supportedSoftSources 计算原生应用可用的软件源 ID（官方/自动恒可用，其余按发布渠道与镜像站收录判断）。
-func supportedSoftSources(urls map[string]string, mirrorPaths, versionMirrorPaths map[string]map[string]string) []string {
+func supportedSoftSources(urls map[string]string, mirrorPaths, versionMirrorPaths map[string]map[string]string, ghAccel string) []string {
 	ids := []string{"auto", "official"}
 	isGitHub := false
 	for _, u := range urls {
@@ -2000,7 +2003,7 @@ func supportedSoftSources(urls map[string]string, mirrorPaths, versionMirrorPath
 			break
 		}
 	}
-	for _, s := range softwareSources {
+	for _, s := range effectiveSoftSources(ghAccel) {
 		if s.GitHub != "" {
 			if isGitHub {
 				ids = append(ids, s.ID)
@@ -2249,6 +2252,7 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 	}
 	spec := tpl.Native
 	arch := runtime.GOARCH
+	ghAccel := core.GetSetting(m.db, core.KGithubAccel)
 	var rawURL, sourceNote string
 	if version != "" && tpl.NativeVersionURL != nil && (version != tpl.DefaultVersion || tpl.Key == "minio") {
 		if !versionTokenRe.MatchString(version) {
@@ -2265,13 +2269,13 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 			paths = spec.VersionMirrorPaths
 		}
 		var rerr error
-		rawURL, sourceNote, rerr = resolveNativeURL(map[string]string{arch: u}, paths, arch, srcID, versionParams)
+		rawURL, sourceNote, rerr = resolveNativeURL(map[string]string{arch: u}, paths, arch, srcID, versionParams, ghAccel)
 		if rerr != nil {
 			return "", rerr
 		}
 	} else {
 		var rerr error
-		rawURL, sourceNote, rerr = resolveNativeURL(spec.URLs, spec.MirrorPaths, arch, srcID, p)
+		rawURL, sourceNote, rerr = resolveNativeURL(spec.URLs, spec.MirrorPaths, arch, srcID, p, ghAccel)
 		if rerr != nil {
 			return "", rerr
 		}

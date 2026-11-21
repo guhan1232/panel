@@ -5,6 +5,7 @@ package appstore
 
 import (
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 
@@ -216,18 +217,78 @@ func listSoftSources(c *gin.Context) {
 	core.OK(c, softwareSources)
 }
 
+// listSoftSourcesView 软件源列表（含用户自定义 GitHub 加速条目）。
+func (m *Module) listSoftSourcesView(c *gin.Context) {
+	core.OK(c, effectiveSoftSources(core.GetSetting(m.db, core.KGithubAccel)))
+}
+
+// getGithubAccel 查看用户配置的 GitHub 加速前缀（空=未启用）。
+func (m *Module) getGithubAccel(c *gin.Context) {
+	core.OK(c, gin.H{"url": core.GetSetting(m.db, core.KGithubAccel)})
+}
+
+// setGithubAccel 配置 GitHub 加速前缀（ghproxy 风格：实际下载 = 前缀 + / + 原始 GitHub URL）。
+// 空=清除，回退内置公共加速源。解决国内服务器直连 GitHub Release 下载失败。
+func (m *Module) setGithubAccel(c *gin.Context) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	u := strings.TrimRight(strings.TrimSpace(req.URL), "/")
+	if u != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		core.Err(c, 400, "加速地址需以 http(s):// 开头（ghproxy 风格前缀，如 https://ghfast.top），留空=不启用")
+		return
+	}
+	if err := core.SetSetting(m.db, core.KGithubAccel, u); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	if u == "" {
+		slog.Info("GitHub 加速已清除", "by", c.GetString("user"))
+	} else {
+		slog.Info("GitHub 加速已配置", "url", u, "by", c.GetString("user"))
+	}
+	core.OK(c, gin.H{"url": u})
+}
+
+// effectiveSoftSources 内置软件源 + 用户自定义 GitHub 加速条目（ID=github）。
+// 配置了自定义地址时插到内置公共加速源之前——auto 模式优先用用户自己的加速。
+func effectiveSoftSources(ghAccel string) []SoftwareSource {
+	if strings.TrimSpace(ghAccel) == "" {
+		return softwareSources
+	}
+	custom := SoftwareSource{ID: "github", Name: "GitHub 加速（自定义）", GitHub: ghAccel, Desc: "自定义加速前缀：" + ghAccel}
+	out := make([]SoftwareSource, 0, len(softwareSources)+1)
+	inserted := false
+	for _, s := range softwareSources {
+		if !inserted && s.GitHub != "" {
+			out = append(out, custom)
+			inserted = true
+		}
+		out = append(out, s)
+	}
+	if !inserted {
+		out = append(out, custom)
+	}
+	return out
+}
+
 // resolveNativeURL 按软件源解析原生应用下载地址。
-//   - auto：GitHub 发布走加速前缀，其余官方直连
-//   - ghfast/ghproxy：GitHub 加速前缀（非 GitHub 发布报错）
+//   - auto：GitHub 发布走加速前缀（优先用户自定义，其次内置公共加速），其余官方直连
+//   - github：用户自定义 GitHub 加速前缀（未配置或非 GitHub 发布报错）
+//   - ghfast/ghproxy：内置 GitHub 加速前缀（非 GitHub 发布报错）
 //   - aliyun/tencent/tuna/ustc：查模板 MirrorPaths[源ID][架构]，未收录报错
-func resolveNativeURL(urls map[string]string, mirrorPaths map[string]map[string]string, arch, srcID string, p map[string]string) (string, string, error) {
+func resolveNativeURL(urls map[string]string, mirrorPaths map[string]map[string]string, arch, srcID string, p map[string]string, ghAccel string) (string, string, error) {
 	raw := substitute(urls[arch], p)
 	if raw == "" {
 		return "", "", fmt.Errorf("模板不支持架构 %s", arch)
 	}
 	switch srcID {
 	case "", "auto":
-		for _, s := range softwareSources {
+		for _, s := range effectiveSoftSources(ghAccel) {
 			if s.GitHub != "" && strings.Contains(raw, "github.com/") {
 				return applyGitHubMirror(raw, s.GitHub), "自动 → " + s.Name, nil
 			}
@@ -247,6 +308,14 @@ func resolveNativeURL(urls map[string]string, mirrorPaths map[string]map[string]
 		return raw, "官方直连", nil
 	case "official":
 		return raw, "官方直连", nil
+	case "github":
+		if !strings.Contains(raw, "github.com/") {
+			return "", "", fmt.Errorf("该应用不从 GitHub 发布，请选择官方直连或镜像站")
+		}
+		if ghAccel == "" {
+			return "", "", fmt.Errorf("未配置 GitHub 加速地址：软件商店「下载源」页设置后再选此项，或改用内置加速源/官方直连")
+		}
+		return applyGitHubMirror(raw, ghAccel), "GitHub 加速（自定义）", nil
 	case "ghfast", "ghproxy":
 		for _, s := range softwareSources {
 			if s.ID == srcID {

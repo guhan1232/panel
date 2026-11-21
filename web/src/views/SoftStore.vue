@@ -246,6 +246,17 @@
                 <WmStatusPill label="可用" tone="success" :dot="false" outline />
               </div>
               <WmEmptyState v-if="!sources.length" compact title="暂无下载源" />
+              <a-divider style="margin: 12px 0" />
+              <div class="gh-accel">
+                <div class="ops-list-row__meta">
+                  <b>GitHub 加速（自定义）</b>
+                  <span>国内服务器直连 GitHub Release 下载常失败；填 ghproxy 风格加速前缀（如 https://ghfast.top），安装 GitHub 类应用时自动拼接。留空=不启用，回退内置加速源。</span>
+                </div>
+                <div class="gh-accel__row">
+                  <a-input v-model:value="ghAccel" placeholder="https://your-gh-proxy.example" allow-clear @pressEnter="saveGhAccel" />
+                  <a-button type="primary" :loading="ghSaving" @click="saveGhAccel">保存</a-button>
+                </div>
+              </div>
             </WmSectionCard>
             <WmSectionCard title="来源策略" description="安装器如何选择下载通道">
               <div class="ops-stack">
@@ -281,7 +292,7 @@
                 :value="s.id" :disabled="sourceDisabled(s.id)">{{ s.name }}</a-select-option>
             </a-select>
             <div v-if="sourceHint" class="hint">{{ sourceHint }}</div>
-            <div class="hint">镜像站仅收录部分软件（未收录的源会置灰）；GitHub 类发布走加速通道</div>
+            <div class="hint">镜像站仅收录部分软件（未收录的源会置灰）；GitHub 类发布走加速通道，直连失败可在「已安装 → 下载源」配置自定义加速地址</div>
           </a-form-item>
         </div>
         <div v-if="cur?.kind === 'package'" class="wm-form-sec">
@@ -682,6 +693,8 @@ async function delSource(s: any) {
 const templatesRaw = ref<any[]>([])
 const apps = ref<any[]>([])
 const sources = ref<any[]>([])
+const ghAccel = ref('')
+const ghSaving = ref(false)
 const dlg = ref(false)
 const deploying = ref(false)
 const cur = ref<any>(null)
@@ -713,9 +726,29 @@ async function load() {
 
 async function loadAll() {
   load()
+  loadGhAccel()
   loadScripts()
   loadSourcesList()
   loadRuntimes()
+}
+
+async function loadGhAccel() {
+  try {
+    const d: any = await api.get('/apps/github-accel')
+    ghAccel.value = d.url || ''
+  } catch { /* 回读失败保持空 */ }
+}
+
+async function saveGhAccel() {
+  ghSaving.value = true
+  try {
+    const d: any = await api.put('/apps/github-accel', { url: ghAccel.value })
+    ghAccel.value = d.url || ''
+    ElMessage.success(ghAccel.value ? 'GitHub 加速已保存' : 'GitHub 加速已清除')
+    load() // 刷新下载源列表（自定义条目显隐随配置变化）
+  } finally {
+    ghSaving.value = false
+  }
 }
 
 async function loadScripts() {
@@ -1071,6 +1104,11 @@ onMounted(() => loadAll())
 </script>
 
 <style scoped>
+.gh-accel__row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
 .rt-chips {
   display: flex;
   flex-wrap: wrap;
