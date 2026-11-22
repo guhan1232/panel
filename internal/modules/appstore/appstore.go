@@ -2033,6 +2033,10 @@ func (m *Module) list(c *gin.Context) {
 }
 
 func (m *Module) statusText(r *AppInst) string {
+	if r.Kind == "script" {
+		// 脚本应用是一次性执行（装完即完结），不走 compose 状态查询
+		return "已安装（脚本应用）"
+	}
 	if r.Kind == "package" {
 		out, _, err := execx.Run("appstore", 10*time.Second, "systemctl", "is-active", r.Binary)
 		state := strings.TrimSpace(out)
