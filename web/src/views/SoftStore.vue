@@ -231,6 +231,12 @@
                 <template #default="{ row }"><WmStatusPill :label="kindLabel(row.app.kind)" :tone="row.app.kind === 'package' ? 'success' : row.app.kind === 'native' ? 'warning' : 'info'" :dot="false" outline /></template>
               </WmColumn>
               <WmColumn label="状态" min-width="200"><template #default="{ row }"><span class="mono">{{ row.status }}</span></template></WmColumn>
+              <WmColumn label="登录" width="92">
+                <template #default="{ row }">
+                  <a-button v-if="row.app.login_url" type="link" size="small" @click="showLogin(row)">登录信息</a-button>
+                  <span v-else>—</span>
+                </template>
+              </WmColumn>
               <WmColumn label="安装时间" width="170"><template #default="{ row }"><span class="wm-mono">{{ fmtTime(row.app.created_at) }}</span></template></WmColumn>
               <WmColumn label="操作" width="220" fixed="right">
                 <template #default="{ row }">
@@ -327,6 +333,30 @@
 
     <a-modal v-model:open="logDlg" :title="`日志 - ${logName}`" width="860px">
       <WmCodeBlock :content="logContent" :label="`${logName} / logs`" />
+    </a-modal>
+
+    <!-- 登录信息（脚本应用 PANEL_INFO_* 回显） -->
+    <a-modal v-model:open="loginDlg" title="登录信息" :footer="null" width="560px">
+      <div class="ops-stack">
+        <div class="login-sec">
+          <div class="wm-form-sec__title">登录地址</div>
+          <div class="login-row">
+            <a :href="loginRow?.login_url" target="_blank" rel="noopener" class="wm-mono login-url">{{ loginRow?.login_url }}</a>
+            <a-button size="small" @click="copyLogin(loginRow?.login_url, '地址')">复制</a-button>
+          </div>
+          <div class="wm-form-sec__title">用户名</div>
+          <div class="login-row">
+            <span class="wm-mono">{{ loginRow?.login_user }}</span>
+            <a-button size="small" @click="copyLogin(loginRow?.login_user, '用户名')">复制</a-button>
+          </div>
+          <div class="wm-form-sec__title">密码</div>
+          <div class="login-row">
+            <span class="wm-mono">{{ loginRow?.login_pass }}</span>
+            <a-button size="small" @click="copyLogin(loginRow?.login_pass, '密码')">复制</a-button>
+          </div>
+        </div>
+        <WmNotice tone="info">凭据由安装脚本回显并保存于面板；在应用内修改密码后此处不会自动同步。</WmNotice>
+      </div>
     </a-modal>
 
     <!-- 上传/编辑脚本包 -->
@@ -682,6 +712,22 @@ const apps = ref<any[]>([])
 const sources = ref<any[]>([])
 const ghAccel = ref('')
 const ghSaving = ref(false)
+const loginDlg = ref(false)
+const loginRow = ref<any>(null)
+
+function showLogin(row: any) {
+  loginRow.value = row.app
+  loginDlg.value = true
+}
+
+async function copyLogin(v: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(String(v || ''))
+    ElMessage.success(label + '已复制')
+  } catch {
+    ElMessage.error('复制失败，请手动选择复制')
+  }
+}
 const dlg = ref(false)
 const deploying = ref(false)
 const cur = ref<any>(null)
@@ -831,6 +877,11 @@ async function deploy() {
     const d: any = await api.post('/apps', payload, { timeout: 1900000 })
     ElMessage.success(d?.status || '安装完成')
     dlg.value = false
+    // 脚本回显了登录信息 → 安装完成即弹出展示
+    if (d?.app?.login_url) {
+      loginRow.value = d.app
+      loginDlg.value = true
+    }
     loadAll()
   } finally {
     deploying.value = false
@@ -1091,6 +1142,25 @@ onMounted(() => loadAll())
 </script>
 
 <style scoped>
+.login-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.login-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--wm-bg-soft, #f6f8fa);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.login-url {
+  flex: 1;
+  word-break: break-all;
+  color: var(--wm-primary, #0f766e);
+}
 .gh-accel__row {
   display: flex;
   gap: 8px;

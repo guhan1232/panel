@@ -145,20 +145,35 @@ func resolveScriptContent(s string) (string, error) {
 	return s, nil
 }
 
-// installScript 渲染占位符 → 落盘 → bash 执行。返回状态说明。
-func (m *Module) installScript(tpl *Template, name string, p map[string]string) (string, error) {
+// parsePanelInfo 从脚本输出提取 PANEL_INFO_*= 登录信息标记（URL/USER/PASS）。
+// 脚本应用用它向面板回显登录地址与凭据（同名标记后值覆盖前值）。
+func parsePanelInfo(out []byte) map[string]string {
+	info := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		for _, k := range []string{"URL", "USER", "PASS"} {
+			if v, ok := strings.CutPrefix(line, "PANEL_INFO_"+k+"="); ok && strings.TrimSpace(v) != "" {
+				info[k] = strings.TrimSpace(v)
+			}
+		}
+	}
+	return info
+}
+
+// installScript 渲染占位符 → 落盘 → bash 执行。返回状态说明与登录信息标记（可能为空）。
+func (m *Module) installScript(tpl *Template, name string, p map[string]string) (string, map[string]string, error) {
 	content, err := resolveScriptContent(tpl.Script)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	content = substitute(content, p)
 	dir := m.scriptsDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	path := filepath.Join(dir, name+".sh")
 	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	cmd := exec.Command("bash", path)
 	cmd.Dir = dir
@@ -168,11 +183,11 @@ func (m *Module) installScript(tpl *Template, name string, p map[string]string) 
 		// 保留脚本与输出便于排障
 		_ = os.WriteFile(path+".log", out, 0o600)
 		slog.Warn("脚本应用安装失败", "app", name, "log", filepath.Base(path)+".log")
-		return "", fmt.Errorf("脚本执行失败（日志见 %s.log）: %s", name, tailStr(string(out), 300))
+		return "", nil, fmt.Errorf("脚本执行失败（日志见 %s.log）: %s", name, tailStr(string(out), 300))
 	}
 	_ = os.WriteFile(path+".log", out, 0o600)
 	slog.Info("脚本应用安装完成", "app", name)
-	return "脚本执行成功（日志 data/appstore/scripts/" + name + ".sh.log）", nil
+	return "脚本执行成功（日志 data/appstore/scripts/" + name + ".sh.log）", parsePanelInfo(out), nil
 }
 
 func tailStr(s string, n int) string {
@@ -370,12 +385,13 @@ func (m *Module) runCustomScript(c *gin.Context) {
 	}
 	tpl := &Template{Key: "script:" + name, Name: name, Kind: "script", Script: content}
 	p := orParams(req.Params)
-	status, err := m.installScript(tpl, req.Instance, p)
+	status, info, err := m.installScript(tpl, req.Instance, p)
 	if err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
 	row := AppInst{Name: req.Instance, AppKey: tpl.Key, Kind: "script"}
+	row.LoginURL, row.LoginUser, row.LoginPass = info["URL"], info["USER"], info["PASS"]
 	if data, jerr := json.Marshal(p); jerr == nil {
 		row.Params = string(data)
 	}

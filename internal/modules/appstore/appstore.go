@@ -103,6 +103,10 @@ type AppInst struct {
 	Pkgs      string    `gorm:"size:256" json:"pkgs"`  // package 空格分隔的包名（卸载用）
 	Params    string    `gorm:"type:text" json:"params"`
 	Version   string    `gorm:"size:64" json:"version"` // 安装/升级时选定的版本
+	// 脚本应用通过 PANEL_INFO_* 输出标记回显的登录信息（空=无）
+	LoginURL  string    `gorm:"column:login_url;size:255" json:"login_url"`
+	LoginUser string    `gorm:"column:login_user;size:64" json:"login_user"`
+	LoginPass string    `gorm:"column:login_pass;size:255" json:"login_pass"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -2120,12 +2124,14 @@ func (m *Module) install(c *gin.Context) {
 		}
 		status = s + "（MySQL " + req.Version + "，Docker 官方镜像，镜像站: " + mirrorNote + "）"
 	} else if tpl.Kind == "script" {
-		s, err := m.installScript(tpl, req.Name, p)
+		s, info, err := m.installScript(tpl, req.Name, p)
 		if err != nil {
 			core.Err(c, 500, err.Error())
 			return
 		}
 		status = s
+		// 脚本回显的登录信息（PANEL_INFO_* 标记）持久化到实例，商店「已安装」页可查看
+		row.LoginURL, row.LoginUser, row.LoginPass = info["URL"], info["USER"], info["PASS"]
 	} else if tpl.Kind == "package" {
 		// 系统包统一走系统镜像源（apt/dnf 当前源）；版本可从系统源内选择 pin 安装（srcID 不再参与）
 		s, pkgs, unit, err := m.installPackage(tpl, req.Name, req.Version, "auto", p)

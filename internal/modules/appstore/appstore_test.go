@@ -41,6 +41,34 @@ func TestMigrateSourceURLs(t *testing.T) {
 	}
 }
 
+func TestParsePanelInfo(t *testing.T) {
+	out := []byte(`==> 步骤 1
+some normal output
+PANEL_INFO_URL=http://1.2.3.4:16723
+PANEL_INFO_USER=hanyuxin
+PANEL_INFO_PASS=abc123XYZ
+  PANEL_INFO_URL=http://5.6.7.8:16723
+PANEL_INFO_NOTE=备注不收集
+PANEL_INFO_USER=
+`)
+	info := parsePanelInfo(out)
+	if info["URL"] != "http://5.6.7.8:16723" {
+		t.Errorf("URL 后值覆盖: %q", info["URL"])
+	}
+	if info["USER"] != "hanyuxin" {
+		t.Errorf("USER 空值不覆盖: %q", info["USER"])
+	}
+	if info["PASS"] != "abc123XYZ" {
+		t.Errorf("PASS: %q", info["PASS"])
+	}
+	if len(info) != 3 {
+		t.Errorf("不应收集 NOTE 等其他标记: %v", info)
+	}
+	if got := parsePanelInfo([]byte("no markers here")); len(got) != 0 {
+		t.Errorf("无标记应返回空: %v", got)
+	}
+}
+
 func TestProxyImage(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"mysql:8", "docker.m.daocloud.io/library/mysql:8"},
