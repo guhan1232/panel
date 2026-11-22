@@ -107,6 +107,8 @@ type AppInst struct {
 	LoginURL  string    `gorm:"column:login_url;size:255" json:"login_url"`
 	LoginUser string    `gorm:"column:login_user;size:64" json:"login_user"`
 	LoginPass string    `gorm:"column:login_pass;size:255" json:"login_pass"`
+	// 安装时自动放行的端口（逗号分隔，数据库类应用不自动放行）
+	OpenPorts string    `gorm:"column:open_ports;size:255" json:"open_ports"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -2109,6 +2111,8 @@ func (m *Module) install(c *gin.Context) {
 	p := orParams(req.Params)
 
 	var status string
+	var scriptInfo map[string]string // 脚本回显（URL/USER/PASS/PORTS）
+	var composeYAML string           // compose 分支生成的 YAML（端口提取用）
 	row := AppInst{Name: req.Name, AppKey: req.AppKey, Kind: tpl.Kind}
 	// MySQL 5.x（官方归档无新发行版 deb）：转为 Docker 容器安装（mysql:<ver> 官方镜像，compose 管理）
 	if tpl.Key == "mysql" && isMysql5x(req.Version) {
@@ -2134,6 +2138,7 @@ func (m *Module) install(c *gin.Context) {
 			return
 		}
 		status = s
+		scriptInfo = info
 		// 脚本回显的登录信息（PANEL_INFO_* 标记）持久化到实例，商店「已安装」页可查看
 		row.LoginURL, row.LoginUser, row.LoginPass = info["URL"], info["USER"], info["PASS"]
 	} else if tpl.Kind == "package" {
@@ -2170,6 +2175,9 @@ func (m *Module) install(c *gin.Context) {
 			return
 		}
 		status = s + "，镜像源: " + mirrorNote
+		if y, gerr := tpl.Gen(p); gerr == nil {
+			composeYAML = y
+		}
 		// 预设凭证落库（preset 段），容器编排面板可查看/修改
 		if preset, ok := presetOf(tpl.Key, p); ok {
 			if data, jerr := json.Marshal(req.Params); jerr == nil {
@@ -2198,6 +2206,11 @@ func (m *Module) install(c *gin.Context) {
 		}
 	}
 	row.Version = req.Version
+	// 安装成功后自动放行端口（ufw/firewalld；数据库类应用跳过，云服务器安全组需自行放行）
+	if opened, tool := autoOpenAppPorts(tpl.Key, tpl.Kind, p, scriptInfo, composeYAML); len(opened) > 0 {
+		row.OpenPorts = strings.Join(opened, ",")
+		status += "；已自动放行端口 " + strings.Join(opened, ", ") + "（" + tool + "）"
+	}
 	if err := m.db.Create(&row).Error; err != nil {
 		core.Err(c, 500, err.Error())
 		return

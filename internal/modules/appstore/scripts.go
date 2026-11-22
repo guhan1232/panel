@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -147,15 +148,30 @@ func resolveScriptContent(s string) (string, error) {
 
 // parsePanelInfo 从脚本输出提取 PANEL_INFO_*= 登录信息标记（URL/USER/PASS）。
 // 脚本应用用它向面板回显登录地址与凭据（同名标记后值覆盖前值）。
+// PANEL_INFO_PORT=80,443（可多行）收集到 info["PORTS"]（逗号分隔），供安装后自动放行。
 func parsePanelInfo(out []byte) map[string]string {
 	info := map[string]string{}
+	var ports []string
 	for _, line := range strings.Split(string(out), "\n") {
 		line = strings.TrimSpace(line)
+		if v, ok := strings.CutPrefix(line, "PANEL_INFO_PORT="); ok {
+			for _, s := range strings.Split(v, ",") {
+				s = strings.TrimSpace(s)
+				n, err := strconv.Atoi(s)
+				if err == nil && n >= 1 && n <= 65535 {
+					ports = append(ports, s)
+				}
+			}
+			continue
+		}
 		for _, k := range []string{"URL", "USER", "PASS"} {
 			if v, ok := strings.CutPrefix(line, "PANEL_INFO_"+k+"="); ok && strings.TrimSpace(v) != "" {
 				info[k] = strings.TrimSpace(v)
 			}
 		}
+	}
+	if len(ports) > 0 {
+		info["PORTS"] = strings.Join(ports, ",")
 	}
 	return info
 }
@@ -392,6 +408,10 @@ func (m *Module) runCustomScript(c *gin.Context) {
 	}
 	row := AppInst{Name: req.Instance, AppKey: tpl.Key, Kind: "script"}
 	row.LoginURL, row.LoginUser, row.LoginPass = info["URL"], info["USER"], info["PASS"]
+	if opened, tool := autoOpenAppPorts(tpl.Key, "script", p, info, ""); len(opened) > 0 {
+		row.OpenPorts = strings.Join(opened, ",")
+		status += "；已自动放行端口 " + strings.Join(opened, ", ") + "（" + tool + "）"
+	}
 	if data, jerr := json.Marshal(p); jerr == nil {
 		row.Params = string(data)
 	}

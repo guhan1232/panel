@@ -69,6 +69,47 @@ PANEL_INFO_USER=
 	}
 }
 
+func TestParamPorts(t *testing.T) {
+	got := paramPorts(map[string]string{"port": "16723", "web_port": "9876", "swap_size": "2048", "root_pass": "x", "interval": "300", "admin_port": "0", "db_port": "99999"})
+	want := []string{"16723", "9876"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("paramPorts = %v, want %v", got, want)
+	}
+}
+
+func TestComposeHostPorts(t *testing.T) {
+	yaml := `services:
+  web:
+    image: nginx
+    ports:
+      - "8088:80"
+      - 33061:3306
+      - "127.0.0.1:9000:9000"
+      - "8080-8090:8080"
+      - "53:53/udp"
+  x:
+    image: y
+`
+	got := composeHostPorts(yaml)
+	want := []string{"8088", "33061", "53"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("composeHostPorts = %v, want %v", got, want)
+	}
+}
+
+func TestAutoOpenDBSkip(t *testing.T) {
+	if opened, _ := autoOpenAppPorts("mysql", "compose", map[string]string{"port": "33061"}, nil, ""); len(opened) != 0 {
+		t.Errorf("数据库类应跳过自动放行: %v", opened)
+	}
+	if opened, _ := autoOpenAppPorts("nginx-pkg", "package", nil, nil, ""); len(opened) != 0 {
+		t.Errorf("package 类型不走自动放行: %v", opened)
+	}
+	// 无端口来源 → 不触发
+	if opened, _ := autoOpenAppPorts("hello-test", "script", map[string]string{"note": "x"}, nil, ""); len(opened) != 0 {
+		t.Errorf("无端口不应放行: %v", opened)
+	}
+}
+
 func TestProxyImage(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"mysql:8", "docker.m.daocloud.io/library/mysql:8"},
