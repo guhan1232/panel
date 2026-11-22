@@ -1937,6 +1937,8 @@ func (m *Module) listTemplates(c *gin.Context) {
 }
 
 // customScriptList 将本地脚本包转为商店目录条目（source=local，key=custom:<name>）。
+// 仅列目录式脚本包（<key>/{install.sh,meta.json}，用户真实上传）；平铺 <实例名>.sh 是
+// 仓库脚本安装的执行快照（卸载时清理），不作为可安装项展示。
 func (m *Module) customScriptList() []gin.H {
 	dir := m.scriptsDir()
 	out := []gin.H{}
@@ -1945,15 +1947,10 @@ func (m *Module) customScriptList() []gin.H {
 		return out
 	}
 	for _, e := range entries {
-		name := ""
-		if e.IsDir() && scriptNameRe.MatchString(e.Name()) {
-			name = e.Name()
-		} else if !e.IsDir() && strings.HasSuffix(e.Name(), ".sh") && scriptNameRe.MatchString(strings.TrimSuffix(e.Name(), ".sh")) {
-			name = strings.TrimSuffix(e.Name(), ".sh")
-		}
-		if name == "" {
+		if !e.IsDir() || !scriptNameRe.MatchString(e.Name()) {
 			continue
 		}
+		name := e.Name()
 		t := m.customTemplate(name)
 		if t == nil {
 			continue

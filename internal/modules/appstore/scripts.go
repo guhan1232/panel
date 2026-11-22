@@ -61,9 +61,17 @@ func readScriptMeta(dir, name string) ScriptMeta {
 }
 
 // migrateLegacyScript 旧单文件 <name>.sh 迁移为目录式脚本包（一次性，成功后删除旧文件）。
+// 仅对有 meta.json 目录包冲突场景外的情况生效——平铺文件若是仓库脚本安装留下的执行快照
+//（数据库存在同名 script 实例），保持快照原样不迁移（迁移会产生幽灵本地脚本包）。
 func (m *Module) migrateLegacyScript(name string) {
 	old := filepath.Join(m.scriptsDir(), name+".sh")
 	if _, err := os.Stat(old); err != nil {
+		return
+	}
+	// 数据库有同名 script 实例 → 该平铺文件是安装快照，不迁移
+	var count int64
+	m.db.Model(&AppInst{}).Where("name = ? AND kind = ?", name, "script").Count(&count)
+	if count > 0 {
 		return
 	}
 	dir := m.scriptPkgDir(name)
@@ -235,22 +243,18 @@ func CaptureRun(cmd *exec.Cmd, timeout time.Duration) ([]byte, error) {
 
 // ---- 三方脚本包 CRUD ----
 
-// listCustomScripts 列出脚本包（含元数据；旧单文件自动迁移）。
+// listCustomScripts 列出脚本包（仅目录式 <key>/{install.sh,meta.json}，即用户上传的包；
+// 平铺 <实例名>.sh 是仓库脚本安装的执行快照，不在此展示）。
 func (m *Module) listCustomScripts(c *gin.Context) {
 	dir := m.scriptsDir()
 	items := []gin.H{}
 	entries, err := os.ReadDir(dir)
 	if err == nil {
 		for _, e := range entries {
-			name := ""
-			if e.IsDir() && scriptNameRe.MatchString(e.Name()) {
-				name = e.Name()
-			} else if !e.IsDir() && strings.HasSuffix(e.Name(), ".sh") && scriptNameRe.MatchString(strings.TrimSuffix(e.Name(), ".sh")) {
-				name = strings.TrimSuffix(e.Name(), ".sh")
-			}
-			if name == "" {
+			if !e.IsDir() || !scriptNameRe.MatchString(e.Name()) {
 				continue
 			}
+			name := e.Name()
 			m.migrateLegacyScript(name)
 			pkgDir := m.scriptPkgDir(name)
 			content, err := os.ReadFile(filepath.Join(pkgDir, "install.sh"))
