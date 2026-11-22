@@ -157,6 +157,22 @@
             </WmNotice>
           </div>
         </section>
+
+        <section class="ops-panel">
+          <header class="ops-panel__head">
+            <div>
+              <h3 class="ops-panel__title">GitHub 加速</h3>
+              <p class="ops-panel__desc">国内服务器直连 GitHub Release 下载常失败；配置 ghproxy 风格加速前缀后，安装 GitHub 类应用（caddy / node_exporter / frp / ddns-go 等）自动拼接加速。「自动」模式优先使用此处配置；留空 = 不启用，回退内置公共加速源。</p>
+            </div>
+          </header>
+          <div class="ops-panel__body">
+            <div class="gh-accel__row">
+              <a-input v-model:value="ghAccel" placeholder="https://your-gh-proxy.example" allow-clear @pressEnter="saveGhAccel" />
+              <a-button type="primary" :loading="ghSaving" @click="saveGhAccel">保存</a-button>
+            </div>
+            <p class="hint" style="margin-top: 8px">格式：加速前缀（如 https://ghfast.top），实际下载 = 前缀 + / + 原始 GitHub 地址；保存即生效，无需重启。</p>
+          </div>
+        </section>
       </a-tab-pane>
 
       <!-- ============ Tab 4 运行环境 ============ -->
@@ -236,35 +252,6 @@
             </WmTable>
           </WmSectionCard>
 
-          <div class="ops-split">
-            <WmSectionCard title="下载源" description="安装时可为发行包选择来源">
-              <div class="ops-list-row" v-for="item in sources" :key="item.id || item.name">
-                <div class="ops-list-row__meta">
-                  <b>{{ item.name }}</b>
-                  <span>{{ item.id || '下载通道' }}</span>
-                </div>
-                <WmStatusPill label="可用" tone="success" :dot="false" outline />
-              </div>
-              <WmEmptyState v-if="!sources.length" compact title="暂无下载源" />
-              <a-divider style="margin: 12px 0" />
-              <div class="gh-accel">
-                <div class="ops-list-row__meta">
-                  <b>GitHub 加速（自定义）</b>
-                  <span>国内服务器直连 GitHub Release 下载常失败；填 ghproxy 风格加速前缀（如 https://ghfast.top），安装 GitHub 类应用时自动拼接。留空=不启用，回退内置加速源。</span>
-                </div>
-                <div class="gh-accel__row">
-                  <a-input v-model:value="ghAccel" placeholder="https://your-gh-proxy.example" allow-clear @pressEnter="saveGhAccel" />
-                  <a-button type="primary" :loading="ghSaving" @click="saveGhAccel">保存</a-button>
-                </div>
-              </div>
-            </WmSectionCard>
-            <WmSectionCard title="来源策略" description="安装器如何选择下载通道">
-              <div class="ops-stack">
-                <WmNotice tone="neutral">镜像站仅收录部分软件，未收录的源会在安装界面置灰；GitHub 类发布走加速通道。</WmNotice>
-                <WmNotice tone="info">安装前可以先确认版本与来源，安装完成后可在实例管理中升级或查看运行状态。</WmNotice>
-              </div>
-            </WmSectionCard>
-          </div>
         </div>
       </a-tab-pane>
     </a-tabs>
@@ -292,7 +279,7 @@
                 :value="s.id" :disabled="sourceDisabled(s.id)">{{ s.name }}</a-select-option>
             </a-select>
             <div v-if="sourceHint" class="hint">{{ sourceHint }}</div>
-            <div class="hint">镜像站仅收录部分软件（未收录的源会置灰）；GitHub 类发布走加速通道，直连失败可在「已安装 → 下载源」配置自定义加速地址</div>
+            <div class="hint">镜像站仅收录部分软件（未收录的源会置灰）；GitHub 类发布走加速通道，直连失败可在「应用源 → GitHub 加速」配置自定义加速地址</div>
           </a-form-item>
         </div>
         <div v-if="cur?.kind === 'package'" class="wm-form-sec">
