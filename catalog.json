@@ -58,6 +58,20 @@
         "args": ["-l", ":{{web_port}}", "-f", "{{interval}}"],
         "env": { "HOME": "/root" }
       }
+    },
+    {
+      "key": "bind-dns-panel",
+      "name": "BIND DNS 运维面板",
+      "desc": "BIND 集中运维后台（Node.js 22 + Fastify + Vue3）：域名/解析记录/DNSSEC/主备节点/监控告警。调用仓库官方安装器部署到 /opt/bind-panel（systemd 单元 bind-panel，默认端口 16723），装后商店「登录信息」直接查看地址与账号；防火墙需放行端口；卸载应用不删服务，服务器侧可用仓库自带 uninstall.sh。",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "网络",
+      "icon": "🧭",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/bind-dns-panel.sh",
+      "params": [
+        { "key": "port", "label": "面板端口", "def": "16723", "required": true },
+        { "key": "admin_pass", "label": "管理员密码（留空自动生成）", "def": "" }
+      ]
     }
   ]
 }
