@@ -14,6 +14,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -102,8 +103,7 @@ fun ServersScreen(onEnter: (ServerInfo) -> Unit, onAdd: () -> Unit, onScan: () -
         Box(
             Modifier
                 .fillMaxWidth()
-                .background(HeroBrush)
-                .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 26.dp),
+                .background(HeroBrush).statusBarsPadding()                .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 26.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -127,22 +127,18 @@ fun ServersScreen(onEnter: (ServerInfo) -> Unit, onAdd: () -> Unit, onScan: () -
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(servers, key = { it.host }) { s ->
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                        modifier = Modifier.fillMaxWidth().clickable { onEnter(s) },
-                    ) {
+                    BankCard(Modifier.clickable { onEnter(s) }) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(s.name.ifBlank { s.host }, fontWeight = FontWeight.SemiBold)
                                 Text(s.host, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.Key, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    StatusDot(if (ServerStore.token(s.host) != null) OkGreen else IdleGray, 6.dp)
+                                    Spacer(Modifier.width(5.dp))
                                     Text(
-                                        if (ServerStore.token(s.host) != null) " 已登录" else " 未登录（点击后登录）",
+                                        if (ServerStore.token(s.host) != null) "已登录" else "未登录 · 点击后登录",
                                         fontSize = 12.sp,
-                                        color = if (ServerStore.token(s.host) != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (ServerStore.token(s.host) != null) OkGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
@@ -197,9 +193,7 @@ fun AddServerScreen(onDone: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
 
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("手动添加服务器", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("面板地址形如 https://IP:端口；入口码见安装完成提示或 Web 登录页地址 /s/<入口码>", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    BankAuthPage("手动添加服务器", "面板地址形如 https://IP:端口；入口码见安装完成提示或 Web 登录页地址 /s/<入口码>") {
         OutlinedTextField(host, { host = it }, label = { Text("面板地址") }, placeholder = { Text("https://IP:端口，如 https://1.2.3.4:27958") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(entrance, { entrance = it }, label = { Text("安全入口码") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(name, { name = it }, label = { Text("备注名（可选）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -219,6 +213,7 @@ fun AddServerScreen(onDone: () -> Unit) {
                 onDone()
             },
             modifier = Modifier.fillMaxWidth(),
+            colors = BankPrimaryButtonColors(),
         ) { Text("保存") }
         OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("取消") }
     }
@@ -358,14 +353,10 @@ fun LoginScreen(server: ServerInfo, qrKey: String, onLoggedIn: (ServerInfo) -> U
     var err by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
 
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("登录 ${server.name.ifBlank { server.host }}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(
-            "入口码 ${server.entrance}",
-            fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    BankAuthPage(
+        title = "登录 ${server.name.ifBlank { server.host }}",
+        subtitle = "入口码 ${server.entrance}",
+    ) {
         OutlinedTextField(user, { user = it }, label = { Text("用户名") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(
             pass, { pass = it },
@@ -447,7 +438,7 @@ fun QrApproveScreen(server: ServerInfo, key: String, onDone: () -> Unit) {
     var err by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        BankCard {
             Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Outlined.Shield, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(12.dp))

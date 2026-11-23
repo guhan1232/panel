@@ -12,6 +12,7 @@ import androidx.biometric.BiometricManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -144,8 +145,7 @@ fun MeScreen(server: ServerInfo) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .background(PanelBrandBrush)
-                    .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp),
+                    .background(PanelBrandBrush)                    .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp),
             ) {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -370,16 +370,12 @@ private fun DevicesDialog(server: ServerInfo, onDismiss: () -> Unit) {
                     Text("共 ${list.size} 个在线会话，点击可踢出", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LazyColumn(Modifier.height(280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(list, key = { it.id }) { s ->
-                            Card(
-                                shape = RoundedCornerShape(10.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                                modifier = Modifier.fillMaxWidth().clickable(enabled = !s.current) {
-                                    scope.launch {
-                                        apiGuard(onError = {}) { Api.revokeSession(clientFor(server), s.id) }
-                                        reload++
-                                    }
-                                },
-                            ) {
+                            BankCard(Modifier.clickable(enabled = !s.current) {
+                                scope.launch {
+                                    apiGuard(onError = {}) { Api.revokeSession(clientFor(server), s.id) }
+                                    reload++
+                                }
+                            }) {
                                 Column(Modifier.padding(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
@@ -439,9 +435,8 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
             TextButton(onClick = onClose) { Text("关闭") }
         }
         ErrorBanner(err)
-        TabRow(selectedTabIndex = tab) {
-            Tab(tab == 0, onClick = { tab = 0 }, text = { Text("告警规则") })
-            Tab(tab == 1, onClick = { tab = 1 }, text = { Text("触发历史") })
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Segmented(listOf("告警规则", "触发历史"), tab, onSelect = { tab = it })
         }
         if (tab == 0) {
             Row(

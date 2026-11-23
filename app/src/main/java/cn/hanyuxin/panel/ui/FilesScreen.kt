@@ -145,13 +145,9 @@ fun FilesScreen(server: ServerInfo) {
             l.items.isEmpty() -> EmptyView("空目录")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(l.items, key = { it.path }) { e ->
-                    Card(
-                        shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            if (e.is_dir) path = e.path else menuFor = e
-                        },
-                    ) {
+                    BankCard(Modifier.clickable {
+                        if (e.is_dir) path = e.path else menuFor = e
+                    }) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 if (e.is_dir) Icons.Outlined.Folder else Icons.Outlined.Description, null,

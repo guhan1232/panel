@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -82,20 +83,13 @@ fun SettingsScreen(server: ServerInfo) {
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("系统设置", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = { Router.pop() }) { Icon(Icons.Outlined.ArrowBack, "返回") }
-                },
-            )
-        },
-    ) { pad ->
-        Column(
-            Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        BankPageHeader(title = "系统设置", subtitle = "面板身份 / 密码 / API Token", trailing = {
+            IconButton(onClick = { Router.pop() }) { Icon(Icons.Outlined.ArrowBack, "返回") }
+        })
             snackbarHost.value?.let {
                 Text(it, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
             }
@@ -210,5 +204,4 @@ fun SettingsScreen(server: ServerInfo) {
                 }
             }
         }
-    }
 }

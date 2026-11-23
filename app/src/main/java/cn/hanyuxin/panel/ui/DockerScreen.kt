@@ -136,10 +136,7 @@ fun DockerScreen(server: ServerInfo) {
         if (ov != null && !ov.installed) {
             // 未安装：引导卡
             Column(Modifier.padding(horizontal = 16.dp)) {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
+                BankCard {
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 30.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -300,11 +297,7 @@ private fun ContainerCard(
     val running = state == "running"
     val stColor = if (running) OkGreen else IdleGray
     val ports = jstr(m, "Ports").split(',').map { it.trim() }.filter { it.isNotBlank() }
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier.fillMaxWidth().clickable { onViewLogs(name) },
-    ) {
+    BankCard(Modifier.clickable { onViewLogs(name) }) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusDot(stColor, 9.dp)
@@ -349,11 +342,7 @@ private fun ContainerCard(
 /** 镜像卡：仓库名（mono）+ tag/大小胶囊。 */
 @Composable
 private fun ImageCard(m: Map<String, JsonElement>) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    BankCard {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(

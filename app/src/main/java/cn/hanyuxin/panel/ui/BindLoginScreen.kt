@@ -1,16 +1,11 @@
 // BindLoginScreen.kt —— 绑定码扫码后的免密登录执行页：自动 bind-login → 进入主界面。
 package cn.hanyuxin.panel.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,16 +14,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.hanyuxin.panel.data.Api
 import cn.hanyuxin.panel.data.ApiException
 import cn.hanyuxin.panel.data.ServerInfo
 import cn.hanyuxin.panel.data.ServerStore
-import cn.hanyuxin.panel.ui.Session
 import cn.hanyuxin.panel.data.clientFor
 import kotlinx.coroutines.launch
 import android.os.Build
@@ -39,7 +31,6 @@ fun BindLoginScreen(server: ServerInfo, bindKey: String, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var phase by remember { mutableStateOf("正在绑定…") }
     var err by remember { mutableStateOf<String?>(null) }
-    var done by remember { mutableStateOf(false) }
 
     suspend fun runBind() {
         scope.launch {
@@ -60,24 +51,18 @@ fun BindLoginScreen(server: ServerInfo, bindKey: String, onClose: () -> Unit) {
 
     LaunchedEffect(Unit) { runBind() }
 
-    Column(
-        Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text("绑定 APP", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(10.dp))
-        Text(server.host, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 13.sp)
-        Spacer(Modifier.height(20.dp))
+    BankAuthPage("绑定 APP", server.host) {
+        Text(phase, fontSize = 14.sp, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant)
         if (err == null) {
-            CircularProgressIndicator()
-            Spacer(Modifier.height(12.dp))
-            Text(phase, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
         } else {
-            Text(err!!, color = MaterialTheme.colorScheme.error)
-            Spacer(Modifier.height(12.dp))
-            Button(onClick = { err = null; scope.launch { runBind() } }) { Text("重试") }
-            Button(onClick = onClose) { Text("取消") }
+            ErrorBanner(err)
+            Button(
+                onClick = { err = null; scope.launch { runBind() } },
+                colors = BankPrimaryButtonColors(),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("重试") }
+            OutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("取消") }
         }
     }
 }

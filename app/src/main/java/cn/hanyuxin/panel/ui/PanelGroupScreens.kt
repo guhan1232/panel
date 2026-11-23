@@ -80,12 +80,7 @@ private fun PageScaffold(title: String, content: @Composable () -> Unit) {
 
 @Composable
 internal fun StatusPill(text: String, tint: Color) {
-    Text(
-        text, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = tint,
-        modifier = Modifier
-            .background(tint.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    )
+    BankTagChip(text, tint)
 }
 
 // ================= 审计日志 =================
@@ -122,9 +117,8 @@ fun AuditScreen(server: ServerInfo) {
     LaunchedEffect(tab, page) { load() }
 
     PageScaffold("审计日志") {
-        TabRow(selectedTabIndex = tab) {
-            Tab(tab == 0, onClick = { tab = 0; page = 1; items = emptyList() }, text = { Text("操作日志") })
-            Tab(tab == 1, onClick = { tab = 1; page = 1; items = emptyList() }, text = { Text("终端命令") })
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Segmented(listOf("操作日志", "终端命令"), tab, onSelect = { tab = it; page = 1; items = emptyList() })
         }
         ErrorBanner(err)
         if (tab == 0) {

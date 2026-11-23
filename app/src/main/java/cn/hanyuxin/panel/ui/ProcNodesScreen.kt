@@ -100,7 +100,7 @@ fun ProcScreen(server: ServerInfo) {
                 list.isEmpty() -> EmptyView("无进程数据")
                 else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(list, key = { it.pid }) { p ->
-                        Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        BankCard {
                             Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("${p.name} (${p.pid})", fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
@@ -119,7 +119,7 @@ fun ProcScreen(server: ServerInfo) {
                 list.isEmpty() -> EmptyView("无服务数据")
                 else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(list) { s ->
-                        Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        BankCard {
                             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
@@ -194,7 +194,7 @@ fun NodesScreen(server: ServerInfo) {
             list.isEmpty() -> EmptyView("没有节点；新增节点请用 Web 端")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(list, key = { it.id }) { n ->
-                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    BankCard {
                         Column(Modifier.padding(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(n.name.ifBlank { n.hostname }, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))

@@ -2,6 +2,7 @@
 package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,12 +51,9 @@ import androidx.compose.ui.unit.sp
 /** 通用圆角卡片。 */
 @Composable
 fun PanelCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        content = { Column(Modifier.padding(16.dp)) { content() } },
-    )
+    BankCard(modifier) {
+        Column(Modifier.padding(16.dp)) { content() }
+    }
 }
 
 /** 指标卡：图标 + 标签 + 大数值 + 副信息。 */
@@ -124,12 +122,7 @@ fun NetChart(recv: List<Double>, sent: List<Double>, modifier: Modifier = Modifi
 
 @Composable
 fun EmptyView(text: String) {
-    Column(
-        Modifier.fillMaxWidth().padding(40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-    }
+    BankEmptyView(text)
 }
 
 @Composable
@@ -139,7 +132,10 @@ fun ErrorBanner(text: String?) {
         text,
         color = MaterialTheme.colorScheme.error,
         fontSize = 13.sp,
-        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f), RoundedCornerShape(8.dp)).padding(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
     )
 }
 
@@ -188,12 +184,12 @@ fun IconBadge(
     icon: ImageVector,
     tint: Color,
     modifier: Modifier = Modifier,
-    container: Color = tint.copy(alpha = 0.14f),
+    container: Color = tint.copy(alpha = 0.10f),
     badge: Dp = 38.dp,
     iconSize: Dp = 20.dp,
 ) {
     Box(
-        modifier = modifier.size(badge).background(container, RoundedCornerShape(11.dp)),
+        modifier = modifier.size(badge).background(container, RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
@@ -214,11 +210,7 @@ fun SectionLabel(text: String) {
 /** 设置分组卡：行自带水平内边距，行间用 GroupDivider 分隔。 */
 @Composable
 fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier,
-    ) {
+    BankCard {
         Column(Modifier.padding(vertical = 4.dp), content = content)
     }
 }
@@ -250,7 +242,7 @@ fun SettingsRow(
         Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconBadge(icon, tint)
@@ -258,12 +250,12 @@ fun SettingsRow(
         Column(Modifier.weight(1f)) {
             Text(
                 title,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
             )
             if (sub.isNotBlank()) {
-                Text(sub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                Text(sub, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
             }
         }
         if (trailing != null) {
@@ -321,7 +313,9 @@ fun SearchField(value: String, onValueChange: (String) -> Unit, hint: String, mo
     Row(
         modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .border(0.7.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -354,35 +348,13 @@ fun SearchField(value: String, onValueChange: (String) -> Unit, hint: String, mo
 /** 金融分组条标题（左侧金竖条 + 加粗标题，Me/设置页小节用）。 */
 @Composable
 fun SectionBarLabel(text: String) {
-    Row(
-        Modifier.padding(start = 6.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .width(3.dp)
-                .height(13.dp)
-                .background(BrandGold, RoundedCornerShape(1.5.dp)),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(text, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-    }
+    BankSectionHeader(title = text, modifier = Modifier.padding(bottom = 3.dp))
 }
 
 /** 金融二级页统一页头：大标题 + 副标题（+右侧动作）。 */
 @Composable
 fun PageHeader(title: String, subtitle: String? = null, trailing: (@Composable () -> Unit)? = null) {
-    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            trailing?.invoke()
-        }
-        if (!subtitle.isNullOrBlank()) {
-            Spacer(Modifier.height(3.dp))
-            Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+    BankPageHeader(title, subtitle, trailing)
 }
 
 /** 金融列表行：图标徽章 + 标题/副标题 + 右侧状态/操作；onClick 整行可点。 */
@@ -459,17 +431,7 @@ fun StatusDot(color: Color, size: Dp = 8.dp) {
 /** 小标签胶囊（元信息/状态）。 */
 @Composable
 fun TagChip(text: String, tint: Color, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.Medium,
-        color = tint,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .background(tint.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    )
+    BankTagChip(text, tint, modifier)
 }
 
 /** 深色代码块卡片（日志/命令输出）。 */
