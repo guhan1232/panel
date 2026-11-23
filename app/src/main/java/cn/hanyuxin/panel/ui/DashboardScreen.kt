@@ -27,15 +27,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Campaign
-import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -71,9 +66,6 @@ internal val HeroBrush = Brush.verticalGradient(listOf(Color(0xFFB8863B), Color(
 private val TrackGray = Color(0xFFF0EEE8)
 private val Hairline = Color(0xFFEFEBE2)
 private val LabelGray = Color(0xFF857E70)
-
-/** 快接宫格项。 */
-private data class QuickItem(val title: String, val icon: ImageVector, val tint: Color, val route: Router.Route)
 
 /** 使用率色阶：低=绿 / 中=琥珀 / 高=红。 */
 private fun tierColor(p: Float): Color = when {
@@ -207,18 +199,6 @@ fun DashboardScreen(server: ServerInfo) {
     val disk = d?.disks?.firstOrNull()
     val uptimeDays = (d?.host?.uptime ?: 0) / 86400
 
-    // 快接宫格（对应银行首页「账户/转账/无卡取现/信用卡」位）
-    val quickItems = listOf(
-        QuickItem("网站", Icons.Outlined.Language, BrandBlue, Router.Route.Sites(server)),
-        QuickItem("数据库", Icons.Outlined.Storage, InfoSky, Router.Route.Databases(server)),
-        QuickItem("软件商店", Icons.Outlined.Extension, BrandGold, Router.Route.AppStore(server)),
-        QuickItem("Docker", Icons.Outlined.Cloud, OkGreen, Router.Route.Docker(server)),
-        QuickItem("终端", Icons.Outlined.Terminal, BrandBlueDeep, Router.Route.Terminal(server)),
-        QuickItem("计划任务", Icons.Outlined.Schedule, BrandBlue, Router.Route.Cron(server)),
-        QuickItem("防火墙", Icons.Outlined.Security, DangerRed, Router.Route.Firewall(server)),
-        QuickItem("SSL 证书", Icons.Outlined.VpnKey, BrandGold, Router.Route.Certs(server)),
-    )
-
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (d == null) {
@@ -303,50 +283,41 @@ fun DashboardScreen(server: ServerInfo) {
                             "内存占用 ${pct(cur?.mem_pct ?: 0.0)} · CPU ${pct(cur?.cpu ?: 0.0)} · 负载 ${String.format("%.2f", cur?.load1 ?: 0.0)}",
                             color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp,
                         )
+                        Spacer(Modifier.height(12.dp))
+                        // 头卡内两大功能位（华夏头卡「账户/转账」式）：网站管理 + 软件商店
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .clickable { Router.push(Router.Route.Sites(server)) }
+                                    .padding(vertical = 13.dp),
+                            ) {
+                                Icon(Icons.Outlined.Language, null, tint = Color.White, modifier = Modifier.size(30.dp))
+                                Spacer(Modifier.height(6.dp))
+                                Text("网站管理", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .clickable { Router.push(Router.Route.AppStore(server)) }
+                                    .padding(vertical = 13.dp),
+                            ) {
+                                Icon(Icons.Outlined.Extension, null, tint = Color.White, modifier = Modifier.size(30.dp))
+                                Spacer(Modifier.height(6.dp))
+                                Text("软件商店", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         Spacer(Modifier.height(14.dp))
-                    }
-                }
-            }
-
-            // ---- ② 快接宫格（4 列白卡，2 行）----
-            item {
-                Column(Modifier.padding(horizontal = 14.dp)) {
-                    PanelCard {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                        ) {
-                            quickItems.take(4).forEach { qi ->
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier
-                                        .clickable { Router.push(qi.route) }
-                                        .padding(vertical = 6.dp),
-                                ) {
-                                    IconBadge(qi.icon, qi.tint, badge = 40.dp, iconSize = 21.dp)
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(qi.title, fontSize = 12.sp, textAlign = TextAlign.Center, maxLines = 1)
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                        ) {
-                            quickItems.drop(4).forEach { qi ->
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier
-                                        .clickable { Router.push(qi.route) }
-                                        .padding(vertical = 6.dp),
-                                ) {
-                                    IconBadge(qi.icon, qi.tint, badge = 40.dp, iconSize = 21.dp)
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(qi.title, fontSize = 12.sp, textAlign = TextAlign.Center, maxLines = 1)
-                                }
-                            }
-                        }
                     }
                 }
             }
