@@ -1,6 +1,7 @@
 // FirewallCertsScreen.kt —— 防火墙（状态/规则增删/同步/防扫描）+ SSL 证书（列表/删除/上传 PEM/HTTP-01 申请）。
 package cn.hanyuxin.panel.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.outlined.VpnKey
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
@@ -76,10 +79,9 @@ fun FirewallScreen(server: ServerInfo) {
         apiGuard(onError = { err = it.message }) { Api.fwRules(clientFor(server)) }?.let { rules = it }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("防火墙", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        PageHeader("防火墙", "端口规则与防扫描") {
+            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         status?.let { s ->
             PanelCard(Modifier.padding(bottom = 10.dp)) {
@@ -103,30 +105,25 @@ fun FirewallScreen(server: ServerInfo) {
             ActionChip("添加规则", busy) { addOpen = true; ports = ""; source = ""; remark = "" }
             ActionChip("同步到系统", busy) { act { Api.fwSync(clientFor(server)) } }
         }
-        ErrorBanner(err)
+        Column(Modifier.padding(horizontal = 14.dp)) { ErrorBanner(err) }
         val list = rules
         when {
             list == null -> LoadingView()
             list.isEmpty() -> EmptyView("没有规则")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(list, key = { it.id }) { r ->
-                    Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("${r.protocol.uppercase()} ${r.ports}", fontWeight = FontWeight.SemiBold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-                                    Text(
-                                        if (r.action == "accept") "放行" else "拒绝",
-                                        fontSize = 11.sp,
-                                        color = if (r.action == "accept") OkGreen else MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                                Text(
-                                    listOfNotNull(r.source.takeIf { it.isNotBlank() }, r.remark.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { "入站" },
-                                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            ActionChip("删除", busy, danger = true) { confirmDel = r }
+                    Column(Modifier.padding(horizontal = 14.dp)) {
+                        PanelCard {
+                            FinListRow(
+                                Icons.Outlined.Security, if (r.action == "accept") OkGreen else DangerRed,
+                                "${r.protocol.uppercase()} ${r.ports}",
+                                listOfNotNull(
+                                    if (r.action == "accept") "放行" else "拒绝",
+                                    r.source.takeIf { it.isNotBlank() },
+                                    r.remark.takeIf { it.isNotBlank() },
+                                ).joinToString(" · ").ifBlank { "入站" },
+                                trailing = { ActionChip("删除", busy, danger = true) { confirmDel = r } },
+                            )
                         }
                     }
                 }
@@ -208,37 +205,30 @@ fun CertsScreen(server: ServerInfo) {
         apiGuard(onError = { err = it.message }) { Api.certs(clientFor(server)) }?.let { certs = it }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("SSL 证书", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        PageHeader("SSL 证书", "Let's Encrypt HTTP-01 · 剩余 <30 天自动续期") {
+            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-            ActionChip("申请证书", busy) { issueOpen = true; issueOut = null }
+        Column(Modifier.padding(horizontal = 14.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                ActionChip("申请证书", busy) { issueOpen = true; issueOut = null }
+            }
+            ErrorBanner(err)
         }
-        Text("Let's Encrypt HTTP-01 验证；证书剩余 <30 天面板自动续期", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
-        ErrorBanner(err)
         val list = certs
         when {
             list == null -> LoadingView()
             list.isEmpty() -> EmptyView("没有证书")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(list, key = { it.domain }) { c ->
-                    Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(c.domain, fontWeight = FontWeight.SemiBold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-                                Text(
-                                    "到期 ${c.not_after.take(10)} · 剩 ${c.days_left} 天 · ${if (c.source == "acme") "ACME" else "上传"}",
-                                    fontSize = 11.sp,
-                                    color = when {
-                                        c.days_left <= 30 -> MaterialTheme.colorScheme.error
-                                        c.days_left <= 60 -> WarnAmber
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            }
-                            ActionChip("删除", busy, danger = true) { confirmDel = c }
+                    Column(Modifier.padding(horizontal = 14.dp)) {
+                        PanelCard {
+                            FinListRow(
+                                Icons.Outlined.VpnKey, BrandGold,
+                                c.domain,
+                                "到期 ${c.not_after.take(10)} · 剩 ${c.days_left} 天 · ${if (c.source == "acme") "ACME" else "上传"}",
+                                trailing = { ActionChip("删除", busy, danger = true) { confirmDel = c } },
+                            )
                         }
                     }
                 }

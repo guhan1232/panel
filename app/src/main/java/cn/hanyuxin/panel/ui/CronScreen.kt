@@ -1,6 +1,7 @@
 // CronScreen.kt —— 计划任务：列表 + 启停 + 立即执行 + 删除 + 执行日志 + 新建 shell 任务。
 package cn.hanyuxin.panel.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
@@ -80,13 +82,14 @@ fun CronScreen(server: ServerInfo) {
         apiGuard(onError = { err = it.message }) { Api.tasks(clientFor(server)) }?.let { tasks = it }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("计划任务", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        PageHeader("计划任务", "定时脚本与备份") {
+            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-            ActionChip("新建脚本任务", busy) { createOpen = true }
+        Column(Modifier.padding(horizontal = 14.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                ActionChip("新建脚本任务", busy) { createOpen = true }
+            }
         }
         ErrorBanner(err)
         val list = tasks
@@ -95,15 +98,19 @@ fun CronScreen(server: ServerInfo) {
             list.isEmpty() -> EmptyView("没有计划任务")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(list, key = { it.id }) { t ->
-                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Column(Modifier.padding(14.dp)) {
+                    Column(Modifier.padding(horizontal = 14.dp)) {
+                        PanelCard {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconBadge(
+                                    Icons.Outlined.Schedule, BrandBlue,
+                                )
+                                Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f).clickable {
                                     act {
                                         apiGuard(onError = { err = it.message }) { Api.taskLogs(clientFor(server), t.id) }?.let { logs = t to it }
                                     }
                                 }) {
-                                    Text(t.name, fontWeight = FontWeight.SemiBold)
+                                    Text(t.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                                     Text(
                                         "${TASK_TYPES[t.type] ?: t.type} · ${t.spec}",
                                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace,
@@ -120,6 +127,11 @@ fun CronScreen(server: ServerInfo) {
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ActionChip("日志", busy) {
+                                    act {
+                                        apiGuard(onError = { err = it.message }) { Api.taskLogs(clientFor(server), t.id) }?.let { logs = t to it }
+                                    }
+                                }
                                 ActionChip("执行", busy) { act { Api.taskRun(clientFor(server), t.id) } }
                                 ActionChip("删除", busy, danger = true) { confirmDel = t }
                             }

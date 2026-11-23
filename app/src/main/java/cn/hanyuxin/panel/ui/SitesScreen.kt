@@ -2,6 +2,7 @@
 package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -59,10 +61,9 @@ fun SitesScreen(server: ServerInfo) {
         apiGuard(onError = { err = it.message ?: "加载失败" }) { Api.sites(clientFor(server)) }?.let { sites = it; err = null }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("网站", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        PageHeader("网站", "站点与反向代理 · 共 ${sites?.filterNot { it.system }?.size ?: 0} 个") {
+            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         ErrorBanner(err)
         val list = sites
@@ -71,35 +72,36 @@ fun SitesScreen(server: ServerInfo) {
             list.isEmpty() -> EmptyView("还没有网站，创建站点请用 Web 端")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(list.filterNot { it.system }, key = { it.id }) { s ->
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier.fillMaxWidth().clickable { detail = s },
-                    ) {
-                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(s.name, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    (s.domains.ifBlank { s.upstream.ifBlank { s.root } }).take(60),
-                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (toggling == s.id) {
-                                CircularProgressIndicator(Modifier.height(20.dp).width(20.dp), strokeWidth = 2.dp)
-                            } else {
-                                Switch(
-                                    checked = s.enabled,
-                                    onCheckedChange = {
-                                        toggling = s.id
-                                        scope.launch {
-                                            apiGuard(onError = { err = it.message }) { Api.toggleSite(clientFor(server), s.id) }?.let {
-                                                reload++
-                                            }
-                                            toggling = null
+                    Column(Modifier.padding(horizontal = 14.dp)) {
+                        PanelCard {
+                            FinListRow(
+                                Icons.Outlined.Language, BrandBlue,
+                                s.name,
+                                (s.domains.ifBlank { s.upstream.ifBlank { s.root } }).take(60),
+                                trailing = {
+                                    if (toggling == s.id) {
+                                        CircularProgressIndicator(Modifier.height(20.dp).width(20.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            StatusDot(if (s.enabled) OkGreen else IdleGray, 7.dp)
+                                            Spacer(Modifier.height(3.dp))
+                                            Switch(
+                                                checked = s.enabled,
+                                                onCheckedChange = {
+                                                    toggling = s.id
+                                                    scope.launch {
+                                                        apiGuard(onError = { err = it.message }) { Api.toggleSite(clientFor(server), s.id) }?.let {
+                                                            reload++
+                                                        }
+                                                        toggling = null
+                                                    }
+                                                },
+                                            )
                                         }
-                                    },
-                                )
-                            }
+                                    }
+                                },
+                                onClick = { detail = s },
+                            )
                         }
                     }
                 }

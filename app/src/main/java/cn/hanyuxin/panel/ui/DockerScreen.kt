@@ -106,26 +106,21 @@ fun DockerScreen(server: ServerInfo) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Docker 管理", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    overview?.let { o ->
-                        val ver = jstr(o.version, "Version")
-                        Text(
-                            when {
-                                !o.installed -> "引擎未安装"
-                                ver.isBlank() -> "运行 ${o.running} · 已停止 ${o.stopped} · 镜像 ${o.images}"
-                                else -> "引擎 $ver · 运行 ${o.running} · 已停止 ${o.stopped} · 镜像 ${o.images}"
-                            },
-                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        PageHeader(
+            "Docker",
+            overview?.let { o ->
+                if (!o.installed) "引擎未安装"
+                else {
+                    val ver = jstr(o.version, "Version")
+                    if (ver.isBlank()) "容器 / 镜像管理 · 运行 ${o.running} · 停止 ${o.stopped} · 镜像 ${o.images}"
+                    else "引擎 $ver · 运行 ${o.running} · 停止 ${o.stopped} · 镜像 ${o.images}"
                 }
-                IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
-            }
+            } ?: "容器 / 镜像管理",
+        ) {
+            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Column(Modifier.padding(horizontal = 14.dp)) {
             if (busy) {
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth().padding(top = 2.dp).height(2.dp),
@@ -133,7 +128,6 @@ fun DockerScreen(server: ServerInfo) {
                     trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 )
             }
-            Spacer(Modifier.height(10.dp))
             ErrorBanner(err)
             Spacer(Modifier.height(4.dp))
         }
@@ -178,12 +172,16 @@ fun DockerScreen(server: ServerInfo) {
             }
         } else {
             // 概览统计 + 分段器 + 搜索
-            Column(Modifier.padding(horizontal = 16.dp)) {
+            Column(Modifier.padding(horizontal = 14.dp)) {
                 ov?.let { o ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatTile("运行中", o.running.toString(), OkGreen, Modifier.weight(1f))
-                        StatTile("已停止", o.stopped.toString(), IdleGray, Modifier.weight(1f))
-                        StatTile("镜像", o.images.toString(), SkyBlue, Modifier.weight(1f))
+                    PanelCard {
+                        FinStatBar(
+                            listOf(
+                                Triple(o.running.toString(), "运行中", OkGreen),
+                                Triple(o.stopped.toString(), "已停止", IdleGray),
+                                Triple(o.images.toString(), "镜像", InfoSky),
+                            ),
+                        )
                     }
                     Spacer(Modifier.height(10.dp))
                 }
@@ -285,26 +283,6 @@ fun DockerScreen(server: ServerInfo) {
             },
             dismissButton = { TextButton(onClick = { pullOpen = false }) { Text("关闭") } },
         )
-    }
-}
-
-/** 概览小统计块：数值 + 标签 + 状态点。 */
-@Composable
-private fun StatTile(label: String, value: String, tint: Color, modifier: Modifier = Modifier) {
-    Card(
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusDot(tint, 7.dp)
-                Spacer(Modifier.width(6.dp))
-                Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = tint)
-        }
     }
 }
 

@@ -2,6 +2,7 @@
 package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -88,48 +91,66 @@ fun DatabaseScreen(server: ServerInfo) {
     }
 
     val installed = if (engine == "mysql") status?.mysql?.installed else status?.pg?.installed
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("数据库", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        PageHeader(
+            "数据库",
+            if (installed == true) "MySQL / PostgreSQL · 已就绪" else "MySQL / PostgreSQL",
+        ) {
+            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("mysql" to "MySQL", "pg" to "PostgreSQL").forEach { (k, label) ->
-                FilterChip(selected = engine == k, onClick = { engine = k; databases = null }, label = { Text(label) })
+        Column(Modifier.padding(horizontal = 14.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("mysql" to "MySQL", "pg" to "PostgreSQL").forEach { (k, label) ->
+                    FilterChip(selected = engine == k, onClick = { engine = k; databases = null }, label = { Text(label) })
+                }
             }
-        }
-        Spacer(Modifier.height(8.dp))
-        ErrorBanner(err)
-        if (installed == false) {
-            EmptyView("${if (engine == "mysql") "MySQL/MariaDB" else "PostgreSQL"} 未安装，请在软件商店安装")
-            return@Column
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            ActionChip("创建数据库", busy) { createDb = true }
-            ActionChip("创建用户", busy) { createUser = true }
+            Spacer(Modifier.height(8.dp))
+            ErrorBanner(err)
+            if (installed == false) {
+                EmptyView("${if (engine == "mysql") "MySQL/MariaDB" else "PostgreSQL"} 未安装，请在软件商店安装")
+                return@Column
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                ActionChip("创建数据库", busy) { createDb = true }
+                ActionChip("创建用户", busy) { createUser = true }
+            }
         }
         val dbs = databases
         when {
             dbs == null -> LoadingView()
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(dbs) { name ->
-                    Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(name, fontWeight = FontWeight.SemiBold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, modifier = Modifier.weight(1f))
-                            ActionChip("删除", busy, danger = true) { confirmDel = name to true }
+                    Column(Modifier.padding(horizontal = 14.dp)) {
+                        PanelCard {
+                            FinListRow(
+                                Icons.Outlined.Storage, InfoSky,
+                                name,
+                                "数据库",
+                                trailing = { ActionChip("删除", busy, danger = true) { confirmDel = name to true } },
+                            )
                         }
                     }
                 }
                 if (users.isNotEmpty()) {
                     item {
-                        Text("用户（点授权把库授权给该用户）", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+                        Column(Modifier.padding(horizontal = 14.dp)) {
+                            SectionBarLabel("用户")
+                        }
                     }
                     items(users) { u ->
-                        Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(u, fontWeight = FontWeight.SemiBold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, modifier = Modifier.weight(1f))
-                                ActionChip("授权", busy) { grantUser = u; grantDb = "" }
-                                ActionChip("删除", busy, danger = true) { confirmDel = u to false }
+                        Column(Modifier.padding(horizontal = 14.dp)) {
+                            PanelCard {
+                                FinListRow(
+                                    Icons.Outlined.People, BrandGold,
+                                    u,
+                                    "数据库用户",
+                                    trailing = {
+                                        Row {
+                                            ActionChip("授权", busy) { grantUser = u; grantDb = "" }
+                                            ActionChip("删除", busy, danger = true) { confirmDel = u to false }
+                                        }
+                                    },
+                                )
                             }
                         }
                     }

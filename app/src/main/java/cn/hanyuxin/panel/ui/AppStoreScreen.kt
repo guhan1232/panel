@@ -69,19 +69,13 @@ fun AppStoreScreen(server: ServerInfo) {
     var tab by remember { mutableIntStateOf(0) }
     var reload by remember { mutableIntStateOf(0) }
 
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("软件商店", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("应用模板一键安装 · 已装应用统一管理", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
-            }
-            Spacer(Modifier.height(10.dp))
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        PageHeader("软件商店", "应用模板一键安装 · 已装应用统一管理") {
+            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Column(Modifier.padding(horizontal = 14.dp)) {
             Segmented(listOf("应用模板", "已安装"), tab, onSelect = { tab = it })
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
         }
         if (tab == 0) TemplatesTab(server, reload) else InstalledTab(server, reload, onReload = { reload++ })
     }
@@ -116,8 +110,8 @@ private fun TemplatesTab(server: ServerInfo, reload: Int) {
         apiGuard(onError = { err = it.message }) { Api.templates(clientFor(server)) }?.let { templates = it; err = null }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        SearchField(query, { query = it }, "搜索模板名称 / 类别")
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(horizontal = 14.dp)) { SearchField(query, { query = it }, "搜索模板名称 / 类别") }
         Spacer(Modifier.height(8.dp))
         ErrorBanner(err)
         val list = templates
@@ -138,49 +132,27 @@ private fun TemplatesTab(server: ServerInfo, reload: Int) {
                             Text(
                                 "共 ${filtered.size} 个模板",
                                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp),
                             )
                         }
                         items(filtered, key = { it.key }) { t ->
-                            Card(
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                modifier = Modifier.fillMaxWidth().clickable { installing = t },
-                            ) {
-                                Column(Modifier.padding(14.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconBadge(kindIcon(t.kind), kindTint(t.kind), badge = 40.dp, iconSize = 21.dp)
-                                        Spacer(Modifier.width(11.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(t.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                            Text(
-                                                t.desc,
-                                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        ) {
-                                            TagChip(t.kind.ifBlank { "app" }, kindTint(t.kind))
-                                            TagChip(t.default_version.ifBlank { "默认版本" }, SkyBlue)
-                                        }
-                                        Button(
-                                            onClick = { installing = t },
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 5.dp),
-                                        ) {
-                                            Text("安装", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                        }
-                                    }
+                            Column(Modifier.padding(horizontal = 14.dp)) {
+                                PanelCard {
+                                    FinListRow(
+                                        kindIcon(t.kind), kindTint(t.kind),
+                                        t.name,
+                                        listOfNotNull(t.desc.takeIf { it.isNotBlank() }, t.default_version.ifBlank { null }).joinToString(" · "),
+                                        trailing = {
+                                            Button(
+                                                onClick = { installing = t },
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 5.dp),
+                                            ) {
+                                                Text("安装", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        },
+                                        onClick = { installing = t },
+                                    )
                                 }
                             }
                         }
@@ -258,8 +230,8 @@ private fun InstalledTab(server: ServerInfo, reload: Int, onReload: () -> Unit) 
         apiGuard(onError = { err = it.message }) { Api.installedApps(clientFor(server)) }?.let { apps = it; err = null }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        ErrorBanner(err)
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(horizontal = 14.dp)) { ErrorBanner(err) }
         val list = apps
         when {
             list == null -> LoadingView()
@@ -269,74 +241,59 @@ private fun InstalledTab(server: ServerInfo, reload: Int, onReload: () -> Unit) 
                     Text(
                         "已安装 ${list.size} 个应用",
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 14.dp),
                     )
                 }
                 items(list, key = { it.id }) { a ->
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconBadge(kindIcon(a.kind), kindTint(a.kind), badge = 40.dp, iconSize = 21.dp)
-                                Spacer(Modifier.width(11.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(dispName(a), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                        if (a.tool) TagChip("工具", Slate)
-                                    }
-                                    val meta = listOfNotNull(a.app_key, a.kind, a.version.takeIf { it.isNotBlank() }).joinToString(" · ")
-                                    if (meta.isNotBlank()) {
-                                        Text(
-                                            meta,
-                                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (busyId == a.id) {
-                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                } else {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            busyId = a.id
-                                            scope.launch {
-                                                runCatching { Api.upgradeApp(clientFor(server), a.id) }
-                                                    .onSuccess { toast("升级任务已启动") }
-                                                    .onFailure { toast(it.message ?: "升级失败") }
-                                                busyId = null; onReload()
+                    Column(Modifier.padding(horizontal = 14.dp)) {
+                        PanelCard {
+                            FinListRow(
+                                kindIcon(a.kind), kindTint(a.kind),
+                                dispName(a),
+                                listOfNotNull(
+                                    a.app_key.takeIf { it.isNotBlank() },
+                                    a.kind.takeIf { it.isNotBlank() },
+                                    a.version.takeIf { it.isNotBlank() },
+                                ).joinToString(" · ") + if (a.tool) " · 工具" else "",
+                                trailing = {
+                                    if (busyId == a.id) {
+                                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    busyId = a.id
+                                                    scope.launch {
+                                                        runCatching { Api.upgradeApp(clientFor(server), a.id) }
+                                                            .onSuccess { toast("升级任务已启动") }
+                                                            .onFailure { toast(it.message ?: "升级失败") }
+                                                        busyId = null; onReload()
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                                colors = ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                ),
+                                            ) { Text("升级", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                            // 卸载：错误色圆形图标按钮
+                                            Box(
+                                                Modifier
+                                                    .size(32.dp)
+                                                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f), CircleShape)
+                                                    .clickable { forceTarget = a },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.Delete, "卸载",
+                                                    tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp),
+                                                )
                                             }
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                                        colors = ButtonDefaults.filledTonalButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        ),
-                                    ) { Text("升级", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-                                    // 卸载：错误色圆形图标按钮
-                                    Box(
-                                        Modifier
-                                            .size(32.dp)
-                                            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f), CircleShape)
-                                            .clickable { forceTarget = a },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Delete, "卸载",
-                                            tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp),
-                                        )
+                                        }
                                     }
-                                }
-                            }
+                                },
+                            )
                         }
                     }
                 }

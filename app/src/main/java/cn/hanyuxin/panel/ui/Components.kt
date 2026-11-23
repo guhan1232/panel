@@ -350,6 +350,107 @@ fun SearchField(value: String, onValueChange: (String) -> Unit, hint: String, mo
     }
 }
 
+// ===== 金融 APP 标准件（全屏列表页复用）=====
+
+/** 金融分组条标题（左侧金竖条 + 加粗标题，Me/设置页小节用）。 */
+@Composable
+fun SectionBarLabel(text: String) {
+    Row(
+        Modifier.padding(start = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(13.dp)
+                .background(BrandGold, RoundedCornerShape(1.5.dp)),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(text, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/** 金融二级页统一页头：大标题 + 副标题（+右侧动作）。 */
+@Composable
+fun PageHeader(title: String, subtitle: String? = null, trailing: (@Composable () -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            trailing?.invoke()
+        }
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** 金融列表行：图标徽章 + 标题/副标题 + 右侧状态/操作；onClick 整行可点。 */
+@Composable
+fun FinListRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    danger: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    val tint = if (danger) MaterialTheme.colorScheme.error else iconTint
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconBadge(icon, tint)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(10.dp))
+            trailing()
+        }
+    }
+}
+
+/** 金融概览统计条：横排「数值+标签」对（Docker/商店等概览区）。 */
+@Composable
+fun FinStatBar(stats: List<Triple<String, String, Color>>, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        stats.forEachIndexed { i, (value, label, tint) ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(value, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(tint, 6.dp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (i < stats.size - 1) {
+                Box(Modifier.width(1.dp).height(26.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)))
+            }
+        }
+    }
+}
+
 /** 状态圆点。 */
 @Composable
 fun StatusDot(color: Color, size: Dp = 8.dp) {

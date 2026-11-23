@@ -139,13 +139,13 @@ fun MeScreen(server: ServerInfo) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 品牌渐变头卡：当前面板 + 版本/系统/协议徽标
+        // 品牌渐变头卡（通栏金卡，与首页资产卡同构）：当前面板 + 版本/系统/协议徽标
         item {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .background(PanelBrandBrush, RoundedCornerShape(20.dp))
-                    .padding(18.dp),
+                    .background(PanelBrandBrush)
+                    .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp),
             ) {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -159,7 +159,7 @@ fun MeScreen(server: ServerInfo) {
                         Column {
                             Text(
                                 server.name.ifBlank { server.host },
-                                color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                                color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp,
                             )
                             Text(
                                 server.host,
@@ -177,39 +177,40 @@ fun MeScreen(server: ServerInfo) {
             }
         }
 
-        // 安全与设备
+        // 安全与设备（分组条 + 金融列表组）
         item {
-            SectionLabel("安全与设备")
+            SectionBarLabel("安全与设备")
             GroupCard {
                 SettingsRow(
-                    Icons.Outlined.Fingerprint, Emerald,
+                    Icons.Outlined.Fingerprint, OkGreen,
                     "生物识别锁", "每次打开 APP 需指纹或锁屏凭据解锁",
                     chevron = false,
                     trailing = { Switch(checked = bio, onCheckedChange = { toggleBio() }) },
                     onClick = { toggleBio() },
                 )
-                SettingsRow(Icons.Outlined.VpnKey, AppColors.Rose, "两因素验证（TOTP）", twoFAText) {
+                GroupDivider()
+                SettingsRow(Icons.Outlined.VpnKey, DangerRed, "两因素验证（TOTP）", twoFAText) {
                     show2FA = true
                 }
                 GroupDivider()
-                SettingsRow(Icons.Outlined.Devices, SkyBlue, "登录设备", "查看与踢出在线会话") { showDevices = true }
+                SettingsRow(Icons.Outlined.Devices, InfoSky, "登录设备", "查看与踢出在线会话") { showDevices = true }
             }
         }
 
         // 通用
         item {
-            SectionLabel("通用")
-                GroupDivider()
+            SectionBarLabel("通用")
+            GroupCard {
                 SettingsRow(Icons.Outlined.Settings, Slate, "系统设置", "面板名称 / 密码 / API Token") {
                     Router.push(Router.Route.Settings(server))
                 }
-            GroupCard {
-                SettingsRow(Icons.Outlined.Notifications, Amber, "消息中心", "告警规则触发事件") {
+                GroupDivider()
+                SettingsRow(Icons.Outlined.Notifications, WarnAmber, "消息中心", "告警规则触发事件") {
                     Router.push(Router.Route.Alerts(server) { Router.pop() })
                 }
                 GroupDivider()
                 SettingsRow(
-                    Icons.Outlined.SystemUpdate, Violet,
+                    Icons.Outlined.SystemUpdate, BrandGold,
                     "检查更新", "APP 自更新，保持与面板版本配套",
                     chevron = !checking,
                     trailing = if (checking) {
@@ -231,9 +232,9 @@ fun MeScreen(server: ServerInfo) {
 
         // 服务器
         item {
-            SectionLabel("服务器")
+            SectionBarLabel("服务器")
             GroupCard {
-                SettingsRow(Icons.Outlined.SwapHoriz, SkyBlue, "切换服务器", "返回服务器列表，可免密切回") { Session.leave() }
+                SettingsRow(Icons.Outlined.SwapHoriz, InfoSky, "切换服务器", "返回服务器列表，可免密切回") { Session.leave() }
             }
         }
 
