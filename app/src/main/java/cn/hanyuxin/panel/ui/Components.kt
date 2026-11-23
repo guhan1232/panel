@@ -180,8 +180,8 @@ fun pct(v: Double): String = String.format("%.1f%%", v)
 
 // ===== 页面重构共享组件（设置行 / 分段器 / 搜索框 / 徽章 / 标签）=====
 
-/** 品牌渐变（英雄卡背景）：银行深蓝 → 藏蓝。 */
-val PanelBrandBrush = Brush.linearGradient(listOf(BrandBlueDeep, Color(0xFF2E62C9)))
+/** 品牌渐变（英雄卡背景）：鎏金深金 → 亮金（华夏头卡式）。 */
+val PanelBrandBrush = Brush.verticalGradient(listOf(Color(0xFFB8863B), Color(0xFFE0BE6E)))
 
 /** 图标徽章：列表行左侧的圆角着色图标容器。 */
 @Composable

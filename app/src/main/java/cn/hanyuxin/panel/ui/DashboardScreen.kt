@@ -1,7 +1,7 @@
-// DashboardScreen.kt —— 概览（银行 APP 首页式）：
-// 深蓝渐变英雄头卡（主机名/运行徽章/IP/上下行网速）
-// + 监控大卡 2×2 象限：每象限 = 色点+标题 / 大号深色百分比主视觉 / 细横条进度 / 副信息（色阶绿→琥珀→红）
-// + 自适应量程趋势图 + 系统信息。
+// DashboardScreen.kt —— 概览（华夏银行鎏金风布局）：
+// 金色渐变头卡（主机名/运行徽章/IP/上下行网速 + 白色半透明 2×2 四象限宫格内嵌）
+// + 白底分组条「运行趋势」（segmented 切换，双序列同坐标图）
+// + 系统信息键值卡。
 package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.Canvas
@@ -27,6 +27,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -46,6 +50,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,30 +61,70 @@ import cn.hanyuxin.panel.data.ServerStore
 import cn.hanyuxin.panel.data.clientFor
 import kotlinx.coroutines.delay
 
-// OkGreen/WarnAmber/DangerRed 复用 Theme.kt 银行风语义色板
-private val TrackGray = Color(0xFFE8ECF3)
-private val Hairline = Color(0xFFEEF0F3)
-private val LabelGray = Color(0xFF64748B)
+// 鎏金风头卡渐变（华夏金）：深金 → 亮金
+private val HeroBrush = Brush.verticalGradient(listOf(Color(0xFFB8863B), Color(0xFFE0BE6E)))
+private val TrackGray = Color(0xFFF0EEE8)
+private val Hairline = Color(0xFFEFEBE2)
+private val LabelGray = Color(0xFF857E70)
 
-/** 使用率色阶（银行语义）：低=绿 / 中=琥珀 / 高=红。 */
+/** 使用率色阶：低=绿 / 中=琥珀 / 高=红（头卡白字区只做进度条，白底区数字用强调橙）。 */
 private fun tierColor(p: Float): Color = when {
     p < 0.5f -> OkGreen
     p < 0.8f -> WarnAmber
     else -> DangerRed
 }
 
-/** 区块标题：左侧深蓝竖条 accent + 标题 + 右侧可选组件。 */
+/** 头卡内白色半透明象限格：图标 + 白字标签 + 大号白字数值 + 细白进度条。 */
 @Composable
-private fun SectionTitle(text: String, trailing: (@Composable () -> Unit)? = null) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun HeroCell(
+    icon: ImageVector,
+    title: String,
+    progress: Float,
+    bigText: String,
+    subText: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(6.dp))
+        Text(title, fontSize = 11.sp, color = Color.White.copy(alpha = 0.9f))
+        Spacer(Modifier.height(4.dp))
+        Text(bigText, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Spacer(Modifier.height(6.dp))
+        // 细白进度条（低值保底 4% 可见）
         Box(
             Modifier
-                .width(4.dp)
-                .height(16.dp)
-                .background(BrandBlue, RoundedCornerShape(2.dp)),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color.White.copy(alpha = 0.30f)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(maxOf(0.04f, progress.coerceIn(0f, 1f)))
+                    .height(4.dp)
+                    .background(Color.White),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(subText, fontSize = 9.sp, color = Color.White.copy(alpha = 0.75f), maxLines = 1)
+    }
+}
+
+/** 白底区块分组条（华夏「账户服务/投资理财」式）：浅灰底条 + 加粗标题 + 右侧可选组件。 */
+@Composable
+private fun SectionBar(title: String, trailing: (@Composable () -> Unit)? = null) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.weight(1f))
         trailing?.invoke()
     }
@@ -96,48 +141,6 @@ private fun StatePill(text: String, tint: Color) {
             .background(tint.copy(alpha = 0.10f), RoundedCornerShape(5.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
-}
-
-/**
- * 监控象限：色点 + 标题 / 大号深色数字主视觉 / 细横条进度 / 副信息。
- * 银行风：大数字用深色（信息层级主体），彩色只做点缀（色点+进度条）。
- */
-@Composable
-private fun MetricCell(
-    title: String,
-    progress: Float,
-    bigText: String,
-    subText: String,
-    modifier: Modifier = Modifier,
-) {
-    val tint = tierColor(progress)
-    Column(modifier.padding(horizontal = 14.dp, vertical = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).background(tint, CircleShape))
-            Spacer(Modifier.width(6.dp))
-            Text(title, fontSize = 12.sp, color = LabelGray, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(bigText, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-        Spacer(Modifier.height(12.dp))
-        // 细横条进度（低值保底 2% 可见）
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(TrackGray),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(maxOf(0.02f, progress.coerceIn(0f, 1f)))
-                    .height(8.dp)
-                    .background(tint),
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(subText, fontSize = 11.sp, color = LabelGray)
-    }
 }
 
 /** 图例：色点 + 文字。 */
@@ -158,7 +161,7 @@ private fun TrendChart(
     yMax: Double,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier.fillMaxWidth().height(160.dp)) {
+    Canvas(modifier.fillMaxWidth().height(150.dp)) {
         if (v1.size < 2 || yMax <= 0.0) return@Canvas
         fun series(values: List<Double>, color: Color) {
             if (values.size < 2) return
@@ -204,195 +207,210 @@ fun DashboardScreen(server: ServerInfo) {
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         LazyColumn(
-            Modifier.fillMaxSize().padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // ---- 标题 ----
-            item {
-                Spacer(Modifier.height(6.dp))
-                Text("概览", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            }
             if (d == null) {
-                item { LoadingView(); ErrorBanner(err) }
+                item {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("概览", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(10.dp))
+                        LoadingView()
+                        ErrorBanner(err)
+                    }
+                }
                 return@LazyColumn
             }
-            item { ErrorBanner(err) }
 
-            // ---- 银行风英雄头卡：深蓝渐变 + 主机名 + 运行徽章 + IP + 上下行网速 ----
+            // ---- 金色渐变英雄头卡：主机信息 + 上下行网速 + 内嵌 2×2 四象限宫格 ----
             item {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .shadow(4.dp, RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(PanelBrandBrush)
-                        .padding(16.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier
-                                .size(42.dp)
-                                .background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(11.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Outlined.Dns, null, tint = Color.White, modifier = Modifier.size(24.dp))
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .shadow(5.dp, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(HeroBrush),
+                    ) {
+                        Column(Modifier.padding(16.dp)) {
+                            // 头行：主机名 + 运行徽章 / 右侧上下行网速
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    d.host?.hostname ?: server.name.ifBlank { "服务器" },
-                                    color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                if (uptimeDays > 0) {
+                                Box(
+                                    Modifier
+                                        .size(40.dp)
+                                        .background(Color.White.copy(alpha = 0.20f), RoundedCornerShape(11.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Outlined.Dns, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                                }
+                                Spacer(Modifier.width(11.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            d.host?.hostname ?: server.name.ifBlank { "服务器" },
+                                            color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        if (uptimeDays > 0) {
+                                            Text(
+                                                "运行 $uptimeDays 天",
+                                                color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .background(Color.White.copy(alpha = 0.22f), RoundedCornerShape(5.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
                                     Text(
-                                        "运行 $uptimeDays 天",
-                                        color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .background(Color.White.copy(alpha = 0.22f), RoundedCornerShape(5.dp))
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        server.host.removePrefix("https://").removePrefix("http://"),
+                                        color = Color.White.copy(alpha = 0.78f), fontSize = 11.sp,
                                     )
                                 }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Outlined.ArrowDownward, null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                        Text(" " + humanRate(cur?.recv ?: 0), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Outlined.ArrowUpward, null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                        Text(" " + humanRate(cur?.sent ?: 0), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
-                            Text(
-                                server.host.removePrefix("https://").removePrefix("http://"),
-                                color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp,
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Outlined.ArrowDownward, null, tint = Color.White, modifier = Modifier.size(13.dp))
-                                Text(" " + humanRate(cur?.recv ?: 0), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Outlined.ArrowUpward, null, tint = Color.White, modifier = Modifier.size(13.dp))
-                                Text(" " + humanRate(cur?.sent ?: 0), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(14.dp))
+                            // 内嵌 2×2 四象限宫格（白色细分隔线，华夏头卡宫格式）
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(Color.White.copy(alpha = 0.12f)),
+                            ) {
+                                Column {
+                                    Row(Modifier.height(IntrinsicSize.Min)) {
+                                        HeroCell(
+                                            icon = Icons.Outlined.Speed,
+                                            title = "CPU",
+                                            progress = ((cur?.cpu ?: 0.0) / 100.0).toFloat(),
+                                            bigText = pct(cur?.cpu ?: 0.0),
+                                            subText = "负载 ${String.format("%.2f", cur?.load1 ?: 0.0)} · 4 核",
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Box(Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.25f)))
+                                        HeroCell(
+                                            icon = Icons.Outlined.Memory,
+                                            title = "内存",
+                                            progress = ((cur?.mem_pct ?: 0.0) / 100.0).toFloat(),
+                                            bigText = pct(cur?.mem_pct ?: 0.0),
+                                            subText = "${humanSize(cur?.mem_used ?: 0)} / ${humanSize(cur?.mem_total ?: 0)}",
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.25f)))
+                                    Row(Modifier.height(IntrinsicSize.Min)) {
+                                        HeroCell(
+                                            icon = Icons.Outlined.ShowChart,
+                                            title = "负载",
+                                            progress = loadPct,
+                                            bigText = String.format("%.2f", cur?.load1 ?: 0.0),
+                                            subText = if (loadPct < 0.5f) "流畅 · 4 核" else if (loadPct < 0.8f) "正常 · 4 核" else "繁忙 · 4 核",
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Box(Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.25f)))
+                                        HeroCell(
+                                            icon = Icons.Outlined.Storage,
+                                            title = "磁盘 ${disk?.mount ?: "/"}",
+                                            progress = ((disk?.used_pct ?: 0.0) / 100.0).toFloat(),
+                                            bigText = pct(disk?.used_pct ?: 0.0),
+                                            subText = "${humanSize(disk?.used ?: 0)} / ${humanSize(disk?.total ?: 0)}",
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // ---- 监控概览区块：一张大卡 2×2 象限 ----
+            // ---- 运行趋势：分组条 + 单卡 segmented 切换（CPU/内存/网速）----
             item {
-                SectionTitle("监控概览") { StatePill("实时", BrandBlue) }
+                SectionBar("运行趋势") { StatePill("实时", BrandGold) }
             }
             item {
-                PanelCard {
-                    Column {
-                        Row(Modifier.height(IntrinsicSize.Min)) {
-                            MetricCell(
-                                title = "CPU 使用率",
-                                progress = ((cur?.cpu ?: 0.0) / 100.0).toFloat(),
-                                bigText = pct(cur?.cpu ?: 0.0),
-                                subText = "共 4 核",
-                                modifier = Modifier.weight(1f),
-                            )
-                            Box(Modifier.width(1.dp).fillMaxHeight().background(Hairline))
-                            MetricCell(
-                                title = "内存使用率",
-                                progress = ((cur?.mem_pct ?: 0.0) / 100.0).toFloat(),
-                                bigText = pct(cur?.mem_pct ?: 0.0),
-                                subText = "${humanSize(cur?.mem_used ?: 0)} / ${humanSize(cur?.mem_total ?: 0)}",
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(Hairline))
-                        Row(Modifier.height(IntrinsicSize.Min)) {
-                            MetricCell(
-                                title = "系统负载",
-                                progress = loadPct,
-                                bigText = String.format("%.2f", cur?.load1 ?: 0.0),
-                                subText = if (loadPct < 0.5f) "流畅 · 4 核" else if (loadPct < 0.8f) "正常 · 4 核" else "繁忙 · 4 核",
-                                modifier = Modifier.weight(1f),
-                            )
-                            Box(Modifier.width(1.dp).fillMaxHeight().background(Hairline))
-                            MetricCell(
-                                title = "磁盘 ${disk?.mount ?: "/"}",
-                                progress = ((disk?.used_pct ?: 0.0) / 100.0).toFloat(),
-                                bigText = pct(disk?.used_pct ?: 0.0),
-                                subText = "${humanSize(disk?.used ?: 0)} / ${humanSize(disk?.total ?: 0)}",
-                                modifier = Modifier.weight(1f),
-                            )
+                Column(Modifier.padding(horizontal = 14.dp)) {
+                    PanelCard {
+                        val mode = remember { mutableStateOf(0) }
+                        Segmented(listOf("CPU", "内存", "网速"), mode.value, onSelect = { mode.value = it })
+                        Spacer(Modifier.height(10.dp))
+                        when (mode.value) {
+                            1 -> {
+                                val memMax = maxOf(10.0, (d.history.maxOfOrNull { it.mem_pct } ?: 0.0) * 1.15)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("内存使用率（量程 ${memMax.toInt()}%）", fontSize = 11.sp, color = LabelGray)
+                                    Spacer(Modifier.weight(1f))
+                                    Legend("内存", InfoSky)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                TrendChart(
+                                    d.history.map { it.mem_pct }, InfoSky,
+                                    emptyList(), Color.Transparent, memMax,
+                                )
+                            }
+                            2 -> {
+                                val peak = maxOf(
+                                    d.history.maxOfOrNull { it.recv.toDouble() } ?: 1.0,
+                                    d.history.maxOfOrNull { it.sent.toDouble() } ?: 1.0,
+                                    1.0,
+                                ) * 1.1
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("网络速率", fontSize = 11.sp, color = LabelGray)
+                                    Spacer(Modifier.weight(1f))
+                                    Legend("下载", ChartBlue)
+                                    Spacer(Modifier.width(10.dp))
+                                    Legend("上传", ChartOrange)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                TrendChart(
+                                    d.history.map { it.recv.toDouble() }, ChartBlue,
+                                    d.history.map { it.sent.toDouble() }, ChartOrange,
+                                    peak,
+                                )
+                            }
+                            else -> {
+                                val cpuMax = maxOf(5.0, (d.history.maxOfOrNull { it.cpu } ?: 0.0) * 1.15)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("CPU 使用率（量程 ${cpuMax.toInt()}%）", fontSize = 11.sp, color = LabelGray)
+                                    Spacer(Modifier.weight(1f))
+                                    Legend("CPU", BrandGold)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                TrendChart(
+                                    d.history.map { it.cpu }, BrandGold,
+                                    emptyList(), Color.Transparent, cpuMax,
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // ---- 运行趋势：单卡 segmented 切换（CPU/内存/网速），双序列同坐标图 ----
-            item { SectionTitle("运行趋势") }
+            // ---- 系统信息：分组条 + 键值卡 ----
+            item { SectionBar("系统信息") }
             item {
-                val mode = remember { mutableStateOf(0) }
-                PanelCard {
-                    Segmented(listOf("CPU", "内存", "网速"), mode.value, onSelect = { mode.value = it })
-                    Spacer(Modifier.height(10.dp))
-                    when (mode.value) {
-                        1 -> {
-                            val memMax = maxOf(10.0, (d.history.maxOfOrNull { it.mem_pct } ?: 0.0) * 1.15)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("内存使用率（量程 ${memMax.toInt()}%）", fontSize = 11.sp, color = LabelGray)
-                                Spacer(Modifier.weight(1f))
-                                Legend("内存", InfoSky)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            TrendChart(
-                                d.history.map { it.mem_pct }, InfoSky,
-                                emptyList(), Color.Transparent, memMax,
-                            )
-                        }
-                        2 -> {
-                            val peak = maxOf(
-                                d.history.maxOfOrNull { it.recv.toDouble() } ?: 1.0,
-                                d.history.maxOfOrNull { it.sent.toDouble() } ?: 1.0,
-                                1.0,
-                            ) * 1.1
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("网络速率", fontSize = 11.sp, color = LabelGray)
-                                Spacer(Modifier.weight(1f))
-                                Legend("下载", ChartBlue)
-                                Spacer(Modifier.width(10.dp))
-                                Legend("上传", ChartOrange)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            TrendChart(
-                                d.history.map { it.recv.toDouble() }, ChartBlue,
-                                d.history.map { it.sent.toDouble() }, ChartOrange,
-                                peak,
-                            )
-                        }
-                        else -> {
-                            val cpuMax = maxOf(5.0, (d.history.maxOfOrNull { it.cpu } ?: 0.0) * 1.15)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("CPU 使用率（量程 ${cpuMax.toInt()}%）", fontSize = 11.sp, color = LabelGray)
-                                Spacer(Modifier.weight(1f))
-                                Legend("CPU", BrandBlue)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            TrendChart(
-                                d.history.map { it.cpu }, BrandBlue,
-                                emptyList(), Color.Transparent, cpuMax,
-                            )
+                Column(Modifier.padding(horizontal = 14.dp)) {
+                    PanelCard {
+                        d.host?.let {
+                            KeyValue("主机名", it.hostname, mono = true)
+                            KeyValue("系统", listOfNotNull(it.os, it.platform, it.platform_family).joinToString(" "))
+                            val kernel = "${it.kernel_version} ${it.kernel_arch}".trim()
+                            if (kernel.isNotEmpty()) KeyValue("内核", kernel, mono = true)
+                            if (it.uptime > 0) KeyValue("运行时长", humanUptime(it.uptime))
                         }
                     }
+                    Spacer(Modifier.height(6.dp))
                 }
             }
-
-            // ---- 系统信息 ----
-            item { SectionTitle("系统信息") }
-            item {
-                PanelCard {
-                    d.host?.let {
-                        KeyValue("主机名", it.hostname, mono = true)
-                        KeyValue("系统", listOfNotNull(it.os, it.platform, it.platform_family).joinToString(" "))
-                        val kernel = "${it.kernel_version} ${it.kernel_arch}".trim()
-                        if (kernel.isNotEmpty()) KeyValue("内核", kernel, mono = true)
-                        if (it.uptime > 0) KeyValue("运行时长", humanUptime(it.uptime))
-                    }
-                }
-            }
-            item { Spacer(Modifier.height(4.dp)) }
         }
     }
 }
