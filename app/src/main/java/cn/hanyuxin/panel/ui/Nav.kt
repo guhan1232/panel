@@ -145,21 +145,23 @@ fun RootApp() {
     val current = Session.current.collectAsState().value
     val servers by ServerStore.servers.collectAsState()
 
-    LaunchedEffect(Unit) {
-        val last = ServerStore.lastHost()
-        if (Session.current.value == null && last != null) {
-            val s = ServerStore.byHost(last)
-            if (s != null && ServerStore.token(last) != null) {
-                Session.enter(s) // 有效令牌：直接进入
-            } else if (s != null && s.bindKey.isNotBlank()) {
-                // 令牌失效但有绑定密钥：启动即免密 bind-login 重连，无感直进
-                Router.push(Router.Route.BindLogin(s, s.bindKey, onClose = { Router.pop() }))
+    // 银行风浅色底：整体铺 background，边到边系统栏区域不透黑
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        LaunchedEffect(Unit) {
+            val last = ServerStore.lastHost()
+            if (Session.current.value == null && last != null) {
+                val s = ServerStore.byHost(last)
+                if (s != null && ServerStore.token(last) != null) {
+                    Session.enter(s) // 有效令牌：直接进入
+                } else if (s != null && s.bindKey.isNotBlank()) {
+                    // 令牌失效但有绑定密钥：启动即免密 bind-login 重连，无感直进
+                    Router.push(Router.Route.BindLogin(s, s.bindKey, onClose = { Router.pop() }))
+                }
             }
         }
-    }
-    BackHandler(enabled = overlay != null) { Router.pop() }
+        BackHandler(enabled = overlay != null) { Router.pop() }
 
-    when (val o = overlay) {
+        when (val o = overlay) {
         is Router.Route.AddServer -> AddServerScreen { Router.pop() }
         is Router.Route.Scanner -> ScannerScreen(o.onQr, o.onClose, o.onText)
         is Router.Route.Login -> LoginScreen(o.server, o.qrKey, o.onLoggedIn, o.onClose)
@@ -200,6 +202,7 @@ fun RootApp() {
                 onScan = { Router.push(Router.Route.Scanner(onQr = { handleScan(it) }, onClose = { Router.pop() })) },
             )
         }
+        }
     }
 }
 
@@ -216,8 +219,9 @@ fun MainScaffold() {
         "我的" to Icons.Outlined.Person,
     )
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            // 自定义导航：胶囊选中指示（对齐 Web 青绿设计体系），替代默认 NavigationBar
+            // 自定义导航：胶囊选中指示（银行蓝设计体系），替代默认 NavigationBar
             Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
                 Row(
                     Modifier.fillMaxWidth().navigationBarsPadding().height(66.dp),

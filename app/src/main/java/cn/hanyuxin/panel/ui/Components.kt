@@ -2,7 +2,6 @@
 package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,11 +52,9 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun PanelCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.fillMaxWidth().shadow(2.dp, RoundedCornerShape(16.dp)),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
         content = { Column(Modifier.padding(14.dp)) { content() } },
     )
 }
@@ -72,15 +70,22 @@ fun StatCard(
     modifier: Modifier = Modifier,
 ) {
     PanelCard(modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(
+            Modifier.size(34.dp).background(tint.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
         }
-        Spacer(Modifier.height(6.dp))
-        Text(value, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = tint)
+        Spacer(Modifier.height(8.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            value,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
         if (sub != null) {
-            Text(sub, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(sub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -113,8 +118,8 @@ fun LineChart(values: List<Double>, color: Color, modifier: Modifier = Modifier,
 fun NetChart(recv: List<Double>, sent: List<Double>, modifier: Modifier = Modifier) {
     val peak = (recv + sent).maxOrNull()?.takeIf { it > 0 } ?: 1.0
     Column {
-        LineChart(recv, Color(0xFF38BDF8), modifier, yMax = peak)
-        LineChart(sent, Color(0xFFF59E0B), modifier, yMax = peak)
+        LineChart(recv, ChartBlue, modifier, yMax = peak)
+        LineChart(sent, ChartOrange, modifier, yMax = peak)
     }
 }
 
@@ -175,8 +180,8 @@ fun pct(v: Double): String = String.format("%.1f%%", v)
 
 // ===== 页面重构共享组件（设置行 / 分段器 / 搜索框 / 徽章 / 标签）=====
 
-/** 品牌渐变（头部英雄卡背景）：青绿 → 天蓝。 */
-val PanelBrandBrush = Brush.linearGradient(listOf(Color(0xFF0FA79A), Color(0xFF0E7FC0)))
+/** 品牌渐变（英雄卡背景）：银行深蓝 → 藏蓝。 */
+val PanelBrandBrush = Brush.linearGradient(listOf(BrandBlueDeep, Color(0xFF2E62C9)))
 
 /** 图标徽章：列表行左侧的圆角着色图标容器。 */
 @Composable
@@ -213,6 +218,7 @@ fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.shadow(1.dp, RoundedCornerShape(16.dp)),
     ) {
         Column(Modifier.padding(vertical = 4.dp), content = content)
     }
@@ -291,7 +297,9 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(9.dp))
-                        .background(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .background(
+                            if (sel) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        )
                         .clickable { onSelect(i) }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
@@ -300,7 +308,7 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
                         label,
                         fontSize = 13.sp,
                         fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -359,7 +367,7 @@ fun TagChip(text: String, tint: Color, modifier: Modifier = Modifier) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
-            .background(tint.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+            .background(tint.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
@@ -371,7 +379,7 @@ fun CodeBlock(text: String, modifier: Modifier = Modifier, height: Dp = 140.dp) 
         modifier
             .fillMaxWidth()
             .height(height)
-            .background(Color(0xFF0A1020), RoundedCornerShape(10.dp))
+            .background(Color(0xFF16213A), RoundedCornerShape(10.dp))
             .padding(10.dp),
     ) {
         Text(text, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFFA5D6C8))

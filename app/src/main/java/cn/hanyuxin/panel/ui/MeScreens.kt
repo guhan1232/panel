@@ -90,14 +90,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// 语义色（与 Docker 页状态色共用一套）。
-internal val OkGreen = Color(0xFF22C55E)
-internal val IdleGray = Color(0xFF9CA3AF)
-internal val SkyBlue = Color(0xFF38BDF8)
-internal val Amber = Color(0xFFF59E0B)
-internal val Violet = Color(0xFFA78BFA)
-internal val Emerald = Color(0xFF34D399)
-internal val Slate = Color(0xFF94A3B8)
+// 语义色别名（OkGreen/IdleGray 等由 Theme.kt 定义银行风色值；此处保留历史命名供各屏引用）。
+internal val SkyBlue = InfoSky
+internal val Amber = WarnAmber
+internal val Violet = BrandGold
+internal val Emerald = OkGreen
+internal val Slate = IdleGray
 
 @Composable
 fun MeScreen(server: ServerInfo) {

@@ -1,6 +1,6 @@
-// DashboardScreen.kt —— 概览（宝塔 APP 首页式）：
-// 渐变横幅头卡（主机名/运行徽章/IP/上下行网速）
-// + 监控大卡 2×2 象限：每象限 = 色点+标题 / 大号百分比主视觉 / 细横条进度 / 副信息（色阶绿→黄→红）
+// DashboardScreen.kt —— 概览（银行 APP 首页式）：
+// 深蓝渐变英雄头卡（主机名/运行徽章/IP/上下行网速）
+// + 监控大卡 2×2 象限：每象限 = 色点+标题 / 大号深色百分比主视觉 / 细横条进度 / 副信息（色阶绿→琥珀→红）
 // + 自适应量程趋势图 + 系统信息。
 package cn.hanyuxin.panel.ui
 
@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -55,23 +56,19 @@ import cn.hanyuxin.panel.data.ServerStore
 import cn.hanyuxin.panel.data.clientFor
 import kotlinx.coroutines.delay
 
-private val BrandTeal = Color(0xFF0D9488)
-private val BrandEmerald = Color(0xFF10B981)
-// OkGreen 复用 MeScreens.kt 同包定义（0xFF22C55E）
-private val WarnAmber = Color(0xFFF59E0B)
-private val DangerRed = Color(0xFFEF4444)
-private val TrackGray = Color(0xFFEDF0F3)
+// OkGreen/WarnAmber/DangerRed 复用 Theme.kt 银行风语义色板
+private val TrackGray = Color(0xFFE8ECF3)
 private val Hairline = Color(0xFFEEF0F3)
-private val LabelGray = Color(0xFF7A8699)
+private val LabelGray = Color(0xFF64748B)
 
-/** 使用率色阶（宝塔语义）：低=绿 / 中=琥珀 / 高=红。 */
+/** 使用率色阶（银行语义）：低=绿 / 中=琥珀 / 高=红。 */
 private fun tierColor(p: Float): Color = when {
     p < 0.5f -> OkGreen
     p < 0.8f -> WarnAmber
     else -> DangerRed
 }
 
-/** 区块标题：左侧青绿竖条 accent + 标题 + 右侧可选组件。 */
+/** 区块标题：左侧深蓝竖条 accent + 标题 + 右侧可选组件。 */
 @Composable
 private fun SectionTitle(text: String, trailing: (@Composable () -> Unit)? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -79,7 +76,7 @@ private fun SectionTitle(text: String, trailing: (@Composable () -> Unit)? = nul
             Modifier
                 .width(4.dp)
                 .height(16.dp)
-                .background(BrandTeal, RoundedCornerShape(2.dp)),
+                .background(BrandBlue, RoundedCornerShape(2.dp)),
         )
         Spacer(Modifier.width(8.dp))
         Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -96,14 +93,14 @@ private fun StatePill(text: String, tint: Color) {
         fontSize = 11.sp, fontWeight = FontWeight.Bold,
         color = tint,
         modifier = Modifier
-            .background(tint.copy(alpha = 0.12f), RoundedCornerShape(5.dp))
+            .background(tint.copy(alpha = 0.10f), RoundedCornerShape(5.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
 
 /**
- * 监控象限：色点 + 标题 / 大号百分比主视觉 / 细横条进度 / 副信息。
- * 空载时大数字撑住画面，不会出现空弧/空灰条。
+ * 监控象限：色点 + 标题 / 大号深色数字主视觉 / 细横条进度 / 副信息。
+ * 银行风：大数字用深色（信息层级主体），彩色只做点缀（色点+进度条）。
  */
 @Composable
 private fun MetricCell(
@@ -121,7 +118,7 @@ private fun MetricCell(
             Text(title, fontSize = 12.sp, color = LabelGray, fontWeight = FontWeight.Medium)
         }
         Spacer(Modifier.height(12.dp))
-        Text(bigText, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = tint)
+        Text(bigText, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.height(12.dp))
         // 细横条进度（低值保底 2% 可见）
         Box(
@@ -205,7 +202,7 @@ fun DashboardScreen(server: ServerInfo) {
     val disk = d?.disks?.firstOrNull()
     val uptimeDays = (d?.host?.uptime ?: 0) / 86400
 
-    Column(Modifier.fillMaxSize().background(Color(0xFFF4F6FA))) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -221,13 +218,14 @@ fun DashboardScreen(server: ServerInfo) {
             }
             item { ErrorBanner(err) }
 
-            // ---- 渐变横幅头卡：主机名 + 运行徽章 + IP + 上下行网速 ----
+            // ---- 银行风英雄头卡：深蓝渐变 + 主机名 + 运行徽章 + IP + 上下行网速 ----
             item {
                 Box(
                     Modifier
                         .fillMaxWidth()
+                        .shadow(4.dp, RoundedCornerShape(16.dp))
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Brush.horizontalGradient(listOf(BrandTeal, BrandEmerald)))
+                        .background(PanelBrandBrush)
                         .padding(16.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -279,7 +277,7 @@ fun DashboardScreen(server: ServerInfo) {
 
             // ---- 监控概览区块：一张大卡 2×2 象限 ----
             item {
-                SectionTitle("监控概览") { StatePill("实时", BrandTeal) }
+                SectionTitle("监控概览") { StatePill("实时", BrandBlue) }
             }
             item {
                 PanelCard {
@@ -336,11 +334,11 @@ fun DashboardScreen(server: ServerInfo) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("内存使用率（量程 ${memMax.toInt()}%）", fontSize = 11.sp, color = LabelGray)
                                 Spacer(Modifier.weight(1f))
-                                Legend("内存", AppColors.Blue)
+                                Legend("内存", InfoSky)
                             }
                             Spacer(Modifier.height(4.dp))
                             TrendChart(
-                                d.history.map { it.mem_pct }, AppColors.Blue,
+                                d.history.map { it.mem_pct }, InfoSky,
                                 emptyList(), Color.Transparent, memMax,
                             )
                         }
@@ -353,14 +351,14 @@ fun DashboardScreen(server: ServerInfo) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("网络速率", fontSize = 11.sp, color = LabelGray)
                                 Spacer(Modifier.weight(1f))
-                                Legend("下载", Color(0xFF38BDF8))
+                                Legend("下载", ChartBlue)
                                 Spacer(Modifier.width(10.dp))
-                                Legend("上传", Color(0xFFF59E0B))
+                                Legend("上传", ChartOrange)
                             }
                             Spacer(Modifier.height(4.dp))
                             TrendChart(
-                                d.history.map { it.recv.toDouble() }, Color(0xFF38BDF8),
-                                d.history.map { it.sent.toDouble() }, Color(0xFFF59E0B),
+                                d.history.map { it.recv.toDouble() }, ChartBlue,
+                                d.history.map { it.sent.toDouble() }, ChartOrange,
                                 peak,
                             )
                         }
@@ -369,11 +367,11 @@ fun DashboardScreen(server: ServerInfo) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("CPU 使用率（量程 ${cpuMax.toInt()}%）", fontSize = 11.sp, color = LabelGray)
                                 Spacer(Modifier.weight(1f))
-                                Legend("CPU", BrandTeal)
+                                Legend("CPU", BrandBlue)
                             }
                             Spacer(Modifier.height(4.dp))
                             TrendChart(
-                                d.history.map { it.cpu }, BrandTeal,
+                                d.history.map { it.cpu }, BrandBlue,
                                 emptyList(), Color.Transparent, cpuMax,
                             )
                         }
