@@ -249,44 +249,39 @@ fun DashboardScreen(server: ServerInfo) {
                             }
                         }
                         Spacer(Modifier.height(16.dp))
-                        // 「可用额度」式大数字：运行天数
-                        Text("运行天数", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
-                        Spacer(Modifier.height(2.dp))
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(
-                                "$uptimeDays",
-                                color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "天 · 稳定运行中",
-                                color = Color.White.copy(alpha = 0.90f), fontSize = 13.sp,
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        // 底部细白进度条：内存占用（余额卡可用额度条的隐喻）
-                        val memP = ((cur?.mem_pct ?: 0.0) / 100.0).toFloat()
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color.White.copy(alpha = 0.30f)),
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth(maxOf(0.04f, memP))
-                                    .height(4.dp)
-                                    .background(Color.White),
-                            )
-                        }
-                        Spacer(Modifier.height(3.dp))
+                        // 「账户余额」式大数字（KakaoBank 25sp 加粗居中）
+                        Spacer(Modifier.height(18.dp))
                         Text(
-                            "内存占用 ${pct(cur?.mem_pct ?: 0.0)} · CPU ${pct(cur?.cpu ?: 0.0)} · 负载 ${String.format("%.2f", cur?.load1 ?: 0.0)}",
-                            color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp,
+                            "已稳定运行 $uptimeDays 天",
+                            color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
                         )
-                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            "CPU ${pct(cur?.cpu ?: 0.0)} · 内存 ${pct(cur?.mem_pct ?: 0.0)} · 负载 ${String.format("%.2f", cur?.load1 ?: 0.0)}",
+                            color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        )
+                        Spacer(Modifier.height(18.dp))
+                        // 底部文字操作行（银行账户卡标准尾行：竖线分隔）
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "概览",
+                                color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("|", color = Color.White.copy(alpha = 0.35f), fontSize = 14.sp)
+                            Text(
+                                "资源监控",
+                                color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
                     }
                 }
             }

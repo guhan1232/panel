@@ -374,7 +374,7 @@ fun SectionBarLabel(text: String) {
 fun PageHeader(title: String, subtitle: String? = null, trailing: (@Composable () -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             trailing?.invoke()
         }
@@ -409,13 +409,13 @@ fun FinListRow(
         Column(Modifier.weight(1f)) {
             Text(
                 title,
-                fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                 color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle.isNotBlank()) {
-                Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                Text(subtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
             }
         }
         if (trailing != null) {
@@ -435,7 +435,7 @@ fun FinStatBar(stats: List<Triple<String, String, Color>>, modifier: Modifier = 
     ) {
         stats.forEachIndexed { i, (value, label, tint) ->
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(value, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Text(value, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     StatusDot(tint, 6.dp)
