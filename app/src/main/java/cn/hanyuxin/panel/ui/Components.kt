@@ -33,7 +33,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,10 +51,10 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun PanelCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Card(
-        modifier = modifier.fillMaxWidth().shadow(2.dp, RoundedCornerShape(16.dp)),
-        shape = RoundedCornerShape(16.dp),
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        content = { Column(Modifier.padding(14.dp)) { content() } },
+        content = { Column(Modifier.padding(16.dp)) { content() } },
     )
 }
 
@@ -216,9 +215,9 @@ fun SectionLabel(text: String) {
 @Composable
 fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier.shadow(1.dp, RoundedCornerShape(16.dp)),
+        modifier = Modifier,
     ) {
         Column(Modifier.padding(vertical = 4.dp), content = content)
     }

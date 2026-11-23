@@ -89,15 +89,14 @@ private fun HubGrid(groups: List<Pair<String, List<HubItem>>>) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         groups.forEach { (groupTitle, items) ->
-            // 分组条：跨满 4 列
+            // 分组标题：跨满 4 列（金融 SectionHeader 式，无底色条）
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
-                    Text(groupTitle, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(groupTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
             items(items) { it ->

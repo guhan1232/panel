@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -31,6 +32,9 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -74,17 +78,16 @@ private fun tierColor(p: Float): Color = when {
     else -> DangerRed
 }
 
-/** 白底区块分组条（华夏「账户服务」式）：浅灰底条 + 加粗标题 + 右侧可选组件。 */
+/** 区块标题（金融 SectionHeader 式）：加粗标题 + 右侧文字动作，无底色条。 */
 @Composable
 private fun SectionBar(title: String, trailing: (@Composable () -> Unit)? = null) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.weight(1f))
         trailing?.invoke()
     }
@@ -283,41 +286,55 @@ fun DashboardScreen(server: ServerInfo) {
                             "内存占用 ${pct(cur?.mem_pct ?: 0.0)} · CPU ${pct(cur?.cpu ?: 0.0)} · 负载 ${String.format("%.2f", cur?.load1 ?: 0.0)}",
                             color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp,
                         )
-                        Spacer(Modifier.height(12.dp))
-                        // 头卡内两大功能位（华夏头卡「账户/转账」式）：网站管理 + 软件商店
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(Color.White.copy(alpha = 0.14f))
-                                    .clickable { Router.push(Router.Route.Sites(server)) }
-                                    .padding(vertical = 13.dp),
-                            ) {
-                                Icon(Icons.Outlined.Language, null, tint = Color.White, modifier = Modifier.size(30.dp))
-                                Spacer(Modifier.height(6.dp))
-                                Text("网站管理", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(Color.White.copy(alpha = 0.14f))
-                                    .clickable { Router.push(Router.Route.AppStore(server)) }
-                                    .padding(vertical = 13.dp),
-                            ) {
-                                Icon(Icons.Outlined.Extension, null, tint = Color.White, modifier = Modifier.size(30.dp))
-                                Spacer(Modifier.height(6.dp))
-                                Text("软件商店", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(16.dp))
+                    }
+                }
+            }
+
+            // ---- ② 主操作钮横排（金融规范：余额卡下方 1 实心主钮 + tonal 副钮）----
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = { Router.push(Router.Route.Sites(server)) },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(23.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    ) {
+                        Icon(Icons.Outlined.Language, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("网站管理", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = { Router.push(Router.Route.AppStore(server)) },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(23.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    ) {
+                        Icon(Icons.Outlined.Extension, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("软件商店", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = { Router.push(Router.Route.Terminal(server)) },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(23.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    ) {
+                        Icon(Icons.Outlined.Terminal, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("终端", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
             }

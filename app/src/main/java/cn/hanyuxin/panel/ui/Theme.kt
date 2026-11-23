@@ -14,23 +14,23 @@ private val LightScheme = lightColorScheme(
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFF5EBD7),
     onPrimaryContainer = Color(0xFF5C451A),
-    secondary = Color(0xFFF2590A),
+    secondary = Color(0xFF8A7A5C), // 中性暖灰（金融规范：无第二品牌色，secondary 只做中性辅助）
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFFDEBDD),
-    onSecondaryContainer = Color(0xFF8A3A05),
+    secondaryContainer = Color(0xFFF0EEE8),
+    onSecondaryContainer = Color(0xFF4E4638),
     tertiary = Color(0xFF0369A1),
     tertiaryContainer = Color(0xFFDBEAFE),
-    background = Color(0xFFF6F5F2),
-    onBackground = Color(0xFF26221A),
+    background = Color(0xFFF6F5F2), // 画布（金融规范：表面对比即层级）
+    onBackground = Color(0xFF26221A), // 墨色
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF26221A),
     surfaceVariant = Color(0xFFF0EEE8),
     onSurfaceVariant = Color(0xFF857E70),
-    error = Color(0xFFDC2626),
+    error = Color(0xFFD03238),
     onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFDE8E8),
+    errorContainer = Color(0xFFFBE9E7),
     onErrorContainer = Color(0xFF7F1D1D),
-    outline = Color(0xFFE4DFD4),
+    outline = Color(0xFFE7E3D8),
 )
 
 private val DarkScheme = darkColorScheme(
@@ -67,18 +67,18 @@ object AppColors {
     val AccentOrange = Color(0xFFF2590A)
 }
 
-/** 鎏金风语义色（全包共享；浅底/深底均可读的深色系）。 */
-val BrandBlue = Color(0xFFB8934A) // 历史引用名保留，色值=主金
+/** 金融规范语义色（Wise 式单一品牌色 + 独立语义色板；浅底/深底均可读）。 */
+val BrandBlue = Color(0xFFB8934A) // 历史引用名保留，色值=主金（唯一品牌色）
 val BrandBlueDeep = Color(0xFF96742F) // 渐变深端
-val BrandGold = Color(0xFFC0953E)
-val OkGreen = Color(0xFF1F9D55)
+val BrandGold = Color(0xFFB8934A)
+val OkGreen = Color(0xFF2E7D32) // 语义成功（独立于品牌色，不挪用）
 val WarnAmber = Color(0xFFB45309)
 val InfoSky = Color(0xFF0369A1)
-val DangerRed = Color(0xFFDC2626)
-val IdleGray = Color(0xFF6B7280)
-val ChartBlue = Color(0xFF2563EB)
-val ChartOrange = Color(0xFFF2590A) // 强调橙（上传/高亮）
-val AccentOrange = Color(0xFFF2590A)
+val DangerRed = Color(0xFFD03238)
+val IdleGray = Color(0xFF868685)
+val ChartBlue = Color(0xFF0369A1)
+val ChartOrange = Color(0xFFB45309) // 警示系（不再做第二品牌强调色）
+val AccentOrange = Color(0xFFB8934A) // 兼容旧引用=主金
 
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
