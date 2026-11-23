@@ -62,7 +62,7 @@ import cn.hanyuxin.panel.data.clientFor
 import kotlinx.coroutines.delay
 
 // 鎏金风头卡渐变（华夏金）：深金 → 亮金
-private val HeroBrush = Brush.verticalGradient(listOf(Color(0xFFB8863B), Color(0xFFE0BE6E)))
+internal val HeroBrush = Brush.verticalGradient(listOf(Color(0xFFB8863B), Color(0xFFE0BE6E)))
 private val TrackGray = Color(0xFFF0EEE8)
 private val Hairline = Color(0xFFEFEBE2)
 private val LabelGray = Color(0xFF857E70)
@@ -222,17 +222,10 @@ fun DashboardScreen(server: ServerInfo) {
                 return@LazyColumn
             }
 
-            // ---- 金色渐变英雄头卡：主机信息 + 上下行网速 + 内嵌 2×2 四象限宫格 ----
+            // ---- 金色渐变英雄头卡（通栏 + 波浪底边，华夏标志样式）：主机信息 + 上下行网速 + 内嵌 2×2 四象限宫格 ----
             item {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .shadow(5.dp, RoundedCornerShape(18.dp))
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(HeroBrush),
-                    ) {
-                        Column(Modifier.padding(16.dp)) {
+                Box(Modifier.fillMaxWidth()) {
+                    Column(Modifier.background(HeroBrush).padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
                             // 头行：主机名 + 运行徽章 / 右侧上下行网速
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
@@ -328,10 +321,30 @@ fun DashboardScreen(server: ServerInfo) {
                                     }
                                 }
                             }
+                            Spacer(Modifier.height(18.dp)) // 波浪区留白（波浪 Canvas 叠在金色区底部）
+                        }
+                        // 波浪底边（华夏头卡标志）：绘制背景色波浪覆盖金色区下缘
+                        val bg = MaterialTheme.colorScheme.background
+                        Canvas(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(26.dp)
+                                .align(Alignment.BottomCenter),
+                        ) {
+                            val w = size.width
+                            val h = size.height
+                            val wave = Path().apply {
+                                moveTo(0f, h * 0.50f)
+                                cubicTo(w * 0.22f, h * 1.25f, w * 0.42f, -h * 0.25f, w * 0.68f, h * 0.30f)
+                                cubicTo(w * 0.85f, h * 0.60f, w * 0.93f, h * 0.50f, w, h * 0.42f)
+                                lineTo(w, h)
+                                lineTo(0f, h)
+                                close()
+                            }
+                            drawPath(wave, bg)
                         }
                     }
                 }
-            }
 
             // ---- 运行趋势：分组条 + 单卡 segmented 切换（CPU/内存/网速）----
             item {

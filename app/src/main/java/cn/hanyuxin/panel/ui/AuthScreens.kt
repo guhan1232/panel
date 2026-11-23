@@ -32,12 +32,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,6 +62,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
@@ -94,18 +97,40 @@ fun ServersScreen(onEnter: (ServerInfo) -> Unit, onAdd: () -> Unit, onScan: () -
     val servers by ServerStore.servers.collectAsState()
     var deleting by remember { mutableStateOf<ServerInfo?>(null) }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("寒语馨面板", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text("选择要管理的服务器", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-        Spacer(Modifier.height(16.dp))
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // 鎏金品牌头卡（银行 APP 入口第一屏）：金色渐变 + 品牌名 + 副标题
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(HeroBrush)
+                .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 26.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(46.dp)
+                        .background(Color.White.copy(alpha = 0.20f), RoundedCornerShape(13.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Dns, null, tint = Color.White, modifier = Modifier.size(25.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("寒语馨面板", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("选择要管理的服务器", color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp)
+                }
+            }
+        }
+        Column(Modifier.weight(1f).padding(16.dp)) {
         if (servers.isEmpty()) {
             EmptyView("还没有添加服务器\n推荐用面板 Web 登录页的「扫码登录」二维码一键添加")
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(servers, key = { it.host }) { s ->
                     Card(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                         modifier = Modifier.fillMaxWidth().clickable { onEnter(s) },
                     ) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -135,7 +160,11 @@ fun ServersScreen(onEnter: (ServerInfo) -> Unit, onAdd: () -> Unit, onScan: () -
         }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = onScan, modifier = Modifier.weight(1f)) {
+            Button(
+                onClick = onScan,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+            ) {
                 Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("扫码添加")
@@ -145,6 +174,7 @@ fun ServersScreen(onEnter: (ServerInfo) -> Unit, onAdd: () -> Unit, onScan: () -
                 Spacer(Modifier.width(6.dp))
                 Text("手动添加")
             }
+        }
         }
     }
     deleting?.let { s ->
