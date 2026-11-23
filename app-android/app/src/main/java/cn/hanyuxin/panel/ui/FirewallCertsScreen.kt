@@ -33,7 +33,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,7 +87,7 @@ fun FirewallScreen(server: ServerInfo) {
                         Text("防火墙（${s.tool}）", fontWeight = FontWeight.SemiBold)
                         Text(
                             if (s.enabled) "已启用" else "未启用",
-                            fontSize = 12.sp, color = if (s.enabled) Color(0xFF22C55E) else Color(0xFF9CA3AF),
+                            fontSize = 12.sp, color = if (s.enabled) OkGreen else IdleGray,
                         )
                     }
                     Switch(checked = s.enabled, enabled = false, onCheckedChange = null) // 开关走系统工具安装/卸载，APP 只读展示
@@ -118,7 +117,7 @@ fun FirewallScreen(server: ServerInfo) {
                                     Text(
                                         if (r.action == "accept") "放行" else "拒绝",
                                         fontSize = 11.sp,
-                                        color = if (r.action == "accept") Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
+                                        color = if (r.action == "accept") OkGreen else MaterialTheme.colorScheme.error,
                                     )
                                 }
                                 Text(
@@ -233,7 +232,7 @@ fun CertsScreen(server: ServerInfo) {
                                     fontSize = 11.sp,
                                     color = when {
                                         c.days_left <= 30 -> MaterialTheme.colorScheme.error
-                                        c.days_left <= 60 -> Color(0xFFF59E0B)
+                                        c.days_left <= 60 -> WarnAmber
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                 )

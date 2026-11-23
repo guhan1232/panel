@@ -1,4 +1,5 @@
-// Components.kt —— 通用小组件：卡片、指标卡、Canvas 折线图、空态/错误条、设置行/分段器/搜索框等重构组件。
+// Components.kt —— 银行风通用组件：白底浮卡、指标卡（大数字+彩色点缀）、折线图、
+// 空态/错误条、设置行/分段器/搜索框、品牌深蓝渐变英雄卡。
 package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.Canvas
@@ -33,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -47,18 +49,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 通用圆角卡片。 */
+/** 通用圆角白卡（银行风：微阴影浮起 + 白底 + 大圆角）。 */
 @Composable
 fun PanelCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = modifier.fillMaxWidth().shadow(2.dp, RoundedCornerShape(16.dp)),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
         content = { Column(Modifier.padding(14.dp)) { content() } },
     )
 }
 
-/** 指标卡：图标 + 标签 + 大数值 + 副信息。 */
+/** 指标卡（银行风）：白卡 + 左上角彩色图标徽章 + 小标签 + 大号深色数字 + 副信息灰字。 */
 @Composable
 fun StatCard(
     icon: ImageVector,
@@ -69,15 +73,22 @@ fun StatCard(
     modifier: Modifier = Modifier,
 ) {
     PanelCard(modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(
+            Modifier.size(34.dp).background(tint.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
         }
-        Spacer(Modifier.height(6.dp))
-        Text(value, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = tint)
+        Spacer(Modifier.height(8.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            value,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
         if (sub != null) {
-            Text(sub, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(sub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -101,7 +112,7 @@ fun LineChart(values: List<Double>, color: Color, modifier: Modifier = Modifier,
             lineTo(0f, size.height)
             close()
         }
-        drawPath(fill, color.copy(alpha = 0.15f))
+        drawPath(fill, color.copy(alpha = 0.10f))
     }
 }
 
@@ -110,8 +121,8 @@ fun LineChart(values: List<Double>, color: Color, modifier: Modifier = Modifier,
 fun NetChart(recv: List<Double>, sent: List<Double>, modifier: Modifier = Modifier) {
     val peak = (recv + sent).maxOrNull()?.takeIf { it > 0 } ?: 1.0
     Column {
-        LineChart(recv, Color(0xFF38BDF8), modifier, yMax = peak)
-        LineChart(sent, Color(0xFFF59E0B), modifier, yMax = peak)
+        LineChart(recv, ChartBlue, modifier, yMax = peak)
+        LineChart(sent, ChartOrange, modifier, yMax = peak)
     }
 }
 
@@ -130,9 +141,9 @@ fun ErrorBanner(text: String?) {
     if (text.isNullOrBlank()) return
     Text(
         text,
-        color = MaterialTheme.colorScheme.error,
+        color = DangerRed,
         fontSize = 13.sp,
-        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f), RoundedCornerShape(8.dp)).padding(10.dp),
+        modifier = Modifier.fillMaxWidth().background(DangerRed.copy(alpha = 0.08f), RoundedCornerShape(10.dp)).padding(10.dp),
     )
 }
 
@@ -172,8 +183,8 @@ fun pct(v: Double): String = String.format("%.1f%%", v)
 
 // ===== 页面重构共享组件（设置行 / 分段器 / 搜索框 / 徽章 / 标签）=====
 
-/** 品牌渐变（头部英雄卡背景）：青绿 → 天蓝。 */
-val PanelBrandBrush = Brush.linearGradient(listOf(Color(0xFF0FA79A), Color(0xFF0E7FC0)))
+/** 品牌渐变（英雄卡背景）：银行深蓝 → 藏蓝。 */
+val PanelBrandBrush = Brush.linearGradient(listOf(BrandBlueDeep, Color(0xFF2E62C9)))
 
 /** 图标徽章：列表行左侧的圆角着色图标容器。 */
 @Composable
@@ -181,7 +192,7 @@ fun IconBadge(
     icon: ImageVector,
     tint: Color,
     modifier: Modifier = Modifier,
-    container: Color = tint.copy(alpha = 0.14f),
+    container: Color = tint.copy(alpha = 0.12f),
     badge: Dp = 38.dp,
     iconSize: Dp = 20.dp,
 ) {
@@ -193,7 +204,7 @@ fun IconBadge(
     }
 }
 
-/** 设置分组标签（iOS 设置风格的小节标题）。 */
+/** 设置分组标签（小节标题）。 */
 @Composable
 fun SectionLabel(text: String) {
     Text(
@@ -221,7 +232,7 @@ fun GroupDivider() {
     HorizontalDivider(
         Modifier.padding(start = 64.dp),
         thickness = 0.7.dp,
-        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
     )
 }
 
@@ -278,7 +289,7 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
     Box(
         modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
             .padding(4.dp),
     ) {
         Row {
@@ -288,7 +299,9 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(9.dp))
-                        .background(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .background(
+                            if (sel) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        )
                         .clickable { onSelect(i) }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
@@ -297,7 +310,7 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
                         label,
                         fontSize = 13.sp,
                         fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -311,7 +324,7 @@ fun SearchField(value: String, onValueChange: (String) -> Unit, hint: String, mo
     Row(
         modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -356,21 +369,35 @@ fun TagChip(text: String, tint: Color, modifier: Modifier = Modifier) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
-            .background(tint.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+            .background(tint.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
 
-/** 深色代码块卡片（日志/命令输出）。 */
+/** 英雄卡白色半透明信息胶囊（深蓝渐变卡上的徽标）。 */
+@Composable
+fun HeroChip(text: String) {
+    Text(
+        text,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Color.White,
+        modifier = Modifier
+            .background(Color.White.copy(alpha = 0.20f), RoundedCornerShape(7.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+/** 深色代码块卡片（日志/命令输出）——浅色主题里保留终端黑底。 */
 @Composable
 fun CodeBlock(text: String, modifier: Modifier = Modifier, height: Dp = 140.dp) {
     Box(
         modifier
             .fillMaxWidth()
             .height(height)
-            .background(Color(0xFF0A1020), RoundedCornerShape(10.dp))
+            .background(Color(0xFF16213A), RoundedCornerShape(10.dp))
             .padding(10.dp),
     ) {
-        Text(text, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFFA5D6C8))
+        Text(text, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF9FE8C8))
     }
 }

@@ -76,14 +76,12 @@ import cn.hanyuxin.panel.data.UpdateInfo
 import cn.hanyuxin.panel.data.clientFor
 import kotlinx.coroutines.launch
 
-// 语义色（与 Docker 页状态色共用一套）。
-internal val OkGreen = Color(0xFF22C55E)
-internal val IdleGray = Color(0xFF9CA3AF)
-internal val SkyBlue = Color(0xFF38BDF8)
-internal val Amber = Color(0xFFF59E0B)
-internal val Violet = Color(0xFFA78BFA)
-internal val Emerald = Color(0xFF34D399)
-internal val Slate = Color(0xFF94A3B8)
+// 语义色别名（OkGreen/IdleGray 由 Theme.kt 定义；此处补齐历史命名别名，全浅色主题可读）。
+internal val SkyBlue = InfoSky
+internal val Amber = WarnAmber
+internal val Violet = BrandGold
+internal val Emerald = OkGreen
+internal val Slate = IdleGray
 
 @Composable
 fun MeScreen(server: ServerInfo) {
@@ -163,7 +161,7 @@ fun MeScreen(server: ServerInfo) {
             SectionLabel("安全与设备")
             GroupCard {
                 SettingsRow(
-                    Icons.Outlined.Fingerprint, Emerald,
+                    Icons.Outlined.Fingerprint, OkGreen,
                     "生物识别锁", "每次打开 APP 需指纹或锁屏凭据解锁",
                     chevron = false,
                     trailing = { Switch(checked = bio, onCheckedChange = { toggleBio() }) },
@@ -177,11 +175,11 @@ fun MeScreen(server: ServerInfo) {
         // 通用
         item {
             SectionLabel("通用")
-                GroupDivider()
+            GroupCard {
                 SettingsRow(Icons.Outlined.Settings, Slate, "系统设置", "面板名称 / 密码 / API Token") {
                     Router.push(Router.Route.Settings(server))
                 }
-            GroupCard {
+                GroupDivider()
                 SettingsRow(Icons.Outlined.Notifications, Amber, "消息中心", "告警规则触发事件") {
                     Router.push(Router.Route.Alerts(server) { Router.pop() })
                 }
@@ -278,19 +276,7 @@ fun MeScreen(server: ServerInfo) {
     }
 }
 
-/** 头卡上的半透明信息胶囊。 */
-@Composable
-private fun HeroChip(text: String) {
-    Text(
-        text,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = Color.White,
-        modifier = Modifier
-            .background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-    )
-}
+/** 头卡信息胶囊统一走 Components.HeroChip（银行风深蓝渐变卡徽标）。 */
 
 @Composable
 private fun DevicesDialog(server: ServerInfo, onDismiss: () -> Unit) {

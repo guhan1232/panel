@@ -2,6 +2,8 @@
 package cn.hanyuxin.panel.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -27,6 +29,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.MaterialTheme
 import cn.hanyuxin.panel.data.Http
 import cn.hanyuxin.panel.data.QrData
 import cn.hanyuxin.panel.data.ServerInfo
@@ -125,6 +130,9 @@ fun RootApp() {
     val current = Session.current.collectAsState().value
     val servers by ServerStore.servers.collectAsState()
 
+    // 银行风浅色底：整体铺 background，状态栏/导航栏区域不至于透出系统默认色
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+
     LaunchedEffect(Unit) {
         val last = ServerStore.lastHost()
         if (Session.current.value == null && last != null) {
@@ -181,6 +189,7 @@ fun RootApp() {
             )
         }
     }
+    }
 }
 
 @Composable
@@ -196,10 +205,14 @@ fun MainScaffold() {
         "我的" to Icons.Outlined.Person,
     )
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.primary,
+            ) {
                 tabs.forEachIndexed { i, (label, icon) ->
-                    NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, contentDescription = label) }, label = { Text(label) })
+                    NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, contentDescription = label) }, label = { Text(label, fontSize = 11.sp, fontWeight = if (tab == i) FontWeight.SemiBold else FontWeight.Normal) })
                 }
             }
         },

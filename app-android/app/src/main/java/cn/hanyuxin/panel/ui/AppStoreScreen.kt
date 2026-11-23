@@ -102,7 +102,7 @@ private fun kindTint(kind: String): Color = when {
     kind.contains("runtime") || kind.contains("lang") || kind.contains("php") -> Emerald
     kind.contains("db") || kind.contains("data") || kind.contains("sql") -> Amber
     kind.contains("tool") || kind.contains("sys") -> Violet
-    else -> Color(0xFF2DD4BF)
+    else -> BrandBlue
 }
 
 @Composable

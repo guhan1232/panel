@@ -40,6 +40,7 @@ import cn.hanyuxin.panel.ui.RootApp
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 浅色主题：状态栏底=页面底色（透明），图标深色（Light 主题默认深色图标）
         ServerStore.init(this)
         handleDeepLink(intent)
         setContent {

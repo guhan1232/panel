@@ -35,7 +35,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -113,8 +112,8 @@ fun CronScreen(server: ServerInfo) {
                             }
                             if (t.last_status.isNotBlank() && t.last_status != "-") {
                                 val c = when (t.last_status) {
-                                    "success" -> Color(0xFF22C55E); "failed", "timeout" -> MaterialTheme.colorScheme.error
-                                    "running" -> Color(0xFFF59E0B); else -> Color.Gray
+                                    "success" -> OkGreen; "failed", "timeout" -> MaterialTheme.colorScheme.error
+                                    "running" -> WarnAmber; else -> IdleGray
                                 }
                                 Text("上次：${t.last_status} ${t.last_run_at?.take(19) ?: ""}", fontSize = 11.sp, color = c, modifier = Modifier.padding(top = 4.dp))
                             }
@@ -147,8 +146,8 @@ fun CronScreen(server: ServerInfo) {
                             }) {
                                 Row {
                                     val c = when (l.status) {
-                                        "success" -> Color(0xFF22C55E); "failed", "timeout" -> MaterialTheme.colorScheme.error
-                                        "running" -> Color(0xFFF59E0B); else -> Color.Gray
+                                        "success" -> OkGreen; "failed", "timeout" -> MaterialTheme.colorScheme.error
+                                        "running" -> WarnAmber; else -> IdleGray
                                     }
                                     Text(l.status, fontSize = 12.sp, color = c, fontWeight = FontWeight.Medium)
                                     Spacer(Modifier.width(8.dp))

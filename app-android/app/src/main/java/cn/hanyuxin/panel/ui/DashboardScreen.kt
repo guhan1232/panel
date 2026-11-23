@@ -1,19 +1,28 @@
-// DashboardScreen.kt —— 仪表盘：3s 轮询 /api/dashboard/summary（与 Web 端节奏一致）。
+// DashboardScreen.kt —— 仪表盘（银行首页式）：深蓝渐变英雄卡 + 浮起的指标白卡区，
+// 3s 轮询 /api/dashboard/summary（与 Web 端节奏一致）。
 package cn.hanyuxin.panel.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NetworkCheck
-import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,8 +31,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,88 +57,143 @@ fun DashboardScreen(server: ServerInfo) {
     }
 
     val d = data
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text(
-            d?.host?.hostname ?: "加载中…",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            listOfNotNull(d?.host?.platform, d?.host?.platform_version, d?.host?.kernel_arch).joinToString(" · "),
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(12.dp))
+    Column(Modifier.fillMaxSize()) {
+        ErrorBanner(err?.let { if (d != null) it else null }) // 有数据时错误条覆盖在卡片下也可见
         if (d == null) {
-            LoadingView()
-            ErrorBanner(err)
+            Column(Modifier.padding(16.dp)) {
+                Text("加载中…", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                LoadingView()
+            }
             return
         }
-        ErrorBanner(err)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val cur = d.current
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // ---- 英雄卡：深蓝渐变 + 主机名/系统徽标（银行风首页头卡）----
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val cur = d.current
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(PanelBrandBrush, RoundedCornerShape(20.dp))
+                            .padding(18.dp),
+                    ) {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(42.dp).background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(13.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Outlined.Dns, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        d.host?.hostname ?: server.name.ifBlank { server.host },
+                                        color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                                    )
+                                    Text(
+                                        listOfNotNull(d.host?.platform, d.host?.platform_version, d.host?.kernel_arch).joinToString(" · "),
+                                        color = Color.White.copy(alpha = 0.82f),
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HeroChip("CPU ${pct(cur?.cpu ?: 0.0)}")
+                                HeroChip("内存 ${pct(cur?.mem_pct ?: 0.0)}")
+                                HeroChip("负载 ${String.format("%.2f", cur?.load1 ?: 0.0)}")
+                            }
+                        }
+                    }
+                }
+            }
+            // ---- 指标区：CPU / 内存 ----
+            item {
+                Row(
+                    Modifier.padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     StatCard(
-                        Icons.Outlined.Speed, "CPU", pct(cur?.cpu ?: 0.0),
-                        sub = "负载 ${String.format("%.2f", cur?.load1 ?: 0.0)}",
-                        tint = Color(0xFF2DD4BF), modifier = Modifier.weight(1f),
+                        Icons.Outlined.Speed, "CPU", pct(d.current?.cpu ?: 0.0),
+                        sub = "负载 ${String.format("%.2f", d.current?.load1 ?: 0.0)}",
+                        tint = BrandBlue, modifier = Modifier.weight(1f),
                     )
                     StatCard(
-                        Icons.Outlined.Memory, "内存", pct(cur?.mem_pct ?: 0.0),
-                        sub = "${humanSize(cur?.mem_used ?: 0)} / ${humanSize(cur?.mem_total ?: 0)}",
-                        tint = Color(0xFF60A5FA), modifier = Modifier.weight(1f),
+                        Icons.Outlined.Memory, "内存", pct(d.current?.mem_pct ?: 0.0),
+                        sub = "${humanSize(d.current?.mem_used ?: 0)} / ${humanSize(d.current?.mem_total ?: 0)}",
+                        tint = InfoSky, modifier = Modifier.weight(1f),
                     )
                 }
             }
+            // ---- 指标区：下载 / 上传 ----
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     StatCard(
-                        Icons.Outlined.NetworkCheck, "下载", humanRate(cur?.recv ?: 0),
-                        sub = "实时接收", tint = Color(0xFF38BDF8), modifier = Modifier.weight(1f),
+                        Icons.Outlined.NetworkCheck, "下载", humanRate(d.current?.recv ?: 0),
+                        sub = "实时接收", tint = ChartBlue, modifier = Modifier.weight(1f),
                     )
                     StatCard(
-                        Icons.Outlined.NetworkCheck, "上传", humanRate(cur?.sent ?: 0),
-                        sub = "实时发送", tint = Color(0xFFF59E0B), modifier = Modifier.weight(1f),
+                        Icons.Outlined.NetworkCheck, "上传", humanRate(d.current?.sent ?: 0),
+                        sub = "实时发送", tint = ChartOrange, modifier = Modifier.weight(1f),
                     )
+                }
+            }
+            // ---- 趋势图 ----
+            item {
+                PanelCard {
+                    Text("CPU 使用率", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LineChart(d.history.map { it.cpu }, BrandBlue)
                 }
             }
             item {
                 PanelCard {
-                    Text("CPU 使用率", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LineChart(d.history.map { it.cpu }, Color(0xFF2DD4BF))
+                    Text("内存使用率", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LineChart(d.history.map { it.mem_pct }, InfoSky)
                 }
             }
             item {
                 PanelCard {
-                    Text("内存使用率", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LineChart(d.history.map { it.mem_pct }, Color(0xFF60A5FA))
-                }
-            }
-            item {
-                PanelCard {
-                    Text("网络速率", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("网络速率", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("蓝色=下载 · 橙色=上传", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(4.dp))
                     NetChart(d.history.map { it.recv.toDouble() }, d.history.map { it.sent.toDouble() })
                 }
             }
+            // ---- 磁盘 ----
             items(d.disks.size) { i ->
                 val dk = d.disks[i]
-                StatCard(
-                    Icons.Outlined.Storage, dk.mount, pct(dk.used_pct),
-                    sub = "${humanSize(dk.used)} / ${humanSize(dk.total)} · ${dk.fs}",
-                    tint = Color(0xFFA78BFA),
-                )
+                val dkTint = when {
+                    dk.used_pct >= 90 -> DangerRed
+                    dk.used_pct >= 80 -> WarnAmber
+                    else -> OkGreen
+                }
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    StatCard(
+                        Icons.Outlined.Storage, dk.mount, pct(dk.used_pct),
+                        sub = "${humanSize(dk.used)} / ${humanSize(dk.total)} · ${dk.fs}",
+                        tint = dkTint,
+                    )
+                }
             }
+            // ---- 主机信息 ----
             item {
-                d.host?.let {
-                    PanelCard {
-                        KeyValue("主机名", it.hostname, mono = true)
-                        KeyValue("系统", listOfNotNull(it.os, it.platform, it.platform_family).joinToString(" "))
-                        KeyValue("内核", "${it.kernel_version} ${it.kernel_arch}", mono = true)
-                        if (it.uptime > 0) KeyValue("运行时长", humanUptime(it.uptime))
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    d.host?.let {
+                        PanelCard {
+                            Text("主机信息", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(6.dp))
+                            KeyValue("主机名", it.hostname, mono = true)
+                            KeyValue("系统", listOfNotNull(it.os, it.platform, it.platform_family).joinToString(" "))
+                            KeyValue("内核", "${it.kernel_version} ${it.kernel_arch}", mono = true)
+                            if (it.uptime > 0) KeyValue("运行时长", humanUptime(it.uptime))
+                        }
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
             }
         }
