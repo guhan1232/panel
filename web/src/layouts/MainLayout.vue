@@ -79,6 +79,11 @@
             <i class="wm-session__dot" :class="{ 'is-plain': !secure }" />
             {{ secure ? '安全连接' : '明文连接' }}
           </span>
+          <a-tooltip title="绑定 APP">
+            <button class="wm-icon-btn" type="button" aria-label="绑定 APP" @click="bindDlg = true">
+              <Iphone />
+            </button>
+          </a-tooltip>
           <a-tooltip :title="theme.dark ? '切换到亮色' : '切换到暗色'">
             <button class="wm-icon-btn" type="button" @click="theme.toggle()">
               <Sunny v-if="theme.dark" /><Moon v-else />
@@ -94,6 +99,7 @@
               <a-menu class="wm-user-menu" @click="({ key }: any) => onCommand(String(key))">
                 <a-menu-item disabled>当前角色：{{ roleLabel }}</a-menu-item>
                 <a-menu-divider />
+                <a-menu-item key="bindapp"><Iphone />&nbsp;绑定 APP</a-menu-item>
                 <a-menu-item key="theme">
                   <Moon v-if="!theme.dark" /><Sunny v-else />&nbsp;{{ theme.dark ? '亮色外观' : '暗色外观' }}
                 </a-menu-item>
@@ -137,6 +143,8 @@
         <MoreFilled /><span>更多</span>
       </button>
     </nav>
+
+    <AppBindDialog v-model:open="bindDlg" />
   </div>
 </template>
 
@@ -146,8 +154,9 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   Odometer, Connection, Coin, Shop, Box, Monitor, Timer, Warning, Folder, Cpu,
   Share, Lock, Stamp, Document, Bell, Avatar, Setting, Expand, Fold, Sunny, Moon,
-  ArrowDown, SwitchButton, Menu, MoreFilled, Tunnel, Shield
+  ArrowDown, SwitchButton, Menu, MoreFilled, Tunnel, Shield, Iphone
 } from '../antd-compat'
+import AppBindDialog from '../components/AppBindDialog.vue'
 import { useAuth } from '../stores/auth'
 import { t as tr } from '../i18n'
 import { useTheme } from '../stores/theme'
@@ -162,6 +171,7 @@ const router = useRouter()
 // 折叠状态：用户手动切换并持久化（下次打开保持）
 const collapsed = ref(localStorage.getItem('wm_rail_mini') === '1')
 const drawerOpen = ref(false)
+const bindDlg = ref(false)
 const isMobile = ref(false)
 const secure = location.protocol === 'https:'
 
@@ -237,6 +247,7 @@ function toggleRail() {
 }
 
 async function onCommand(cmd: string) {
+  if (cmd === 'bindapp') bindDlg.value = true
   if (cmd === 'theme') theme.toggle()
   if (cmd === 'logout') {
     await auth.logout()

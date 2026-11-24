@@ -21,7 +21,8 @@ import {
   MenuUnfoldOutlined, BulbOutlined, SkinOutlined, DownOutlined, LogoutOutlined,
   UserOutlined, ShareAltOutlined, MenuOutlined, MoreOutlined, InboxOutlined,
   DeleteOutlined, LineChartOutlined, DesktopOutlined, CloseOutlined,
-  InfoCircleFilled, CheckCircleFilled, ExclamationCircleFilled
+  InfoCircleFilled, CheckCircleFilled, ExclamationCircleFilled,
+  MobileOutlined, QrcodeOutlined
 } from '@ant-design/icons-vue'
 
 export const ElMessage = {
@@ -152,7 +153,9 @@ export {
   CloseOutlined as Close,
   InfoCircleFilled as InfoFilled,
   ExclamationCircleFilled as WarningFilled,
-  CheckCircleFilled as CircleCheckFilled
+  CheckCircleFilled as CircleCheckFilled,
+  MobileOutlined as Iphone,
+  QrcodeOutlined
 }
 
 /** Lightweight `v-loading` directive replacement (no Element Plus runtime). */
