@@ -1,10 +1,10 @@
 # CNB 流水线：
 # 1) main push：后端 vet/test/build + 前端构建（质量门）
-# 2) $ tag_push（panel-v* tag）：构建两架构服务端二进制（ldflags 注入版本）
-#    -> 二进制发布到 CNB Release 附件（主域名 /-/releases/download/{tag}/{file} 匿名 302 可下载，
+# 2) $ tag_push（panel-v* tag）：单 stage 全流程
+#    -> 构建两架构服务端二进制（ldflags 注入版本）
+#    -> 产物发布到 CNB Release 附件（主域名 /-/releases/download/{tag}/{file} 匿名 302 可下载，
 #       不受 git raw 单文件 100MiB 限制；DNS SDK 引入后 amd64 ~104MiB）
 #    -> upgrade-manifest.json 回写 main/release/（小文件 raw 不受限），老版本面板默认清单地址保持可用
-#    -> 面板「设置 -> 系统运维 -> 面板在线升级」从清单检查/多地址下载/SHA256 校验/原子替换升级
 main:
   push:
     - name: backend-test
@@ -36,8 +36,9 @@ $:
       docker:
         image: golang:1.26.11
       stages:
-        - name: build-server
+        - name: build-and-publish
           script: |
+            set -e
             VER=$(echo "$CNB_BRANCH" | sed -n 's/^panel-v//p')
             if [ -z "$VER" ]; then echo "skip: not panel-v* tag"; exit 0; fi
             TAG="$CNB_BRANCH"
@@ -46,13 +47,15 @@ $:
             REPO=$(find "$(pwd)" -maxdepth 3 -name go.mod | head -1 | xargs dirname)
             echo "repo: $REPO"
             cd "$REPO"
+
+            # ---- 构建两架构 ----
             LDFLAGS="-s -w -X cnb.cool/hanyuxin/panel/internal/core.Version=$VER"
             mkdir -p dist
             GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/hanyuxin-linux-amd64 ./cmd/server
             GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/hanyuxin-linux-arm64 ./cmd/server
             A64=$(sha256sum dist/hanyuxin-linux-amd64 | awk '{print $1}')
             ARM=$(sha256sum dist/hanyuxin-linux-arm64 | awk '{print $1}')
-            # 清单：二进制走 Release 附件下载地址；urls 为多地址回退（0.42.16+ 面板支持）
+            # 清单：二进制走 Release 附件下载地址（urls 数组供 0.42.16+ 面板多地址回退）
             printf '{
               "version": "%s",
               "notes": "%s",
@@ -63,70 +66,60 @@ $:
             }
             ' "$VER" "hanyuxin-panel $VER (CNB cloud build)" "$CNB_REPO_SLUG" "$TAG" "$A64" "$CNB_REPO_SLUG" "$TAG" "$ARM" > dist/upgrade-manifest.json
             cat dist/upgrade-manifest.json
-            ls -lh dist/
-        - name: publish-release
-          script: |
-            VER=$(echo "$CNB_BRANCH" | sed -n 's/^panel-v//p')
-            if [ -z "$VER" ]; then echo "skip: not panel-v* tag"; exit 0; fi
-            TAG="$CNB_BRANCH"
-            cd "$CNB_BUILD_WORKSPACE"
-            REPO=$(find "$(pwd)" -maxdepth 3 -name go.mod | head -1 | xargs dirname)
-            cd "$REPO"
+
+            # ---- 发布到 CNB Release 附件 ----
             API="https://api.cnb.cool"
             SLUG="$CNB_REPO_SLUG"
-            JSON="Content-Type: application/json"
-            auth() { curl -s -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$@"; }
-            # 1) release 不存在则创建（tag_push 时 tag 已存在，target_commitish 不必传）
-            REL_ID=$(auth "$API/$SLUG/-/releases/tags/$TAG" | grep -oE '"id": *"?[0-9]+' | head -1 | grep -oE '[0-9]+')
+            # 1) release 不存在则创建（不用 shell 函数：命令替换子 shell 里看不到父 shell 函数）
+            REL_ID=$(curl -s -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" \
+              "$API/$SLUG/-/releases/tags/$TAG" | grep -oE '"id": *"?[0-9]+' | head -1 | grep -oE '[0-9]+')
             if [ -z "$REL_ID" ]; then
               echo "creating release $TAG"
-              auth -X POST -H "$JSON" "$API/$SLUG/-/releases" \
+              curl -s -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" -H "Content-Type: application/json" \
+                "$API/$SLUG/-/releases" \
                 -d "{\"tag_name\":\"$TAG\",\"name\":\"hanyuxin-panel $VER\",\"body\":\"hanyuxin-panel $VER (CNB cloud build)\",\"draft\":false,\"prerelease\":false,\"make_latest\":\"true\"}" \
-                -o /tmp/rel.json -w "create: %{http_code}\n"
+                -o /tmp/rel.json
               REL_ID=$(grep -oE '"id": *"?[0-9]+' /tmp/rel.json | head -1 | grep -oE '[0-9]+')
             fi
             if [ -z "$REL_ID" ]; then echo "ERROR: cannot resolve release id"; cat /tmp/rel.json 2>/dev/null; exit 1; fi
             echo "release id: $REL_ID"
-            # 2) 逐文件上传附件：获取预签名上传地址 -> PUT -> 确认（ttl=0 永久）
-            upload_asset() {
-              F="$1"; NAME="$(basename "$F")"; SZ=$(stat -c%s "$F")
-              RESP=$(auth -X POST -H "$JSON" "$API/$SLUG/-/releases/$REL_ID/asset-upload-url" \
-                -d "{\"asset_name\":\"$NAME\",\"size\":$SZ,\"overwrite\":true,\"ttl\":0}")
-              UURL=$(echo "$RESP" | grep -oE '"upload_url":"[^"]+"' | head -1 | sed 's/^"upload_url":"//; s/"$//; s/\\u0026/\&/g; s/\\\//\//g')
-              VURL=$(echo "$RESP" | grep -oE '"verify_url":"[^"]+"' | head -1 | sed 's/^"verify_url":"//; s/"$//; s/\\u0026/\&/g; s/\\\//\//g')
-              if [ -z "$UURL" ]; then echo "ERROR: no upload_url for $NAME: $RESP"; exit 1; fi
+
+            # 2) 逐文件上传附件：预签名上传地址 -> PUT -> 确认（ttl=0 永久）
+            for F in dist/hanyuxin-linux-amd64 dist/hanyuxin-linux-arm64 dist/upgrade-manifest.json; do
+              NAME=$(basename "$F")
+              SZ=$(stat -c%s "$F")
+              curl -s -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" -H "Content-Type: application/json" \
+                "$API/$SLUG/-/releases/$REL_ID/asset-upload-url" \
+                -d "{\"asset_name\":\"$NAME\",\"size\":$SZ,\"overwrite\":true,\"ttl\":0}" > /tmp/up.json
+              UURL=$(sed 's/\\u0026/\&/g; s/\\\//\//g' /tmp/up.json | grep -oE '"upload_url":"[^"]+"' | head -1 | sed 's/^"upload_url":"//; s/"$//')
+              VURL=$(sed 's/\\u0026/\&/g; s/\\\//\//g' /tmp/up.json | grep -oE '"verify_url":"[^"]+"' | head -1 | sed 's/^"verify_url":"//; s/"$//')
+              if [ -z "$UURL" ]; then echo "ERROR: no upload_url for $NAME"; cat /tmp/up.json; exit 1; fi
               CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT --upload-file "$F" "$UURL")
               case "$CODE" in 200|201|204) ;; *) echo "ERROR: PUT $NAME HTTP $CODE"; exit 1;; esac
-              if [ -n "$VURL" ]; then auth -X POST "$VURL" -o /dev/null -w "confirm $NAME: %{http_code}\n"; fi
+              if [ -n "$VURL" ]; then
+                curl -s -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$VURL" -o /dev/null -w "confirm $NAME: %{http_code}\n"
+              fi
               echo "asset uploaded: $NAME ($SZ bytes)"
-            }
-            upload_asset dist/hanyuxin-linux-amd64
-            upload_asset dist/hanyuxin-linux-arm64
-            upload_asset dist/upgrade-manifest.json
+            done
+
             # 3) 匿名下载自检（主域名 302/200 视为可用）
             for F in hanyuxin-linux-amd64 hanyuxin-linux-arm64 upgrade-manifest.json; do
               CODE=$(curl -s -o /dev/null -w "%{http_code}" -I "https://cnb.cool/$SLUG/-/releases/download/$TAG/$F")
               echo "check $F: HTTP $CODE"
               case "$CODE" in 200|302) ;; *) echo "ERROR: $F not downloadable anonymously"; exit 1;; esac
             done
-            echo "release $TAG published"
-        - name: publish-manifest-to-repo
-          script: |
-            VER=$(echo "$CNB_BRANCH" | sed -n 's/^panel-v//p')
-            if [ -z "$VER" ]; then echo "skip: not panel-v* tag"; exit 0; fi
-            cd "$CNB_BUILD_WORKSPACE"
-            REPO=$(find "$(pwd)" -maxdepth 3 -name go.mod | head -1 | xargs dirname)
-            cd "$REPO"
+
+            # ---- upgrade-manifest.json 回写 main/release/（小文件 raw 不受限，老版本面板清单地址兼容）----
             git config user.email "git@hanyuxin.cn"
             git config user.name "hanyuxin"
             git remote set-url origin "https://cnb:$CNB_TOKEN@cnb.cool/$CNB_REPO_SLUG.git"
             git fetch origin main
             git checkout -B main origin/main
             mkdir -p release
-            # 仅清单回写 raw（小文件）；大文件二进制移出 git（历史已占用，新增不再入库）
             cp dist/upgrade-manifest.json release/
-            git rm -r --cached --ignore-unmatch release/hanyuxin-linux-* >/dev/null 2>&1 || true
+            # 大文件二进制不再入库 git（历史已占用，仅移除跟踪）
+            git rm -r --cached --ignore-unmatch release/hanyuxin-linux-* > /dev/null 2>&1 || true
             git add release/
-            git commit -m "release: panel v$VER (CNB Release build)" || { echo "no changes"; exit 0; }
+            git commit -m "release: panel v$VER (CNB Release build)" || { echo "no manifest changes"; exit 0; }
             git push origin main
-            echo "manifest for v$VER published to main/release/"
+            echo "panel v$VER published: Release assets + manifest on main/release/"
