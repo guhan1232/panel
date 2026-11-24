@@ -70,16 +70,23 @@ $:
             # ---- 发布到 CNB Release 附件 ----
             API="https://api.cnb.cool"
             SLUG="$CNB_REPO_SLUG"
-            # 1) release 不存在则创建（不用 shell 函数：命令替换子 shell 里看不到父 shell 函数）
+            # 1) release 不存在则创建（提取链末尾 grep 可能无匹配，必须 || true 兜底，
+            #    否则 set -e 会在 404 分支直接终止脚本）
             REL_ID=$(curl -s -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" \
-              "$API/$SLUG/-/releases/tags/$TAG" | grep -oE '"id": *"?[0-9]+' | head -1 | grep -oE '[0-9]+')
+              "$API/$SLUG/-/releases/tags/$TAG" | grep -oE '"id": *"?[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
             if [ -z "$REL_ID" ]; then
               echo "creating release $TAG"
               curl -s -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" -H "Content-Type: application/json" \
                 "$API/$SLUG/-/releases" \
                 -d "{\"tag_name\":\"$TAG\",\"name\":\"hanyuxin-panel $VER\",\"body\":\"hanyuxin-panel $VER (CNB cloud build)\",\"draft\":false,\"prerelease\":false,\"make_latest\":\"true\"}" \
                 -o /tmp/rel.json
-              REL_ID=$(grep -oE '"id": *"?[0-9]+' /tmp/rel.json | head -1 | grep -oE '[0-9]+')
+              echo "create resp: $(head -c 400 /tmp/rel.json)"
+              REL_ID=$(grep -oE '"id": *"?[0-9]+' /tmp/rel.json | head -1 | grep -oE '[0-9]+' || true)
+              if [ -z "$REL_ID" ]; then
+                sleep 2
+                REL_ID=$(curl -s -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" \
+                  "$API/$SLUG/-/releases/tags/$TAG" | grep -oE '"id": *"?[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
+              fi
             fi
             if [ -z "$REL_ID" ]; then echo "ERROR: cannot resolve release id"; cat /tmp/rel.json 2>/dev/null; exit 1; fi
             echo "release id: $REL_ID"
@@ -102,11 +109,11 @@ $:
               echo "asset uploaded: $NAME ($SZ bytes)"
             done
 
-            # 3) 匿名下载自检（主域名 302/200 视为可用）
+            # 3) 匿名下载自检（Range GET，200/206/302 均视为可用）
             for F in hanyuxin-linux-amd64 hanyuxin-linux-arm64 upgrade-manifest.json; do
-              CODE=$(curl -s -o /dev/null -w "%{http_code}" -I "https://cnb.cool/$SLUG/-/releases/download/$TAG/$F")
+              CODE=$(curl -s -o /dev/null -w "%{http_code}" -r 0-0 "https://cnb.cool/$SLUG/-/releases/download/$TAG/$F")
               echo "check $F: HTTP $CODE"
-              case "$CODE" in 200|302) ;; *) echo "ERROR: $F not downloadable anonymously"; exit 1;; esac
+              case "$CODE" in 200|206|302) ;; *) echo "ERROR: $F not downloadable anonymously"; exit 1;; esac
             done
 
             # ---- upgrade-manifest.json 回写 main/release/（小文件 raw 不受限，老版本面板清单地址兼容）----
