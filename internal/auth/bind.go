@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -20,8 +21,8 @@ import (
 
 // 绑定信息（settings KV 持久化）。
 type bindDevice struct {
-	UID          uint      `json:"uid"`           // 生成密钥的管理员（APP 以其身份获得会话）
-	DeviceName   string    `json:"device_name"`   // APP 上报的设备名
+	UID          uint      `json:"uid"`         // 生成密钥的管理员（APP 以其身份获得会话）
+	DeviceName   string    `json:"device_name"` // APP 上报的设备名
 	DeviceModel  string    `json:"device_model"`
 	BoundAt      time.Time `json:"bound_at"`
 	SessionToken string    `json:"session_token"` // 绑定会话令牌（新设备顶替时吊销）
@@ -96,8 +97,11 @@ func (s *Service) bindUnbind(c *gin.Context) {
 }
 
 // bindLogin POST /auth/bind/login（匿名，安全入口之后）：绑定密钥换取会话。
-// 请求：{bind_key, device_name, device_model}
+// 请求：{bind_key, device_name, device_model, set_cookie}
 // 校验通过 → 以密钥生成者身份签发 client=app 的 30 天会话（新设备顶替旧设备）。
+// set_cookie=true 时额外用 Set-Cookie 下发 wm_session（供 Windows 桌面客户端
+// 内置浏览器免密登录——JS 无法覆盖 profile 里残留的 HttpOnly 会话 Cookie，
+// 必须由服务端下发才能覆盖），与 qrExchange 的 Cookie 语义一致。
 func (s *Service) bindLogin(c *gin.Context) {
 	ip := c.ClientIP()
 	if !bindRate.allow("bind:"+ip, 5, time.Minute) {
@@ -108,6 +112,7 @@ func (s *Service) bindLogin(c *gin.Context) {
 		BindKey     string `json:"bind_key" binding:"required"`
 		DeviceName  string `json:"device_name"`
 		DeviceModel string `json:"device_model"`
+		SetCookie   bool   `json:"set_cookie"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
@@ -160,6 +165,14 @@ func (s *Service) bindLogin(c *gin.Context) {
 	})
 	core.SetSetting(s.db, kBindDevice, string(newDev))
 	slog.Info("APP 绑定登录成功", "username", u.Username, "device", req.DeviceName, "ip", ip)
+	// 桌面客户端内置浏览器免密登录：服务端直接下发会话 Cookie，
+	// Set-Cookie 可覆盖残留的旧 HttpOnly Cookie（JS document.cookie 做不到）。
+	if req.SetCookie {
+		http.SetCookie(c.Writer, &http.Cookie{
+			Name: CookieSession, Value: token, Path: "/", HttpOnly: true,
+			SameSite: http.SameSiteLaxMode, MaxAge: int(appSessionTTL.Seconds()),
+		})
+	}
 	core.OK(c, gin.H{
 		"token":      token,
 		"expires_at": sess.ExpiresAt.Unix(),

@@ -25,11 +25,12 @@ type server struct {
 	Entrance   string    `json:"entrance"` // 安全入口（/s/<entrance>）
 	Username   string    `json:"username"`
 	Password   string    `json:"password"` // dpapi: 密文；空=未保存
+	BindKey    string    `json:"bind_key"` // dpapi: 密文；绑定二维码 key，用于免密自动登录
 	CreatedAt  time.Time `json:"created_at"`
 	LastOpenAt time.Time `json:"last_open_at"`
 }
 
-// serverView 列表视图：密码不出进程，只回 has_password。
+// serverView 列表视图：密码/密钥不出进程，只回 has_* 布尔。
 type serverView struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -37,6 +38,7 @@ type serverView struct {
 	Entrance    string `json:"entrance"`
 	Username    string `json:"username"`
 	HasPassword bool   `json:"has_password"`
+	HasBindKey  bool   `json:"has_bind_key"`
 	LastOpenAt  string `json:"last_open_at"`
 }
 
@@ -144,6 +146,7 @@ func (s *store) listRedacted() []*serverView {
 		out = append(out, &serverView{
 			ID: sv.ID, Name: sv.Name, Host: sv.Host, Entrance: sv.Entrance,
 			Username: sv.Username, HasPassword: sv.Password != "",
+			HasBindKey: sv.BindKey != "",
 			LastOpenAt: formatTime(sv.LastOpenAt),
 		})
 	}
@@ -175,6 +178,27 @@ func (sv *server) setPassword(plain string) error {
 	return nil
 }
 
+// bindCredentials 解密绑定密钥（DPAPI 失败视为未保存）。
+func (sv *server) bindCredentials() (string, error) {
+	if sv.BindKey == "" {
+		return "", nil
+	}
+	return dpapiUnprotect(sv.BindKey)
+}
+
+func (sv *server) setBindKey(plain string) error {
+	if plain == "" {
+		sv.BindKey = ""
+		return nil
+	}
+	enc, err := dpapiProtect(plain)
+	if err != nil {
+		return err
+	}
+	sv.BindKey = enc
+	return nil
+}
+
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -186,31 +210,50 @@ func formatTime(t time.Time) string {
 
 // parseBindText 解析绑定/登录二维码内容或完整面板地址。
 // 支持：
-//  1. hanyuxin://login?v=1&host=<url-encoded>&entrance=<code>...（Web 端二维码原样粘贴）
-//  2. https://1.2.3.4:8080/s/<code>（完整访问地址）
-//  3. https://1.2.3.4:8080 （不带入口，entrance 返回空）
-func parseBindText(text string) (host, entrance string) {
+//  1. hanyuxin://bind?v=1&host=<url-encoded>&entrance=<code>&key=<绑定密钥>...
+//     （Web 端「绑定 APP」二维码原样粘贴，key 用于免密自动登录）
+//  2. hanyuxin://login?...（扫码登录码：key 一次性，忽略）
+//  3. https://1.2.3.4:8080/s/<code>（完整访问地址）
+//  4. https://1.2.3.4:8080 （不带入口，entrance 返回空）
+func parseBindText(text string) (host, entrance, key string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return "", ""
+		return "", "", ""
 	}
 	if strings.HasPrefix(text, "hanyuxin://") {
 		if u, err := url.Parse(text); err == nil {
 			q := u.Query()
-			return strings.TrimRight(q.Get("host"), "/"), strings.TrimSpace(q.Get("entrance"))
+			// 仅「绑定 APP」码（hanyuxin://bind）的 key 可复用；登录码 key 一次性
+			if strings.HasPrefix(strings.TrimPrefix(text, "hanyuxin://"), "bind") {
+				key = strings.TrimSpace(q.Get("key"))
+			}
+			return strings.TrimRight(q.Get("host"), "/"), strings.TrimSpace(q.Get("entrance")), key
 		}
-		return "", ""
+		return "", "", ""
 	}
 	if u, err := url.Parse(text); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
-		return splitPanelURL(u)
+		host, entrance = splitPanelURL(u)
+		return host, entrance, ""
 	}
-	return "", ""
+	return "", "", ""
+}
+
+// bindName 解析二维码文本中的 name 参数（「绑定 APP」码承载面板名称）。
+func bindName(text string) string {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "hanyuxin://") {
+		return ""
+	}
+	if u, err := url.Parse(text); err == nil {
+		return strings.TrimSpace(u.Query().Get("name"))
+	}
+	return ""
 }
 
 // normalizePanelInput 归一化面板地址与安全入口（兼容直接粘贴完整地址）。
 func normalizePanelInput(host, entrance string) (string, string) {
 	if strings.HasPrefix(host, "hanyuxin://") {
-		h, e := parseBindText(host)
+		h, e, _ := parseBindText(host)
 		if e != "" {
 			if entrance == "" {
 				entrance = e
