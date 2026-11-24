@@ -19,18 +19,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -218,7 +228,63 @@ fun DashboardScreen(server: ServerInfo) {
                         .fillMaxWidth()
                         .background(HeroBrush, RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)),
                 ) {
-                    Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp)) {
+                    Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp)) {
+                        // 工行顶栏式品牌行：品牌名 + 消息铃铛（红点）+ 设置
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "寒语馨面板",
+                                color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .clickable { Router.push(Router.Route.Alerts(server, onClose = { Router.pop() })) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Outlined.Notifications, "消息中心", tint = Color.White, modifier = Modifier.size(19.dp))
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = (-7).dp, y = 6.dp)
+                                        .size(8.dp)
+                                        .background(Color(0xFFFF5147), CircleShape),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .clickable { Router.push(Router.Route.Settings(server)) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Outlined.Settings, "系统设置", tint = Color.White, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        // 工行式搜索胶囊：点击进入「功能直达」
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .clickable { Router.push(Router.Route.FuncSearch(server)) }
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Search, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "搜索功能，直达面板服务",
+                                color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
                         // 卡面行：主机徽章+主机名 / 右侧 IP
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
@@ -287,6 +353,54 @@ fun DashboardScreen(server: ServerInfo) {
                         ).joinToString(" · ").ifBlank { "系统信息" },
                         tag = "消息",
                     )
+                }
+            }
+
+            // ---- ③ 常用功能 5 列宫格（工行首页宫格式，红/青绿交替）----
+            item {
+                SectionBar("常用功能", trailing = {
+                    Text(
+                        "全部 ›",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.clickable { Router.push(Router.Route.FuncSearch(server)) },
+                    )
+                })
+            }
+            item {
+                Column(Modifier.padding(horizontal = 14.dp)) {
+                    BankCard {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            val quick = listOf(
+                                Triple(Icons.Outlined.Language, "网站", Router.Route.Sites(server)),
+                                Triple(Icons.Outlined.Storage, "数据库", Router.Route.Databases(server)),
+                                Triple(Icons.Outlined.Extension, "商店", Router.Route.AppStore(server)),
+                                Triple(Icons.Outlined.Cloud, "Docker", Router.Route.Docker(server)),
+                                Triple(Icons.Outlined.Terminal, "终端", Router.Route.Terminal(server)),
+                                Triple(Icons.Outlined.Schedule, "计划任务", Router.Route.Cron(server)),
+                                Triple(Icons.Outlined.Security, "防火墙", Router.Route.Firewall(server)),
+                                Triple(Icons.Outlined.VpnKey, "SSL", Router.Route.Certs(server)),
+                                Triple(Icons.Outlined.Memory, "进程", Router.Route.Proc(server)),
+                                Triple(Icons.Outlined.AccountTree, "节点", Router.Route.Nodes(server)),
+                            )
+                            quick.chunked(5).forEach { rowItems ->
+                                Row(Modifier.fillMaxWidth()) {
+                                    rowItems.forEachIndexed { index, (icon, title, route) ->
+                                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                            BankTile(
+                                                icon = icon,
+                                                title = title,
+                                                tint = if (index % 2 == 0) BrandGold else InfoSky,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = { Router.push(route) },
+                                            )
+                                        }
+                                    }
+                                    repeat(5 - rowItems.size) { Box(Modifier.weight(1f)) }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

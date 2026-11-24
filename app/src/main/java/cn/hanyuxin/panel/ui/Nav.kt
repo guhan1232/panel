@@ -71,6 +71,8 @@ object Router {
         data class QrApprove(val server: ServerInfo, val key: String, val onDone: () -> Unit) : Route()
         data class Editor(val server: ServerInfo, val path: String, val onClose: () -> Unit) : Route()
         data class Alerts(val server: ServerInfo, val onClose: () -> Unit) : Route()
+        // 全局功能直达搜索页（金融 APP 顶部搜索形态）
+        data class FuncSearch(val server: ServerInfo) : Route()
         // 全功能页（服务/运维宫格入口）
         data class Sites(val server: ServerInfo) : Route()
         data class Databases(val server: ServerInfo) : Route()
@@ -176,6 +178,7 @@ fun RootApp() {
         is Router.Route.QrApprove -> QrApproveScreen(o.server, o.key, o.onDone)
         is Router.Route.Editor -> EditorScreen(o.server, o.path, o.onClose)
         is Router.Route.Alerts -> AlertsScreen(o.server, o.onClose)
+        is Router.Route.FuncSearch -> FunctionSearchScreen(o.server)
         is Router.Route.Sites -> SitesScreen(o.server)
         is Router.Route.Databases -> DatabaseScreen(o.server)
         is Router.Route.AppStore -> AppStoreScreen(o.server)
