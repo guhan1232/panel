@@ -23,3 +23,14 @@ design-system.html
 dbg-*.txt
 dbg-*.json
 .gstack/
+
+# 签名密钥与本机配置（含密码，禁止入库）
+keystore.properties
+keystore/
+local.properties
+
+# Gradle / Android 构建产物
+.gradle/
+build/
+app/build/
+*.apk

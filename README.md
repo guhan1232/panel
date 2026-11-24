@@ -78,6 +78,16 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/raw/main/scripts/install.sh | bash
 | ⚙ 系统设置 | 面板名称 / 改密 / 开放 API Token（生成/禁用） |
 | 🌍 界面 | 中/英双语、亮暗主题、青绿主色设计体系（1Panel 风格卡片质感） |
 
+## 桌面客户端（Windows）
+
+单 exe 原生 Windows 工具（`cmd/desktop`，Go + WebView2，约 7MB）：像内置了一个浏览器一样，登录面板即可管理全部机器。
+
+- 服务器（面板）列表本地管理，卡片式增删改；粘贴 Web 端「绑定 APP」二维码内容一键导入
+- 内置 WebView2 浏览器打开 `https://面板/s/安全入口`，登录会话跨启动保留
+- 可选保存账密（Windows DPAPI 加密），打开面板时自动填充登录表单（不自动提交，兼容 TOTP）
+- 自签 HTTPS 证书直接放行（仅客户端进程内生效）；「测试连接」校验入口正确性
+- 构建：`make desktop` → `bin/hanyuxin-desktop.exe`，设计文档见 [docs/DESKTOP.md](docs/DESKTOP.md)
+
 ## 移动 APP（Android）
 
 原生 Kotlin + Compose（无 GMS 依赖），与 Web 端**功能全量对齐**：
@@ -107,6 +117,7 @@ make build           # 本机构建 bin/hanyuxin(.exe)
 make linux           # Linux amd64（前端 + 交叉编译一步完成）
 make linux-arm64     # Linux arm64
 make agent           # 多节点 Agent（amd64）
+make desktop         # Windows 桌面客户端 bin/hanyuxin-desktop.exe（内置 WebView2 浏览器）
 make release         # 全平台构建并打 tar.gz 到 bin/
 make vet             # go vet 全量检查
 ```
@@ -117,6 +128,7 @@ make vet             # go vet 全量检查
 |---|---|
 | cmd/server | 面板主程序 |
 | cmd/agent | 多节点 Agent |
+| cmd/desktop | Windows 桌面客户端（内置 WebView2 浏览器，单 exe，见 [docs/DESKTOP.md](docs/DESKTOP.md)） |
 | internal/modules | 后端业务模块（网站/数据库/Docker/终端/防火墙/证书/审计/通知/用户…） |
 | web/ | Vue3 前端（go:embed 嵌入） |
 | app-android/ | Android APP（Kotlin + Compose） |

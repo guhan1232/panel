@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>寒语馨面板 · Windows 客户端</title>
+<style>
+  :root{
+    --accent:#0e9e8e; --accent-dark:#0b7f72; --bg:#f4f7f7; --card:#ffffff;
+    --line:#e4eaea; --text:#1f2d2d; --sub:#6b7f7f; --danger:#d9534f;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;}
+  .wrap{max-width:1080px;margin:0 auto;padding:28px 24px 60px}
+  header{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+  .brand{display:flex;align-items:center;gap:12px}
+  .logo{width:40px;height:40px;border-radius:12px;background:linear-gradient(135deg,#12b3a2,#0b7f72);
+    color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700}
+  h1{font-size:19px;margin:0}
+  .ver{font-size:12px;color:var(--sub);background:#eef4f3;border:1px solid var(--line);
+    padding:1px 9px;border-radius:999px;margin-left:8px;vertical-align:2px}
+  .hint{color:var(--sub);font-size:12.5px;margin:2px 0 22px}
+  .toolbar{display:flex;gap:10px;margin-bottom:18px;align-items:center}
+  button{cursor:pointer;border:none;border-radius:8px;padding:8px 16px;font-size:13.5px;
+    font-family:inherit;transition:filter .15s}
+  button:hover{filter:brightness(1.06)}
+  .primary{background:var(--accent);color:#fff}
+  .ghost{background:#fff;border:1px solid var(--line);color:var(--text)}
+  .danger{background:#fff;border:1px solid #f0d2d1;color:var(--danger)}
+  .mini{padding:4px 10px;font-size:12.5px;border-radius:6px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 18px 14px;
+    box-shadow:0 1px 3px rgba(31,45,45,.05);display:flex;flex-direction:column;gap:6px}
+  .card .name{font-size:15.5px;font-weight:600;display:flex;align-items:center;gap:8px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none}
+  .url{color:var(--sub);font-size:12.5px;word-break:break-all;font-family:Consolas,monospace}
+  .meta{font-size:12px;color:var(--sub)}
+  .chip{display:inline-block;background:#eef4f3;border:1px solid var(--line);border-radius:5px;
+    padding:0 8px;font-size:12px;color:var(--accent-dark);font-family:Consolas,monospace}
+  .ops{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .empty{background:var(--card);border:1px dashed #c7d6d4;border-radius:14px;padding:48px 24px;
+    text-align:center;color:var(--sub)}
+  .empty b{color:var(--text);font-size:15px}
+  .empty ol{text-align:left;display:inline-block;margin:14px 0 0;padding-left:18px;font-size:13px}
+  dialog{border:none;border-radius:14px;padding:0;max-width:520px;width:92vw;
+    box-shadow:0 18px 60px rgba(0,0,0,.22)}
+  dialog::backdrop{background:rgba(15,23,42,.35)}
+  .dlg{padding:22px 24px}
+  .dlg h3{margin:0 0 16px;font-size:16px}
+  .field{margin-bottom:12px}
+  .field label{display:block;font-size:12.5px;color:var(--sub);margin-bottom:4px}
+  .field input,.field textarea{width:100%;border:1px solid var(--line);border-radius:8px;
+    padding:8px 10px;font-size:13.5px;font-family:inherit;background:#fff;color:var(--text)}
+  .field input:focus,.field textarea:focus{outline:none;border-color:var(--accent)}
+  .field textarea{resize:vertical;min-height:56px;font-family:Consolas,monospace;font-size:12.5px}
+  .row{display:flex;gap:10px}.row .field{flex:1}
+  .check{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--sub);margin-bottom:10px}
+  .dlg-foot{display:flex;gap:10px;justify-content:flex-end;margin-top:6px}
+  .probe{font-size:12.5px;margin-top:8px;min-height:18px}
+  .probe.ok{color:var(--accent-dark)} .probe.err{color:var(--danger)}
+  #toast{position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:99;
+    background:#1f2d2d;color:#fff;border-radius:999px;padding:7px 18px;font-size:13px;
+    display:none;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+  #toast.ok{background:var(--accent-dark)} #toast.err{background:#b3403c}
+  code{background:#eef4f3;border-radius:4px;padding:0 5px;font-size:12px;font-family:Consolas,monospace}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">寒</div>
+      <h1>寒语馨面板 · Windows 客户端<span class="ver" id="ver"></span></h1>
+    </div>
+    <button class="primary" onclick="openAdd()">＋ 添加面板</button>
+  </header>
+  <div class="hint">内置浏览器打开面板即像浏览器一样登录管理全部机器；登录会话由客户端保留，下次打开免登录。</div>
+  <div class="grid" id="list"></div>
+  <div class="empty" id="empty" style="display:none">
+    <b>还没有添加任何面板</b>
+    <ol>
+      <li>在面板 Web 端登录页打开「绑定 APP」二维码，把二维码内容原样粘贴到 <code>添加面板 → 导入</code>；</li>
+      <li>或手动填写面板地址（<code>https://IP:端口</code>）与安全入口（面板 <code>config.yaml</code> 的 <code>entrance</code>）；</li>
+      <li>可选保存用户名密码（Windows DPAPI 加密，仅本机本用户可解密），打开时自动填充登录表单。</li>
+    </ol>
+  </div>
+</div>
+
+<dialog id="dlg">
+  <div class="dlg">
+    <h3 id="dlgTitle">添加面板</h3>
+    <div class="field" id="importField">
+      <label>从二维码导入（可选）：粘贴 Web 端「绑定 APP」二维码内容，自动填地址与安全入口</label>
+      <textarea id="fImport" placeholder="hanyuxin://login?v=1&host=https%3A%2F%2F1.2.3.4%3A8080&entrance=xxxx"></textarea>
+      <button class="ghost mini" style="margin-top:6px" onclick="doImport()">解析并填充</button>
+    </div>
+    <div class="field">
+      <label>名称</label>
+      <input id="fName" placeholder="留空则取面板地址">
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>面板地址（https://IP:端口）</label>
+        <input id="fHost" placeholder="https://1.2.3.4:8080">
+      </div>
+      <div class="field" style="flex:.7">
+        <label>安全入口 entrance</label>
+        <input id="fEntrance" placeholder="ab12cd34">
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>用户名（可选）</label>
+        <input id="fUser" autocomplete="off">
+      </div>
+      <div class="field">
+        <label id="passLabel">密码（可选，DPAPI 加密保存）</label>
+        <input id="fPass" type="password" autocomplete="new-password">
+      </div>
+    </div>
+    <div class="check" id="clearPassRow" style="display:none">
+      <input type="checkbox" id="fClear"> <span>清除已保存的密码</span>
+    </div>
+    <div class="probe" id="probeOut"></div>
+    <div class="dlg-foot">
+      <button class="ghost" onclick="doProbe()">测试连接</button>
+      <button class="ghost" onclick="dlg.close()">取消</button>
+      <button class="primary" onclick="doSave()">保存</button>
+    </div>
+  </div>
+</dialog>
+<div id="toast"></div>
+
+<script>
+let editingId = null;
+const $ = s => document.querySelector(s);
+
+function toast(msg, cls){
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = cls || '';
+  t.style.display = 'block';
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.style.display = 'none', 2800);
+}
+function esc(s){
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+
+async function refresh(){
+  const list = await srvList();
+  $('#empty').style.display = list.length ? 'none' : 'block';
+  $('#list').innerHTML = list.map(s => `
+    <div class="card">
+      <div class="name"><span class="dot"></span>${esc(s.name)}</div>
+      <div class="url">${esc(s.host)}/s/<span class="chip">${esc(s.entrance)}</span></div>
+      <div class="meta">
+        ${s.username ? '账号 ' + esc(s.username) + (s.has_password ? '（已存密码）' : '') : '未保存账号'}
+        ${s.last_open_at ? ' · 上次打开 ' + esc(s.last_open_at) : ''}
+      </div>
+      <div class="ops">
+        <button class="primary mini" onclick="openPanel('${s.id}')">打开面板</button>
+        <button class="ghost mini" onclick="editPanel('${s.id}')">编辑</button>
+        <button class="ghost mini" onclick="external('${s.id}')">系统浏览器</button>
+        <button class="danger mini" onclick="delPanel('${s.id}')">删除</button>
+      </div>
+    </div>`).join('');
+}
+
+async function openPanel(id){
+  toast('正在打开面板…');
+  await srvOpen(id);
+}
+
+async function delPanel(id){
+  if (!confirm('确定删除该面板？仅删除客户端的接入配置，不影响面板本身。')) return;
+  await srvDelete(id);
+  refresh();
+}
+
+async function external(id){
+  const list = await srvList();
+  const s = list.find(x => x.id === id);
+  if (s) appOpenExternal(s.host + '/s/' + s.entrance);
+}
+
+function openAdd(){
+  editingId = null;
+  $('#dlgTitle').textContent = '添加面板';
+  ['#fName','#fHost','#fEntrance','#fUser','#fPass','#fImport'].forEach(s => $(s).value = '');
+  $('#importField').style.display = 'block';
+  $('#clearPassRow').style.display = 'none';
+  $('#passLabel').textContent = '密码（可选，DPAPI 加密保存）';
+  $('#probeOut').textContent = '';
+  $('#probeOut').className = 'probe';
+  dlg.showModal();
+}
+
+async function editPanel(id){
+  const list = await srvList();
+  const s = list.find(x => x.id === id);
+  if (!s) return;
+  editingId = id;
+  $('#dlgTitle').textContent = '编辑面板';
+  $('#fName').value = s.name;
+  $('#fHost').value = s.host;
+  $('#fEntrance').value = s.entrance;
+  $('#fUser').value = s.username;
+  $('#fPass').value = '';
+  $('#fImport').value = '';
+  $('#importField').style.display = 'none';
+  $('#clearPassRow').style.display = s.has_password ? 'flex' : 'none';
+  $('#passLabel').textContent = s.has_password ? '密码（留空保持不变）' : '密码（可选，DPAPI 加密保存）';
+  $('#probeOut').textContent = '';
+  $('#probeOut').className = 'probe';
+  dlg.showModal();
+}
+
+async function doImport(){
+  const r = await srvImport($('#fImport').value);
+  if (!r.ok){ toast(r.msg, 'err'); return; }
+  $('#fHost').value = r.host;
+  $('#fEntrance').value = r.entrance;
+  toast('已填充面板地址与安全入口', 'ok');
+}
+
+async function doSave(){
+  const clear = $('#fClear').checked;
+  const r = await srvSave(editingId || '', $('#fName').value, $('#fHost').value,
+    $('#fEntrance').value, $('#fUser').value, $('#fPass').value, clear);
+  if (!r.ok){ toast(r.msg, 'err'); return; }
+  dlg.close();
+  toast('已保存', 'ok');
+  refresh();
+}
+
+function doProbe(){
+  $('#probeOut').textContent = '正在测试连接…';
+  $('#probeOut').className = 'probe';
+  srvProbe($('#fHost').value, $('#fEntrance').value);
+}
+
+// srvProbe 的异步结果回传
+window.__probeResult = r => {
+  $('#probeOut').textContent = r.msg;
+  $('#probeOut').className = 'probe ' + (r.ok ? 'ok' : 'err');
+};
+
+(async () => {
+  const info = await appInfo();
+  $('#ver').textContent = 'v' + info.version;
+  await refresh();
+})();
+</script>
+</body>
+</html>
