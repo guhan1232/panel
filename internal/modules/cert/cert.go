@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -64,6 +65,9 @@ type certMeta struct {
 	Source       string    `json:"source"` // upload | acme
 	Email        string    `json:"email,omitempty"`
 	Staging      bool      `json:"staging,omitempty"`
+	CA           string    `json:"ca,omitempty"`     // ACME CA（letsencrypt/zerossl/google/sslcom/litessl）
+	EABKid       string    `json:"eab_kid,omitempty"` // EAB KeyID（续期沿用）
+	EABHmac      string    `json:"eab_hmac,omitempty"`
 	DNSProvider  string             `json:"dns_provider,omitempty"`
 	DNSAPIKey    string             `json:"dns_api_key,omitempty"`
 	DNSAPISecret string             `json:"dns_api_secret,omitempty"`
@@ -96,6 +100,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g := api.Group("/certs")
 	g.GET("", m.list)
 	g.GET("/dns-providers", dnsProvidersMeta)
+	g.GET("/cas", casMeta)
 	g.POST("/upload", m.upload)
 	g.DELETE("/:domain", m.remove)
 	g.POST("/issue", m.issue)
@@ -211,6 +216,69 @@ func (c *dnsCfg) fieldsMap() map[string]string {
 		m["api_secret"] = c.APISecret
 	}
 	return m
+}
+
+// ---- ACME CA 注册表：多 CA 免费证书（lego 支持任意 ACME 目录）----
+
+type caSpec struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Dir        string `json:"-"`
+	DirStage   string `json:"-"` // 空 = 无测试环境
+	EAB        string `json:"eab"` // required | optional | ""（不需要）
+	Doc        string `json:"doc,omitempty"`
+}
+
+// CA_PROVIDERS 免费 ACME CA（目录 URL 与 lego 官方常量一致）。
+var CA_PROVIDERS = []caSpec{
+	{ID: "letsencrypt", Name: "Let's Encrypt", Dir: "https://acme-v02.api.letsencrypt.org/directory",
+		DirStage: "https://acme-staging-v02.api.letsencrypt.org/directory", EAB: ""},
+	{ID: "zerossl", Name: "ZeroSSL", Dir: "https://acme.zerossl.com/v2/DV90", EAB: "optional",
+		Doc: "EAB 可选：不填时以邮箱直接注册；可在 ZeroSSL 开发者面板生成 EAB 提升配额"},
+	{ID: "google", Name: "Google Trust Services", Dir: "https://dv.acme-v02.api.pki.goog/directory",
+		DirStage: "https://dv.acme-v02.test-api.pki.goog/directory", EAB: "required",
+		Doc: "需在 GCP「证书管理器 → ACME 账号」获取 EAB KeyID 与 HMAC Key"},
+	{ID: "sslcom", Name: "SSL.com（免费 90 天 DV）", Dir: "https://acme.ssl.com/sslcom-dv/directory", EAB: "optional",
+		Doc: "EAB 可选：首次注册后 SSL.com 会邮件发送 EAB 凭据，填入可关联账户；需在 SSL.com 完善账单资料"},
+	{ID: "litessl", Name: "LiteSSL（亚数 TrustAsia 免费 DV）", Dir: "https://acme.litessl.com/acme/v2/directory", EAB: "required",
+		Doc: "需在 FreeSSL.cn「证书自动化 → ACME 账户管理」获取 EAB KeyID 与 HMAC Key"},
+}
+
+// FindCA 按 ID 取 CA 定义（空/未知回退 Let's Encrypt）。
+func FindCA(id string) *caSpec {
+	if id != "" {
+		for i := range CA_PROVIDERS {
+			if CA_PROVIDERS[i].ID == id {
+				return &CA_PROVIDERS[i]
+			}
+		}
+	}
+	return &CA_PROVIDERS[0]
+}
+
+// casMeta 前端 CA 选择元数据。
+func casMeta(c *gin.Context) {
+	out := make([]map[string]any, 0, len(CA_PROVIDERS))
+	for _, ca := range CA_PROVIDERS {
+		out = append(out, map[string]any{
+			"id": ca.ID, "name": ca.Name, "eab": ca.EAB,
+			"has_staging": ca.DirStage != "", "doc": ca.Doc,
+		})
+	}
+	core.OK(c, out)
+}
+
+// decodeEABHmac EAB HMAC Key 校验：base64url 字符串（lego 内部解码）。
+func decodeEABHmac(s string) error {
+	s = strings.TrimSpace(s)
+	for _, enc := range []*base64.Encoding{
+		base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding,
+	} {
+		if b, err := enc.DecodeString(s); err == nil && len(b) > 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("EAB HMAC Key 格式非法（应为 base64url 字符串）")
 }
 
 // ---- DNS 服务商元数据（spec 驱动：前端动态表单 + 后端 env 注入共用一份定义） ----
@@ -553,11 +621,20 @@ func (u *acmeUser) GetEmail() string                        { return u.email }
 func (u *acmeUser) GetRegistration() *registration.Resource { return u.reg }
 func (u *acmeUser) GetPrivateKey() crypto.PrivateKey        { return u.key }
 
-func (m *Module) ensureAccount(email string) (*acmeUser, error) {
+// accountFiles 每 CA 独立 ACME 账户文件（letsencrypt 沿用旧文件名，存量账户无缝续用）。
+func accountFiles(ca string) (string, string) {
+	if ca == "" || ca == "letsencrypt" {
+		return "account.key", "account.json"
+	}
+	return "account_" + ca + ".key", "account_" + ca + ".json"
+}
+
+func (m *Module) ensureAccount(ca, email, kid, hmac string) (*acmeUser, error) {
 	if err := os.MkdirAll(m.acmeDir(), 0o700); err != nil {
 		return nil, err
 	}
-	keyPath := filepath.Join(m.acmeDir(), "account.key")
+	keyName, regName := accountFiles(ca)
+	keyPath := filepath.Join(m.acmeDir(), keyName)
 	var key *ecdsa.PrivateKey
 	if data, err := os.ReadFile(keyPath); err == nil {
 		block, _ := pem.Decode(data)
@@ -583,7 +660,7 @@ func (m *Module) ensureAccount(email string) (*acmeUser, error) {
 		}
 	}
 	u := &acmeUser{email: email, key: key}
-	if raw, err := os.ReadFile(filepath.Join(m.acmeDir(), "account.json")); err == nil {
+	if raw, err := os.ReadFile(filepath.Join(m.acmeDir(), regName)); err == nil {
 		var reg registration.Resource
 		if json.Unmarshal(raw, &reg) == nil {
 			u.reg = &reg
@@ -592,30 +669,33 @@ func (m *Module) ensureAccount(email string) (*acmeUser, error) {
 	return u, nil
 }
 
-func (m *Module) saveAccount(u *acmeUser) {
+func (m *Module) saveAccount(ca string, u *acmeUser) {
+	_, regName := accountFiles(ca)
 	if raw, err := json.Marshal(u.reg); err == nil {
-		_ = os.WriteFile(filepath.Join(m.acmeDir(), "account.json"), raw, 0o600)
+		_ = os.WriteFile(filepath.Join(m.acmeDir(), regName), raw, 0o600)
 	}
 }
 
-// issueDomains 申请证书（阻塞，HTTP-01 需 80 端口可达面板所在服务器）。
 // IssuePublicCert 面板 HTTPS 用：HTTP-01 给域名签发公共免费 CA 证书（Let's Encrypt），返回证书/私钥目录。
-// 独立于「SSL 证书」页的常规签发（那边支持 DNS-01/泛域名/测试环境）。
+// 独立于「SSL 证书」页的常规签发（那边支持多 CA/DNS-01/泛域名/测试环境）。
 func (m *Module) IssuePublicCert(domain, email string) (string, error) {
-	return m.issueDomains([]string{domain}, email, false, nil)
+	return m.issueDomains("letsencrypt", []string{domain}, email, false, nil, "", "")
 }
 
-func (m *Module) issueDomains(domains []string, email string, staging bool, dns *dnsCfg) (string, error) {
-	u, err := m.ensureAccount(email)
+// issueDomains 申请证书（阻塞，HTTP-01 需 80 端口可达面板所在服务器）。
+// ca 为空默认 Let's Encrypt；EAB（kid/hmac）仅注册新账户时使用，已注册账户自动忽略。
+func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac string) (string, error) {
+	spec := FindCA(ca)
+	u, err := m.ensureAccount(spec.ID, email, eabKid, eabHmac)
 	if err != nil {
 		return "", err
 	}
 	cfg := lego.NewConfig(u)
-	if staging {
-		cfg.CADirURL = lego.LEDirectoryStaging
-	} else {
-		cfg.CADirURL = lego.LEDirectoryProduction
+	dir := spec.Dir
+	if staging && spec.DirStage != "" {
+		dir = spec.DirStage
 	}
+	cfg.CADirURL = dir
 	cfg.Certificate.KeyType = certcrypto.EC256
 	client, err := lego.NewClient(cfg)
 	if err != nil {
@@ -638,7 +718,15 @@ func (m *Module) issueDomains(domains []string, email string, staging bool, dns 
 		}
 	}
 	if u.reg == nil {
-		reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+		var reg *registration.Resource
+		var err error
+		if eabKid != "" && eabHmac != "" {
+			reg, err = client.Registration.RegisterWithExternalAccountBinding(registration.RegisterEABOptions{
+				TermsOfServiceAgreed: true, Kid: eabKid, HmacEncoded: eabHmac,
+			})
+		} else {
+			reg, err = client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+		}
 		if err != nil {
 			// 密钥已注册过账户时改用解析
 			if strings.Contains(strings.ToLower(err.Error()), "already exist") {
@@ -652,26 +740,27 @@ func (m *Module) issueDomains(domains []string, email string, staging bool, dns 
 			}
 		}
 		u.reg = reg
-		m.saveAccount(u)
+		m.saveAccount(spec.ID, u)
 	}
 	res, err := client.Certificate.Obtain(certificate.ObtainRequest{Domains: domains, Bundle: true})
 	if err != nil {
 		return "", fmt.Errorf("签发失败: %w", err)
 	}
 	primary := domains[0]
-	meta := certMeta{Domains: domains, Source: "acme", Email: email, Staging: staging}
+	meta := certMeta{Domains: domains, Source: "acme", Email: email, Staging: staging,
+		CA: spec.ID, EABKid: eabKid, EABHmac: eabHmac}
 	if dns != nil {
 		meta.DNSProvider = dns.Provider
 		meta.DNSAPIKey = dns.APIKey
 		meta.DNSAPISecret = dns.APISecret
 		meta.DNSFields = dns.Fields
 	}
-	dir, err := m.saveCert(primary, res.Certificate, res.PrivateKey, meta)
+	certDir, err := m.saveCert(primary, res.Certificate, res.PrivateKey, meta)
 	if err != nil {
 		return "", err
 	}
-	slog.Info("证书签发成功", "domains", strings.Join(domains, ","), "staging", staging)
-	return dir, nil
+	slog.Info("证书签发成功", "ca", spec.ID, "domains", strings.Join(domains, ","), "staging", staging)
+	return certDir, nil
 }
 
 func (m *Module) issue(c *gin.Context) {
@@ -679,6 +768,9 @@ func (m *Module) issue(c *gin.Context) {
 		Domains      []string `binding:"required"`
 		Email        string   `binding:"required,email"`
 		Staging      bool     `json:"staging"`
+		CA           string   `json:"ca"` // letsencrypt（默认）| zerossl | google | sslcom | litessl
+		EABKid       string   `json:"eab_kid"`
+		EABHmac      string   `json:"eab_hmac"`
 		Challenge    string   `json:"challenge"` // http01（默认）| dns01
 		DNSProvider  string            `json:"dns_provider"`
 		DNSAPIKey    string            `json:"dns_api_key"`
@@ -688,6 +780,17 @@ func (m *Module) issue(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
+	}
+	caSpec := FindCA(req.CA)
+	if caSpec.EAB == "required" && (strings.TrimSpace(req.EABKid) == "" || strings.TrimSpace(req.EABHmac) == "") {
+		core.Err(c, 400, caSpec.Name+" 需要填写 EAB KeyID 与 EAB HMAC Key（"+caSpec.Doc+"）")
+		return
+	}
+	if req.EABKid != "" && req.EABHmac != "" {
+		if err := decodeEABHmac(req.EABHmac); err != nil {
+			core.Err(c, 400, err.Error())
+			return
+		}
 	}
 	for i := range req.Domains {
 		req.Domains[i] = strings.ToLower(strings.TrimSpace(req.Domains[i]))
@@ -707,7 +810,7 @@ func (m *Module) issue(c *gin.Context) {
 		if req.Challenge == `dns01` {
 			dns = &dnsCfg{Provider: req.DNSProvider, APIKey: req.DNSAPIKey, APISecret: req.DNSAPISecret, Fields: req.DNSFields}
 		}
-		dir, issueErr = m.issueDomains(req.Domains, req.Email, req.Staging, dns)
+		dir, issueErr = m.issueDomains(req.CA, req.Domains, req.Email, req.Staging, dns, req.EABKid, req.EABHmac)
 	}()
 	select {
 	case <-done:
@@ -736,7 +839,7 @@ func (m *Module) checkExpiry() {
 			if meta.DNSProvider != "" {
 				dns = &dnsCfg{Provider: meta.DNSProvider, APIKey: meta.DNSAPIKey, APISecret: meta.DNSAPISecret, Fields: meta.DNSFields}
 			}
-			if _, err := m.issueDomains(meta.Domains, meta.Email, meta.Staging, dns); err != nil {
+			if _, err := m.issueDomains(meta.CA, meta.Domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac); err != nil {
 				slog.Warn("证书自动续期失败", "domain", info.Domain, "err", err)
 				notify.Send(m.db, "证书续期失败: "+info.Domain,
 					fmt.Sprintf("域名 %s 证书剩余 %d 天，自动续期失败: %v", info.Domain, info.DaysLeft, err))

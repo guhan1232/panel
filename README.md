@@ -61,7 +61,7 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/raw/main/scripts/install.sh | bash
 | ⚙ 进程管理 | 进程与 systemd 服务实时状态与控制 |
 | 🖧 节点管理 | Agent 反连接入、远程指标与命令执行 |
 | 🧱 防火墙 | ufw/firewalld 一键安装（防自锁）；端口规则、防扫描、导入导出、同步重放 |
-| 🔒 SSL 证书 | 上传 / Let's Encrypt HTTP-01·DNS-01 签发与自动续期 / 19 家 DNS 服务商；一键部署到网站 |
+| 🔒 SSL 证书 | 上传 / ACME 免费证书签发与自动续期（Let's Encrypt / ZeroSSL / Google Trust Services / SSL.com / LiteSSL，支持 EAB） / 19 家 DNS 服务商；一键部署到网站 |
 | 📊 通知与存储 | SMTP / IM Webhook（钉钉/企微/飞书/Server酱/Bark/Telegram）测试发送；S3 兼容对象存储备份 |
 | 🧾 审计日志 | 全部写操作与终端命令留痕，筛选/导出/分页，敏感参数自动掩码 |
 | 👥 用户管理 | 三角角色 RBAC（管理员/操作员/只读），禁用登录，禁止改自身 |

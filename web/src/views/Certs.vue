@@ -40,12 +40,27 @@
       </WmTable>
     </WmSectionCard>
 
-    <a-drawer v-model:open="issueDlg" title="Let's Encrypt 签发" :width="680">
+    <a-drawer v-model:open="issueDlg" title="申请免费证书（ACME）" :width="680">
       <a-form layout="vertical">
         <div class="wm-form-sec">
           <div class="wm-form-sec__title">基本信息</div>
+          <a-form-item label="证书 CA">
+            <a-select v-model:value="issue.ca" style="width: 100%" option-label-prop="label">
+              <a-select-option v-for="ca in cas" :key="ca.id" :value="ca.id" :label="ca.name">{{ ca.name }}</a-select-option>
+            </a-select>
+            <div v-if="curCA && curCA.doc" class="hint">{{ curCA.doc }}</div>
+          </a-form-item>
           <a-form-item label="域名列表"><a-input v-model:value="issue.domains" placeholder="example.com, www.example.com" /></a-form-item>
-          <a-form-item label="邮箱" style="margin-bottom: 0"><a-input v-model:value="issue.email" placeholder="用于 Let's Encrypt 账户注册" /></a-form-item>
+          <a-form-item label="邮箱" style="margin-bottom: 0"><a-input v-model:value="issue.email" placeholder="用于 ACME 账户注册" /></a-form-item>
+        </div>
+        <div class="wm-form-sec" v-if="curCA && curCA.eab">
+          <div class="wm-form-sec__title">EAB 外部账户绑定{{ curCA.eab === 'required' ? '（必填）' : '（可选）' }}</div>
+          <a-form-item label="EAB KeyID">
+            <a-input v-model:value="issue.eab_kid" class="wm-mono" :placeholder="curCA.eab === 'required' ? '必填' : '可选'" />
+          </a-form-item>
+          <a-form-item label="EAB HMAC Key" style="margin-bottom: 0">
+            <a-input-password v-model:value="issue.eab_hmac" class="wm-mono" :placeholder="curCA.eab === 'required' ? '必填（base64url 字符串）' : '可选'" />
+          </a-form-item>
         </div>
         <div class="wm-form-sec">
           <div class="wm-form-sec__title">校验方式</div>
@@ -69,8 +84,8 @@
             </a-form-item>
           </template>
           <a-form-item label="测试环境" style="margin-bottom: 0">
-            <div><a-switch v-model:checked="issue.staging" /></div>
-            <div class="hint">staging 速率限制宽松，验证流程可用后再切正式</div>
+            <div><a-switch v-model:checked="issue.staging" :disabled="!curCA || !curCA.has_staging" /></div>
+            <div class="hint">{{ curCA && curCA.has_staging ? 'staging 速率限制宽松，验证流程可用后再切正式' : '该 CA 无公开测试环境' }}</div>
           </a-form-item>
         </div>
       </a-form>
@@ -121,9 +136,28 @@ const issuing = ref(false)
 const upDlg = ref(false)
 const expiringCount = computed(() => certs.value.filter((c: any) => (c.days_left ?? 999) < 30).length)
 
-const issue = reactive({ domains: '', email: '', staging: true, challenge: 'http01', dns_provider: 'alidns', dns_api_key: '', dns_api_secret: '', dns_fields: {} as Record<string, string> })
+const issue = reactive({ domains: '', email: '', staging: true, ca: 'letsencrypt', eab_kid: '', eab_hmac: '', challenge: 'http01', dns_provider: 'alidns', dns_api_key: '', dns_api_secret: '', dns_fields: {} as Record<string, string> })
 const dnsProviders = ref<any[]>([])
 const curDnsFields = computed(() => dnsProviders.value.find((sp: any) => sp.id === issue.dns_provider)?.fields || [])
+
+// ACME CA 列表（/certs/cas）
+const cas = ref<any[]>([])
+const curCA = computed(() => cas.value.find((c: any) => c.id === issue.ca))
+
+async function loadCAs() {
+  try {
+    cas.value = (await api.get('/certs/cas')) as any
+  } catch {
+    cas.value = []
+  }
+}
+
+// CA 切换：无测试环境的 CA 关闭 staging；EAB 必填 CA 清空占位
+watch(() => issue.ca, () => {
+  issue.dns_fields = {}
+  const ca = curCA.value
+  if (ca && !ca.has_staging) issue.staging = false
+})
 
 async function loadDnsProviders() {
   try {
@@ -136,6 +170,7 @@ watch(() => issue.dns_provider, () => { issue.dns_fields = {} })
 
 function openIssue() {
   if (!dnsProviders.value.length) loadDnsProviders()
+  if (!cas.value.length) loadCAs()
   issueDlg.value = true
 }
 
@@ -188,7 +223,10 @@ async function doIssue() {
   }
   issuing.value = true
   try {
-    await api.post('/certs/issue', { domains: issue.domains.split(/[,;\s]+/).filter(Boolean), email: issue.email, staging: issue.staging }, { timeout: 200000 })
+    await api.post('/certs/issue', {
+      domains: issue.domains.split(/[,;\s]+/).filter(Boolean), email: issue.email, staging: issue.staging,
+      ca: issue.ca, eab_kid: issue.eab_kid || '', eab_hmac: issue.eab_hmac || ''
+    }, { timeout: 200000 })
     ElMessage.success('签发成功')
     issueDlg.value = false
     load()
