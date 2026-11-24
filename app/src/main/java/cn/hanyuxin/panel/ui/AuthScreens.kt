@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
@@ -63,6 +64,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -79,6 +81,7 @@ import cn.hanyuxin.panel.data.QrData
 import cn.hanyuxin.panel.data.ServerInfo
 import cn.hanyuxin.panel.data.ServerStore
 import cn.hanyuxin.panel.data.UnauthorizedException
+import cn.hanyuxin.panel.data.UpdateInfo
 import cn.hanyuxin.panel.data.clientFor
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -91,87 +94,115 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 
-// ---- 服务器列表 ----
+// ---- 服务器卡包（登录前首页，银行 APP 卡包形态）----
 
 @Composable
 fun ServersScreen(onEnter: (ServerInfo) -> Unit, onAdd: () -> Unit, onScan: () -> Unit) {
     val servers by ServerStore.servers.collectAsState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var deleting by remember { mutableStateOf<ServerInfo?>(null) }
+    // 免登录自更新：进首页即从 CNB 公开源检查，无需任何面板会话
+    var update by remember { mutableStateOf<UpdateInfo?>(null) }
+    LaunchedEffect(Unit) { update = AppUpdater.checkPublic() }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        // 青绿品牌头卡（工行轻简风入口第一屏）：青绿渐变 + 品牌名 + 副标题 + 圆角收尾
+        // 青绿渐变 Hero：品牌行（消息铃铛=检查更新，有新版显示红点）+ 卡包标题
         Box(
             Modifier
                 .fillMaxWidth()
                 .background(HeroBrush, RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp))
-                .statusBarsPadding()                .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 26.dp),
+                .statusBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(46.dp)
-                        .background(Color.White.copy(alpha = 0.20f), RoundedCornerShape(13.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Outlined.Dns, null, tint = Color.White, modifier = Modifier.size(25.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text("寒语馨面板", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("选择要管理的服务器", color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp)
-                }
-            }
-        }
-        Column(Modifier.weight(1f).padding(16.dp)) {
-        if (servers.isEmpty()) {
-            EmptyView("还没有添加服务器\n推荐用面板 Web 登录页的「扫码登录」二维码一键添加")
-        } else {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(servers, key = { it.host }) { s ->
-                    BankCard(Modifier.clickable { onEnter(s) }) {
-                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(s.name.ifBlank { s.host }, fontWeight = FontWeight.SemiBold)
-                                Text(s.host, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    StatusDot(if (ServerStore.token(s.host) != null) OkGreen else IdleGray, 6.dp)
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        if (ServerStore.token(s.host) != null) "已登录" else "未登录 · 点击后登录",
-                                        fontSize = 12.sp,
-                                        color = if (ServerStore.token(s.host) != null) OkGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            var menu by remember { mutableStateOf(false) }
-                            Box {
-                                Icon(Icons.Filled.MoreVert, "更多", Modifier.clickable { menu = true }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    DropdownMenuItem(text = { Text("删除") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = { menu = false; deleting = s })
-                                }
-                            }
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .background(Color.White.copy(alpha = 0.20f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Dns, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                    }
+                    Spacer(Modifier.width(9.dp))
+                    Text("寒语馨面板", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .clickable { scope.launch { update = AppUpdater.checkPublic() } },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Notifications, "检查更新", tint = Color.White, modifier = Modifier.size(18.dp))
+                        if (update?.has_update == true) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 5.dp, end = 6.dp)
+                                    .size(7.dp)
+                                    .background(Color(0xFFFF5147), androidx.compose.foundation.shape.CircleShape),
+                            )
                         }
                     }
                 }
+                Spacer(Modifier.height(20.dp))
+                Text("我的服务器卡包", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (servers.isEmpty()) "添加服务器，开始金融级管控" else "${servers.size} 台服务器 · 金融级安全管控",
+                    color = Color.White.copy(alpha = 0.80f), fontSize = 12.sp,
+                )
             }
         }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
-                onClick = onScan,
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-            ) {
-                Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("扫码添加")
+
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // 更新横幅（免登录可用）
+            update?.let { u -> if (u.has_update) item("update") { AppUpdateBanner(u) } }
+
+            if (servers.isEmpty()) {
+                item { BankEmptyView("卡包还是空的\n用面板 Web 登录页的「扫码登录」二维码一键添加") }
+            } else {
+                items(servers, key = { it.host }) { s ->
+                    BankServerCard(
+                        server = s,
+                        onEnter = { onEnter(s) },
+                        onDelete = { deleting = s },
+                    )
+                }
             }
-            OutlinedButton(onClick = onAdd, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("手动添加")
+
+            // 添加入口：红主钮扫码 + 描边钮手动
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onScan,
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(23.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    ) {
+                        Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("扫码添加", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = onAdd,
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(23.dp),
+                    ) {
+                        Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("手动添加", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
-        }
         }
     }
     deleting?.let { s ->
@@ -182,6 +213,81 @@ fun ServersScreen(onEnter: (ServerInfo) -> Unit, onAdd: () -> Unit, onScan: () -
             confirmButton = { TextButton(onClick = { ServerStore.remove(s.host); deleting = null }) { Text("删除") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
         )
+    }
+}
+
+/** 银行卡式服务器卡：青绿渐变卡面 + 卡号式地址 + 状态徽标，点击进入。 */
+@Composable
+private fun BankServerCard(server: ServerInfo, onEnter: () -> Unit, onDelete: () -> Unit) {
+    val loggedIn = ServerStore.token(server.host) != null
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(118.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(BankHeroBrush)
+            .clickable(onClick = onEnter)
+            .padding(16.dp),
+    ) {
+        // 右上：状态徽标
+        Text(
+            if (loggedIn) "已登录" else "未登录 · 点击后登录",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .background(
+                    if (loggedIn) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.12f),
+                    RoundedCornerShape(7.dp),
+                )
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+        // 左上：卡名 + 品牌徽标
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.align(Alignment.TopStart)) {
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .background(Color.White.copy(alpha = 0.20f), RoundedCornerShape(9.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Outlined.Dns, null, tint = Color.White, modifier = Modifier.size(17.dp))
+            }
+            Spacer(Modifier.width(9.dp))
+            Text(
+                server.name.ifBlank { "面板服务器" },
+                color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+        // 中部：卡号式地址（等宽 + 字距）
+        Text(
+            server.host.removePrefix("https://").removePrefix("http://"),
+            color = Color.White.copy(alpha = 0.88f),
+            fontSize = 13.sp,
+            fontFamily = FontFamily.Monospace,
+            letterSpacing = 1.2.sp,
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
+        // 底部：提示 + 更多菜单
+        Text(
+            "金融级管控 · 点击进入",
+            color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp,
+            modifier = Modifier.align(Alignment.BottomStart),
+        )
+        var menu by remember { mutableStateOf(false) }
+        Box(Modifier.align(Alignment.BottomEnd)) {
+            Icon(
+                Icons.Filled.MoreVert, "更多",
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { menu = true },
+                tint = Color.White.copy(alpha = 0.85f),
+            )
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("删除") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = { menu = false; onDelete() })
+            }
+        }
     }
 }
 

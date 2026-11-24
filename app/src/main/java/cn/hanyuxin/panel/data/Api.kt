@@ -468,4 +468,7 @@ object Api {
 }
 
 /** APP 当前版本号（与 build.gradle.kts versionName 同步）。 */
-object BuildVersion { const val CURRENT = "1.3.0" }
+object BuildVersion {
+    /** 当前 APP 版本号（来自 build.gradle.kts versionName，构建期注入 BuildConfig）。 */
+    val CURRENT: String get() = cn.hanyuxin.panel.BuildConfig.VERSION_NAME
+}

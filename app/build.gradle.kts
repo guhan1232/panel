@@ -23,8 +23,8 @@ android {
         applicationId = "cn.hanyuxin.panel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 25
-        versionName = "1.4.7"
+        versionCode = 26
+        versionName = "1.5.0"
     }
 
     if (ksFile.exists()) {
@@ -55,6 +55,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources.excludes += setOf("META-INF/AL2.0", "META-INF/LGPL2.1")

@@ -597,71 +597,7 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
 private val METRIC_LABEL = mapOf("cpu" to "CPU 使用率(%)", "mem" to "内存使用率(%)", "disk" to "磁盘使用率(%)", "load1" to "1分钟负载")
 
 
-/** 流式计算 SHA256（更新包完整性校验）。 */
-/** 流式计算 SHA256（更新包完整性校验）。 */
-private fun sha256Of(input: java.io.InputStream): String {
-	val md = MessageDigest.getInstance("SHA-256")
-	val buf = ByteArray(8192)
-	var n: Int
-	while (input.read(buf).also { n = it } > 0) md.update(buf, 0, n)
-	return md.digest().joinToString("") { "%02x".format(it) }
-}
-
-private val APK_MIME = "application/vnd.android.package-archive"
-
-private val updateHttp by lazy {
-	okhttp3.OkHttpClient.Builder()
-		.connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-		.readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
-		.build()
-}
-
-private fun startAppUpdate(
-	ctx: android.content.Context, url: String, ver: String, expectSha: String,
-	onProgress: (Int) -> Unit, onDone: (Boolean) -> Unit,
-) {
-	try {
-		val dir = ctx.getExternalFilesDir("updates") ?: ctx.cacheDir
-		val f = java.io.File(dir, "hanyuxin-panel-update.apk")
-		f.parentFile?.mkdirs()
-		if (f.exists() && f.length() > 0) f.delete()
-		val resp = updateHttp.newCall(okhttp3.Request.Builder().url(url).build()).execute()
-		resp.use { r ->
-			if (!r.isSuccessful) throw java.io.IOException("HTTP " + r.code)
-			val body = r.body ?: throw java.io.IOException("空响应")
-			val total = body.contentLength()
-			f.outputStream().use { out ->
-				body.byteStream().use { ins ->
-					val buf = ByteArray(8192)
-					var n: Int
-					var done = 0L
-					while (ins.read(buf).also { n = it } > 0) {
-						out.write(buf, 0, n)
-						done += n
-						if (total > 0) onProgress(((done * 100) / total).toInt().coerceIn(0, 99))
-					}
-				}
-			}
-		}
-		onProgress(100)
-		val got = f.inputStream().use { sha256Of(it) }
-		if (expectSha.isBlank() || got.equals(expectSha, ignoreCase = true)) {
-			val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
-			ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
-				setDataAndType(uri, APK_MIME)
-				addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-			})
-			onDone(true)
-		} else {
-			f.delete()
-			android.widget.Toast.makeText(ctx, "更新包校验失败（SHA256 不符），已取消安装", android.widget.Toast.LENGTH_SHORT).show() // 
-			onDone(false)
-		}
-	} catch (e: Exception) {
-		android.widget.Toast.makeText(ctx, "下载失败：" + (e.message ?: "未知错误"), android.widget.Toast.LENGTH_SHORT).show() // 
-		onDone(false)
-	}
-}
+// 更新下载/安装实现已迁至 ui/AppUpdate.kt（AppUpdater + startAppUpdate），供登录前后共用。
 
 // ---- 两因素验证（TOTP）：状态 / 绑定（二维码 + 密钥 + 动态码）/ 解除 ----
 
