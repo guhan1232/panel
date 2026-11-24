@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.OutlinedTextField
@@ -140,11 +141,12 @@ fun MeScreen(server: ServerInfo) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 品牌渐变头卡（通栏金卡，与首页资产卡同构）：当前面板 + 版本/系统/协议徽标
+        // 品牌渐变头卡（工行轻简风青绿头卡，圆角白卡节奏）：当前面板 + 版本/系统/协议徽标
         item {
             Box(
                 Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
                     .background(PanelBrandBrush)                    .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp),
             ) {
                 Column {

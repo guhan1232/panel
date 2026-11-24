@@ -99,11 +99,12 @@ fun ServersScreen(onEnter: (ServerInfo) -> Unit, onAdd: () -> Unit, onScan: () -
     var deleting by remember { mutableStateOf<ServerInfo?>(null) }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        // 鎏金品牌头卡（银行 APP 入口第一屏）：金色渐变 + 品牌名 + 副标题
+        // 青绿品牌头卡（工行轻简风入口第一屏）：青绿渐变 + 品牌名 + 副标题 + 圆角收尾
         Box(
             Modifier
                 .fillMaxWidth()
-                .background(HeroBrush).statusBarsPadding()                .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 26.dp),
+                .background(HeroBrush, RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp))
+                .statusBarsPadding()                .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 26.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(

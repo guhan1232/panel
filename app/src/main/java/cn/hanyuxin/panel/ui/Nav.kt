@@ -3,10 +3,16 @@ package cn.hanyuxin.panel.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Person
@@ -222,44 +228,43 @@ fun MainScaffold() {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            // 自定义导航：胶囊选中指示（银行蓝设计体系），替代默认 NavigationBar
-            Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
-                Row(
-                    Modifier.fillMaxWidth().navigationBarsPadding().height(66.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    tabs.forEachIndexed { i, (label, icon) ->
-                        val selected = tab == i
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { tab = i }
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .width(46.dp).height(28.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                        else Color.Transparent,
-                                    ),
-                                contentAlignment = Alignment.Center,
+            // 工行风导航：白底 + 顶部细分隔线，选中红色实心图标 + 加粗红字
+            Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
+                Column {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(0.7.dp)
+                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().navigationBarsPadding().height(64.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        tabs.forEachIndexed { i, (label, icon) ->
+                            val selected = tab == i
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { tab = i }
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
                             ) {
                                 Icon(
-                                    icon, contentDescription = label,
+                                    if (selected) filledIconOf(icon) else icon,
+                                    contentDescription = label,
                                     tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(21.dp),
+                                    modifier = Modifier.size(23.dp),
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Text(
-                                label,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
                     }
                 }
@@ -276,4 +281,14 @@ fun MainScaffold() {
             }
         }
     }
+}
+
+/** 概述 Tab 图标 → 选中态实心版本。 */
+private fun filledIconOf(outlined: androidx.compose.ui.graphics.vector.ImageVector) = when (outlined) {
+    Icons.Outlined.Speed -> Icons.Filled.Speed
+    Icons.Outlined.Language -> Icons.Filled.Language
+    Icons.Outlined.Settings -> Icons.Filled.Settings
+    Icons.Outlined.Folder -> Icons.Filled.Folder
+    Icons.Outlined.Person -> Icons.Filled.Person
+    else -> outlined
 }

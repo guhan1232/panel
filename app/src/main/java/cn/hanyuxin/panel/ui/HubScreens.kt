@@ -1,4 +1,4 @@
-// HubScreens.kt —— 银行 APP 功能中心：分组白卡 + 4 列宫格，图标金色/藏蓝两套。
+// HubScreens.kt —— 工行轻简风功能中心：分组白卡 + 3 列宫格，红色/青绿两套图标色。
 package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.layout.Arrangement
@@ -70,30 +70,41 @@ private fun HubGroups(groups: List<Pair<String, List<HubItem>>>) {
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item {
+            BankPageHeader(
+                title = groups.firstOrNull()?.first ?: "功能",
+                subtitle = "点击图标进入对应功能",
+            )
+        }
         groups.forEach { (groupTitle, items) ->
-            item(key = groupTitle) {
-                BankSectionHeader(title = groupTitle, modifier = Modifier.padding(top = 8.dp, bottom = 3.dp))
-            }
-            items.chunked(4).forEachIndexed { rowIndex, rowItems ->
-                item("row-$groupTitle-$rowIndex") {
-                    Column(Modifier.padding(horizontal = 14.dp)) {
-                        BankCard(Modifier.padding(vertical = 4.dp)) {
-                            Column(Modifier.padding(vertical = 4.dp)) {
-                                rowItems.forEachIndexed { index, it ->
-                                    Row(Modifier.fillMaxWidth()) {
-                                        Box(Modifier.weight(1f)) {
+            item("card-$groupTitle") {
+                Column(Modifier.padding(horizontal = 14.dp)) {
+                    BankCard {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            if (groups.size > 1) {
+                                BankSectionHeader(
+                                    title = groupTitle,
+                                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                                )
+                            }
+                            items.chunked(3).forEachIndexed { rowIndex, rowItems ->
+                                Row(Modifier.fillMaxWidth()) {
+                                    rowItems.forEachIndexed { index, it ->
+                                        Box(
+                                            Modifier.weight(1f),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
                                             BankTile(
                                                 icon = it.icon,
                                                 title = it.title,
                                                 tint = it.tint,
+                                                modifier = Modifier.fillMaxWidth(),
                                                 onClick = { Router.push(it.route) },
                                             )
                                         }
-                                        if (index == rowItems.size - 1 && rowItems.size < 4) {
-                                            repeat(4 - rowItems.size) {
-                                                Box(Modifier.weight(1f))
-                                            }
-                                        }
+                                    }
+                                    repeat(3 - rowItems.size) {
+                                        Box(Modifier.weight(1f))
                                     }
                                 }
                             }

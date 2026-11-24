@@ -1,9 +1,8 @@
-// DashboardScreen.kt —— 概览（真金融 APP 首页信息架构，华夏鎏金风）：
-// ① 通栏金渐变资产总览卡（主机名=卡号，运行天数=大号「资产」数字，IP+上下行网速做卡面小字）
-// ② 白底 4 列快接宫格（网站/数据库/软件商店/Docker/终端/计划任务/防火墙/SSL）
-// ③ 公告条（金色图标+系统信息）
-// ④ 「账户明细」式监控列表卡（CPU/内存/磁盘/负载=左右行：名称+细进度条+数值，非宫格）
-// ⑤ 趋势卡（金融收益曲线位）+ 系统信息。
+// DashboardScreen.kt —— 概览（工行轻简风首页信息架构）：
+// ① 通栏青绿渐变资产总览头（圆角收尾，底部半透明快捷宫格：网站/数据库/商店/终端）
+// ② 工行式消息通知条（红色「消息」标签 + 系统信息）
+// ③ 「账户明细」式监控列表卡（CPU/内存/磁盘/负载=左右行：名称+细进度条+数值）
+// ④ 趋势卡（金融收益曲线位）+ 系统信息。
 package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.Canvas
@@ -28,14 +27,10 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -66,8 +61,8 @@ import cn.hanyuxin.panel.data.ServerStore
 import cn.hanyuxin.panel.data.clientFor
 import kotlinx.coroutines.delay
 
-// 鎏金头卡渐变（华夏金）
-internal val HeroBrush = Brush.verticalGradient(listOf(Color(0xFFB8863B), Color(0xFFE0BE6E)))
+// 青绿渐变头（工行轻简风）：与 BankUi 共用同一品牌渐变
+internal val HeroBrush = BankHeroBrush
 private val TrackGray = Color(0xFFF0EEE8)
 private val Hairline = Color(0xFFEFEBE2)
 private val LabelGray = Color(0xFF857E70)
@@ -216,9 +211,13 @@ fun DashboardScreen(server: ServerInfo) {
                 return@LazyColumn
             }
 
-            // ---- ① 通栏金渐变资产总览卡（余额卡式）----
+            // ---- ① 通栏青绿渐变资产总览头（工行首页顶栏式，底部圆角收尾）----
             item {
-                Box(Modifier.fillMaxWidth().background(HeroBrush)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(HeroBrush, RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)),
+                ) {
                     Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp)) {
                         // 卡面行：主机徽章+主机名 / 右侧 IP
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -249,9 +248,8 @@ fun DashboardScreen(server: ServerInfo) {
                                 Text(" " + humanRate(cur?.sent ?: 0), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
-                        Spacer(Modifier.height(16.dp))
-                        // 「账户余额」式大数字（KakaoBank 25sp 加粗居中）
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(14.dp))
+                        // 「账户余额」式大数字
                         Text(
                             "已稳定运行 $uptimeDays 天",
                             color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold,
@@ -262,105 +260,33 @@ fun DashboardScreen(server: ServerInfo) {
                             color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp,
                             modifier = Modifier.align(Alignment.CenterHorizontally),
                         )
-                        Spacer(Modifier.height(18.dp))
-                        // 底部文字操作行（银行账户卡标准尾行：竖线分隔）
+                        Spacer(Modifier.height(16.dp))
+                        // Hero 快捷宫格（工行「账户/资产/明细/支付」同款半透明快捷位）
                         Row(
                             Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceEvenly,
                         ) {
-                            Text(
-                                "概览",
-                                color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text("|", color = Color.White.copy(alpha = 0.35f), fontSize = 14.sp)
-                            Text(
-                                "资源监控",
-                                color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.weight(1f),
-                            )
+                            BankHeroTile(Icons.Outlined.Language, "网站", onClick = { Router.push(Router.Route.Sites(server)) })
+                            BankHeroTile(Icons.Outlined.Storage, "数据库", onClick = { Router.push(Router.Route.Databases(server)) })
+                            BankHeroTile(Icons.Outlined.Extension, "商店", onClick = { Router.push(Router.Route.AppStore(server)) })
+                            BankHeroTile(Icons.Outlined.Terminal, "终端", onClick = { Router.push(Router.Route.Terminal(server)) })
                         }
                         Spacer(Modifier.height(14.dp))
                     }
                 }
             }
 
-            // ---- ② 主操作钮横排（金融规范：余额卡下方 1 实心主钮 + tonal 副钮）----
-            item {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = { Router.push(Router.Route.Sites(server)) },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = RoundedCornerShape(23.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                    ) {
-                        Icon(Icons.Outlined.Language, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("网站管理", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-                    FilledTonalButton(
-                        onClick = { Router.push(Router.Route.AppStore(server)) },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = RoundedCornerShape(23.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                    ) {
-                        Icon(Icons.Outlined.Extension, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("软件商店", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-                    FilledTonalButton(
-                        onClick = { Router.push(Router.Route.Terminal(server)) },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = RoundedCornerShape(23.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                    ) {
-                        Icon(Icons.Outlined.Terminal, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("终端", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-                }
-            }
-
-            // ---- ③ 公告条（系统信息一行，金色喇叭）----
+            // ---- ② 工行式消息通知条（红色标签 + 系统信息一行）----
             item {
                 Column(Modifier.padding(horizontal = 14.dp)) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Outlined.Campaign, null, tint = BrandGold, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            listOfNotNull(
-                                d.host?.os,
-                                d.host?.platform,
-                                d.host?.kernel_arch,
-                            ).joinToString(" · ").ifBlank { "系统信息" },
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text("详情", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    BankNoticeBar(
+                        title = listOfNotNull(
+                            d.host?.os,
+                            d.host?.platform,
+                            d.host?.kernel_arch,
+                        ).joinToString(" · ").ifBlank { "系统信息" },
+                        tag = "消息",
+                    )
                 }
             }
 

@@ -175,8 +175,8 @@ fun pct(v: Double): String = String.format("%.1f%%", v)
 
 // ===== 页面重构共享组件（设置行 / 分段器 / 搜索框 / 徽章 / 标签）=====
 
-/** 品牌渐变（英雄卡背景）：鎏金深金 → 亮金（华夏头卡式）。 */
-val PanelBrandBrush = Brush.verticalGradient(listOf(Color(0xFFB8863B), Color(0xFFE0BE6E)))
+/** 品牌渐变（英雄卡背景）：深青绿 → 亮青绿（工行首页顶栏式）。 */
+val PanelBrandBrush = BankHeroBrush
 
 /** 图标徽章：列表行左侧的圆角着色图标容器。 */
 @Composable
@@ -354,7 +354,7 @@ fun SectionBarLabel(text: String) {
 /** 金融二级页统一页头：大标题 + 副标题（+右侧动作）。 */
 @Composable
 fun PageHeader(title: String, subtitle: String? = null, trailing: (@Composable () -> Unit)? = null) {
-    BankPageHeader(title, subtitle, trailing)
+    BankPageHeader(title, subtitle, trailing, showBack = true, onBack = { Router.pop() })
 }
 
 /** 金融列表行：图标徽章 + 标题/副标题 + 右侧状态/操作；onClick 整行可点。 */
