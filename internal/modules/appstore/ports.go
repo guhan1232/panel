@@ -6,6 +6,7 @@ package appstore
 
 import (
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,13 +18,20 @@ import (
 var dbAppKeyPatterns = []string{"mysql", "maria", "postgres", "redis", "mongo", "memcached", "rabbitmq"}
 
 // paramPorts 从安装参数里收集端口值（key 为 port 或以 _port 结尾，值须为 1-65535 数字）。
+// 按 key 排序遍历，保证输出顺序确定（map 遍历顺序随机，测试与放行结果需可复现）。
 func paramPorts(p map[string]string) []string {
+	keys := make([]string, 0, len(p))
+	for k := range p {
+		if k == "port" || strings.HasSuffix(k, "_port") {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+
 	var out []string
 	seen := map[string]bool{}
-	for k, v := range p {
-		if k != "port" && !strings.HasSuffix(k, "_port") {
-			continue
-		}
+	for _, k := range keys {
+		v := p[k]
 		n, err := strconv.Atoi(strings.TrimSpace(v))
 		if err != nil || n < 1 || n > 65535 || seen[v] {
 			continue
