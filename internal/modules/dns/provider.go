@@ -95,8 +95,6 @@ var PROVIDERS = []providerSpec{
 		{Key: "access_key", Label: "Access Key ID", Required: true},
 		{Key: "secret_key", Label: "Secret Access Key", Secret: true, Required: true},
 	}, Build: buildVolcengine},
-	{ID: "qiniu", Name: "七牛云", Sdk: "qiniu/go-sdk", Supported: false,
-		Doc: "七牛云不提供权威 DNS 解析托管服务（qiniu/go-sdk 仅覆盖对象存储/CDN），无法管理解析记录。"},
 	{ID: "jdcloud", Name: "京东云解析 DNS", Sdk: "jdcloud-api/jdcloud-sdk-go", Supported: true, Fields: []fieldSpec{
 		{Key: "access_key", Label: "Access Key", Required: true},
 		{Key: "secret_key", Label: "Secret Key", Secret: true, Required: true},
