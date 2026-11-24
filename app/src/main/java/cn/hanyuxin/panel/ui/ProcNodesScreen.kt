@@ -1,4 +1,5 @@
-// ProcNodesScreen.kt —— 进程管理（列表/kill + systemd 服务控制）与节点管理（状态/远程执行）。
+// ProcNodesScreen.kt —— 进程管理（列表/kill + systemd 服务控制）。
+// 节点管理已升级为「多机管理」，见 NodeScreens.kt（MultiDeviceScreen / NodeDetailScreen）。
 package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.background
@@ -165,85 +166,3 @@ fun ProcScreen(server: ServerInfo) {
     }
 }
 
-// ============ 节点管理 ============
-
-@Composable
-fun NodesScreen(server: ServerInfo) {
-    val scope = rememberCoroutineScope()
-    var nodes by remember { mutableStateOf<List<NodeItem>?>(null) }
-    var reload by remember { mutableStateOf(0) }
-    var err by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var execTarget by remember { mutableStateOf<NodeItem?>(null) }
-    var execCmd by remember { mutableStateOf("") }
-    var execOut by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(server.host, reload) {
-        apiGuard(onError = { err = it.message }) { Api.nodes(clientFor(server)) }?.let { nodes = it }
-    }
-
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        PageHeader("节点管理", "多机监控与远程执行") {
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-        }
-        Spacer(Modifier.height(8.dp))
-        ErrorBanner(err)
-        val list = nodes
-        when {
-            list == null -> LoadingView()
-            list.isEmpty() -> EmptyView("没有节点；新增节点请用 Web 端")
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(list, key = { it.id }) { n ->
-                    BankCard {
-                        Column(Modifier.padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(n.name.ifBlank { n.hostname }, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Text(
-                                    if (n.last_seen.isNotBlank()) "已上报" else "未上报",
-                                    fontSize = 12.sp,
-                                    color = if (n.last_seen.isNotBlank()) OkGreen else IdleGray,
-                                )
-                            }
-                            Text("${n.os} ${n.arch} · ${n.ip}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (n.last_seen.isNotBlank()) {
-                                Text("最近上报 ${n.last_seen.take(19)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ActionChip("执行脚本", busy) { execTarget = n; execOut = null; execCmd = "" }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    execTarget?.let { n ->
-        AlertDialog(
-            onDismissRequest = { execTarget = null },
-            title = { Text("节点执行 · ${n.name.ifBlank { n.hostname }}") },
-            text = {
-                Column {
-                    OutlinedTextField(value = execCmd, onValueChange = { execCmd = it }, label = { Text("shell 脚本") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
-                    Spacer(Modifier.height(8.dp))
-                    execOut?.let { Text(it.take(4000), fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.height(220.dp)) }
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = execCmd.isNotBlank() && !busy, onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            execOut = Api.nodeExec(clientFor(server), n.id, execCmd)
-                            execCmd = ""
-                        } catch (e: Exception) {
-                            execOut = "执行失败: ${e.message}"
-                        } finally { busy = false }
-                    }
-                }) { Text("执行") }
-            },
-            dismissButton = { TextButton(onClick = { execTarget = null }) { Text("关闭") } },
-        )
-    }
-}

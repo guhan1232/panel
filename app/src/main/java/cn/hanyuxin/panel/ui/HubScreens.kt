@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
@@ -74,7 +75,7 @@ fun OpsHubScreen(server: ServerInfo) {
         HubItem("计划任务", Icons.Outlined.Schedule, InfoSky, Router.Route.Cron(server)),
         HubItem("告警策略", Icons.Outlined.Alarm, BrandGold, Router.Route.Alerts(server, onClose = { Router.pop() })),
         HubItem("进程管理", Icons.Outlined.Memory, InfoSky, Router.Route.Proc(server)),
-        HubItem("节点管理", Icons.Outlined.AccountTree, InfoSky, Router.Route.Nodes(server)),
+        HubItem("多机管理", Icons.Outlined.Devices, InfoSky, Router.Route.MultiDevice(server)),
         HubItem("防火墙", Icons.Outlined.Security, BrandGold, Router.Route.Firewall(server)),
         HubItem("SSL 证书", Icons.Outlined.VpnKey, InfoSky, Router.Route.Certs(server)),
         HubItem("审计日志", Icons.Outlined.Description, InfoSky, Router.Route.Audit(server)),
@@ -150,7 +151,7 @@ private fun allFuncEntries(server: ServerInfo): List<HubItem> = listOf(
     HubItem("计划任务", Icons.Outlined.Schedule, InfoSky, Router.Route.Cron(server)),
     HubItem("告警策略", Icons.Outlined.Alarm, BrandGold, Router.Route.Alerts(server, onClose = { Router.pop() })),
     HubItem("进程管理", Icons.Outlined.Memory, InfoSky, Router.Route.Proc(server)),
-    HubItem("节点管理", Icons.Outlined.AccountTree, InfoSky, Router.Route.Nodes(server)),
+    HubItem("多机管理", Icons.Outlined.Devices, InfoSky, Router.Route.MultiDevice(server)),
     HubItem("防火墙", Icons.Outlined.Security, BrandGold, Router.Route.Firewall(server)),
     HubItem("SSL 证书", Icons.Outlined.VpnKey, InfoSky, Router.Route.Certs(server)),
     HubItem("审计日志", Icons.Outlined.Description, InfoSky, Router.Route.Audit(server)),

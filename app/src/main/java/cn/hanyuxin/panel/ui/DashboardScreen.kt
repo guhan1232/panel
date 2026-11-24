@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
@@ -381,7 +382,7 @@ fun DashboardScreen(server: ServerInfo) {
                                 Triple(Icons.Outlined.Security, "防火墙", Router.Route.Firewall(server)),
                                 Triple(Icons.Outlined.VpnKey, "SSL", Router.Route.Certs(server)),
                                 Triple(Icons.Outlined.Memory, "进程", Router.Route.Proc(server)),
-                                Triple(Icons.Outlined.AccountTree, "节点", Router.Route.Nodes(server)),
+                                Triple(Icons.Outlined.Devices, "多机", Router.Route.MultiDevice(server)),
                             )
                             quick.chunked(5).forEach { rowItems ->
                                 Row(Modifier.fillMaxWidth()) {
