@@ -2,6 +2,8 @@
 package setting
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/rand"
@@ -697,21 +699,24 @@ func (m *Module) panelRestoreRollback(c *gin.Context) {
 	core.OK(c, gin.H{"ok": true, "message": "回滚任务已执行（使用 " + latest.Name() + "），面板将重启"})
 }
 
-// ---- 面板在线自升级：清单 JSON {version, binary_url, sha256?} ----
+// ---- 面板在线自升级：产物走 CNB Release 附件（不受 git raw 100MiB 限制）----
 
 type upgradeArchEntry struct {
-	URL    string `json:"url"`
-	SHA256 string `json:"sha256"`
+	URL      string   `json:"url"`             // 主下载地址（旧字段，保持兼容）
+	URLs     []string `json:"urls,omitempty"`  // 备用地址列表（主地址失败依次回退）
+	SHA256   string   `json:"sha256"`
+	Encoding string   `json:"encoding,omitempty"` // "" | gzip（gzip 时下载内容自动解压后校验/安装）
 }
 
-// upgradeManifest CNB Release 升级清单（panel-release 附件 upgrade-manifest.json）。
-// 新格式按架构区分（arch.amd64/arm64）；旧扁平格式（binary_url/sha256 顶层）自动兼容为当前架构。
+// upgradeManifest 升级清单。发布在两处：
+//  1. CNB Release 附件（大文件二进制，主域名 /-/releases/download/{tag}/{file} 匿名 302 可下载）
+//  2. git raw main/release/upgrade-manifest.json（小文件不受 raw 100MiB 限制，老版本面板默认清单地址）
 type upgradeManifest struct {
-	Version   string                       `json:"version"`
-	Notes     string                       `json:"notes"`
-	Arch      map[string]upgradeArchEntry  `json:"arch"`
-	BinaryURL string                       `json:"binary_url"` // 旧格式兼容
-	SHA256    string                       `json:"sha256"`     // 旧格式兼容
+	Version   string                      `json:"version"`
+	Notes     string                      `json:"notes"`
+	Arch      map[string]upgradeArchEntry `json:"arch"`
+	BinaryURL string                      `json:"binary_url"` // 旧格式兼容
+	SHA256    string                      `json:"sha256"`     // 旧格式兼容
 }
 
 // upgradeCheck 从 CNB Release 清单检查面板新版本（按运行架构返回对应下载地址与 SHA256）。
@@ -738,32 +743,71 @@ func (m *Module) upgradeCheck(c *gin.Context) {
 	}
 	goarch := runtime.GOARCH
 	url = ""
+	urls := []string{}
 	sha := ""
+	enc := ""
 	if mf.Arch != nil {
 		if a, ok := mf.Arch[goarch]; ok {
-			url, sha = a.URL, a.SHA256
+			url, sha, enc = a.URL, a.SHA256, a.Encoding
+			if a.URL != "" {
+				urls = append(urls, a.URL)
+			}
+			urls = append(urls, a.URLs...)
 		}
 	}
 	if url == "" {
 		url, sha = mf.BinaryURL, mf.SHA256 // 旧扁平清单兼容
+		urls = append(urls, url)
 	}
 	core.OK(c, gin.H{
 		"configured": true, "reachable": true,
 		"current": core.Version, "remote": mf.Version,
-		"arch": goarch, "binary_url": url, "sha256": sha,
-		"notes": mf.Notes,
+		"arch": goarch, "binary_url": url, "urls": urls, "sha256": sha,
+		"encoding": enc, "notes": mf.Notes,
 		"has_update": mf.Version != "" && mf.Version != core.Version,
 	})
 }
 
-// upgradeApply 执行自升级：下载 → SHA256 校验（可选）→ 备份 → 原子替换 → 重启。
+// gunzipIfNeeded 下载内容为 gzip（magic 1f 8b 或显式声明 encoding=gzip）时解压。
+// 返回明文 reader 与关闭函数。
+func gunzipIfNeeded(r io.Reader, enc string) (io.Reader, func(), error) {
+	head := make([]byte, 2)
+	n, err := io.ReadFull(r, head)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return nil, nil, err
+	}
+	isGz := n == 2 && head[0] == 0x1f && head[1] == 0x8b
+	combined := io.MultiReader(bytes.NewReader(head[:n]), r)
+	if !isGz {
+		if enc == "gzip" {
+			return nil, nil, fmt.Errorf("manifest 声明 gzip 但内容不是 gzip 格式")
+		}
+		return combined, func() {}, nil
+	}
+	gz, err := gzip.NewReader(combined)
+	if err != nil {
+		return nil, nil, fmt.Errorf("gzip 解压失败: %v", err)
+	}
+	return gz, func() { gz.Close() }, nil
+}
+
+// upgradeApply 执行自升级：多地址下载（gzip 自动解压）→ SHA256 校验 → 备份 → 原子替换 → 重启。
 func (m *Module) upgradeApply(c *gin.Context) {
 	var req struct {
-		BinaryURL string `binding:"required" json:"binary_url"`
-		SHA256    string `json:"sha256"`
+		BinaryURL string   `json:"binary_url"` // 旧字段，兼容
+		URLs      []string `json:"urls"`       // 回退地址列表
+		SHA256    string   `json:"sha256"`
+		Encoding  string   `json:"encoding"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
+		return
+	}
+	if len(req.URLs) == 0 && req.BinaryURL != "" {
+		req.URLs = []string{req.BinaryURL}
+	}
+	if len(req.URLs) == 0 {
+		core.Err(c, 400, "缺少下载地址")
 		return
 	}
 	tmp, err := os.CreateTemp("", "hanyuxin-upgrade-*")
@@ -774,33 +818,68 @@ func (m *Module) upgradeApply(c *gin.Context) {
 	defer tmp.Close()
 	defer os.Remove(tmp.Name())
 
-	client := &http.Client{Timeout: 10 * time.Minute}
-	resp, err := client.Get(req.BinaryURL)
-	if err != nil {
-		core.Err(c, 500, "下载失败: "+err.Error())
+	// 多地址依次尝试：非 200 / 下载中断都切下一个
+	var lastErr error
+	downloaded := false
+	for _, u := range req.URLs {
+		if strings.TrimSpace(u) == "" {
+			continue
+		}
+		err := func() error {
+			client := &http.Client{Timeout: 10 * time.Minute}
+			resp, err := client.Get(strings.TrimSpace(u))
+			if err != nil {
+				return fmt.Errorf("连接失败: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 {
+				return fmt.Errorf("HTTP %d", resp.StatusCode)
+			}
+			if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			body, closer, err := gunzipIfNeeded(resp.Body, req.Encoding)
+			if err != nil {
+				return err
+			}
+			defer closer()
+			got_n, err := io.Copy(tmp, body)
+			if err != nil {
+				return fmt.Errorf("下载中断: %v", err)
+			}
+			if got_n < 1024 {
+				return fmt.Errorf("下载内容过小（%d 字节），疑似无效二进制", got_n)
+			}
+			slog.Info("升级包下载完成", "url", u, "bytes", got_n)
+			return nil
+		}()
+		if err == nil {
+			downloaded = true
+			break
+		}
+		lastErr = err
+		slog.Warn("升级下载地址失败，尝试下一个", "url", u, "err", err.Error())
+	}
+	if !downloaded {
+		core.Err(c, 500, "下载失败: "+lastErr.Error())
 		return
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		core.Err(c, 500, fmt.Sprintf("下载失败: HTTP %d", resp.StatusCode))
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		core.Err(c, 500, err.Error())
 		return
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), resp.Body)
+	size, err := io.Copy(h, tmp)
 	if err != nil {
-		core.Err(c, 500, "保存失败: "+err.Error())
+		core.Err(c, 500, "校验失败: "+err.Error())
 		return
 	}
-	if n < 1024 {
-		core.Err(c, 500, "下载内容过小，疑似无效二进制")
-		return
-	}
-
 	got := hex.EncodeToString(h.Sum(nil))
 	if req.SHA256 != "" && !strings.EqualFold(got, req.SHA256) {
 		core.Err(c, 400, "SHA256 校验失败: got "+got)
 		return
 	}
+	n := size
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -816,7 +895,11 @@ func (m *Module) upgradeApply(c *gin.Context) {
 	}
 	_ = os.WriteFile(exePath+".bak", data, 0o755)
 	// 赋权 + 原子替换（下载临时文件已完成下载与 SHA256 校验）
-	newBin, err := os.ReadFile(tmp.Name())
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	newBin, err := io.ReadAll(tmp)
 	if err != nil {
 		core.Err(c, 500, err.Error())
 		return

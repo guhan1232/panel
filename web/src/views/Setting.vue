@@ -709,7 +709,12 @@ async function applyUpgrade() {
   } catch { return }
   upApplying.value = true
   try {
-    await api.post('/setting/upgrade/apply', { binary_url: upInfo.value.binary_url, sha256: upInfo.value.sha256 || '' }, { timeout: 900000 })
+    await api.post('/setting/upgrade/apply', {
+      binary_url: upInfo.value.binary_url,
+      urls: upInfo.value.urls && upInfo.value.urls.length ? upInfo.value.urls : [upInfo.value.binary_url],
+      sha256: upInfo.value.sha256 || '',
+      encoding: upInfo.value.encoding || ''
+    }, { timeout: 900000 })
     // 面板正在替换重启：轮询恢复后自动刷新
     upApplying.value = false
     upgrading.value = true

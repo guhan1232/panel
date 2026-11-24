@@ -1,8 +1,10 @@
 # CNB 流水线：
 # 1) main push：后端 vet/test/build + 前端构建（质量门）
 # 2) $ tag_push（panel-v* tag）：构建两架构服务端二进制（ldflags 注入版本）
-#    -> 产物 git push 回 main 的 release/ 目录 + upgrade-manifest.json
-#    -> 面板「设置 -> 系统运维 -> 面板在线升级」从 raw 清单检查/下载/校验/原子替换升级
+#    -> 二进制发布到 CNB Release 附件（主域名 /-/releases/download/{tag}/{file} 匿名 302 可下载，
+#       不受 git raw 单文件 100MiB 限制；DNS SDK 引入后 amd64 ~104MiB）
+#    -> upgrade-manifest.json 回写 main/release/（小文件 raw 不受限），老版本面板默认清单地址保持可用
+#    -> 面板「设置 -> 系统运维 -> 面板在线升级」从清单检查/多地址下载/SHA256 校验/原子替换升级
 main:
   push:
     - name: backend-test
@@ -38,6 +40,7 @@ $:
           script: |
             VER=$(echo "$CNB_BRANCH" | sed -n 's/^panel-v//p')
             if [ -z "$VER" ]; then echo "skip: not panel-v* tag"; exit 0; fi
+            TAG="$CNB_BRANCH"
             echo "version: $VER"
             cd "$CNB_BUILD_WORKSPACE"
             REPO=$(find "$(pwd)" -maxdepth 3 -name go.mod | head -1 | xargs dirname)
@@ -47,29 +50,70 @@ $:
             mkdir -p dist
             GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/hanyuxin-linux-amd64 ./cmd/server
             GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/hanyuxin-linux-arm64 ./cmd/server
-            # CNB git raw 限制单文件 100MiB（多 DNS SDK 后二进制 ~104MiB 超限）：
-            # UPX 自解压压缩后仍为可直接运行的 ELF，面板升级流程无需改动
-            (apt-get update -qq && apt-get install -y -qq upx-ucl) >/dev/null 2>&1 || echo "apt install upx failed"
-            if command -v upx >/dev/null 2>&1; then
-              upx --lzma -q dist/hanyuxin-linux-amd64 || echo "upx amd64 failed"
-              upx --lzma -q dist/hanyuxin-linux-arm64 || echo "upx arm64 failed"
-            else
-              echo "WARN: upx unavailable, keep raw binaries"
-            fi
-            # 尺寸门禁：超 CNB raw 100MiB 直接失败，避免发布不可下载的版本
-            for f in dist/hanyuxin-linux-*; do
-              SZ=$(stat -c%s "$f")
-              echo "$f: $SZ bytes"
-              if [ "$SZ" -ge 104857600 ]; then echo "ERROR: $f exceeds CNB raw 100MiB limit"; exit 1; fi
-            done
             A64=$(sha256sum dist/hanyuxin-linux-amd64 | awk '{print $1}')
             ARM=$(sha256sum dist/hanyuxin-linux-arm64 | awk '{print $1}')
-            printf '{\n  "version": "%s",\n  "notes": "%s",\n  "arch": {\n    "amd64": { "url": "https://cnb.cool/%s/-/git/raw/main/release/hanyuxin-linux-amd64", "sha256": "%s" },\n    "arm64": { "url": "https://cnb.cool/%s/-/git/raw/main/release/hanyuxin-linux-arm64", "sha256": "%s" }\n  }\n}\n' "$VER" "hanyuxin-panel $VER (CNB cloud build)" "$CNB_REPO_SLUG" "$A64" "$CNB_REPO_SLUG" "$ARM" > dist/upgrade-manifest.json
+            # 清单：二进制走 Release 附件下载地址；urls 为多地址回退（0.42.16+ 面板支持）
+            printf '{
+              "version": "%s",
+              "notes": "%s",
+              "arch": {
+                "amd64": { "url": "https://cnb.cool/%s/-/releases/download/%s/hanyuxin-linux-amd64", "sha256": "%s", "encoding": "" },
+                "arm64": { "url": "https://cnb.cool/%s/-/releases/download/%s/hanyuxin-linux-arm64", "sha256": "%s", "encoding": "" }
+              }
+            }
+            ' "$VER" "hanyuxin-panel $VER (CNB cloud build)" "$CNB_REPO_SLUG" "$TAG" "$A64" "$CNB_REPO_SLUG" "$TAG" "$ARM" > dist/upgrade-manifest.json
             cat dist/upgrade-manifest.json
             ls -lh dist/
-        - name: publish-to-repo
+        - name: publish-release
           script: |
             VER=$(echo "$CNB_BRANCH" | sed -n 's/^panel-v//p')
+            if [ -z "$VER" ]; then echo "skip: not panel-v* tag"; exit 0; fi
+            TAG="$CNB_BRANCH"
+            cd "$CNB_BUILD_WORKSPACE"
+            REPO=$(find "$(pwd)" -maxdepth 3 -name go.mod | head -1 | xargs dirname)
+            cd "$REPO"
+            API="https://api.cnb.cool"
+            SLUG="$CNB_REPO_SLUG"
+            JSON="Content-Type: application/json"
+            auth() { curl -s -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$@"; }
+            # 1) release 不存在则创建（tag_push 时 tag 已存在，target_commitish 不必传）
+            REL_ID=$(auth "$API/$SLUG/-/releases/tags/$TAG" | grep -oE '"id": *"?[0-9]+' | head -1 | grep -oE '[0-9]+')
+            if [ -z "$REL_ID" ]; then
+              echo "creating release $TAG"
+              auth -X POST -H "$JSON" "$API/$SLUG/-/releases" \
+                -d "{\"tag_name\":\"$TAG\",\"name\":\"hanyuxin-panel $VER\",\"body\":\"hanyuxin-panel $VER (CNB cloud build)\",\"draft\":false,\"prerelease\":false,\"make_latest\":\"true\"}" \
+                -o /tmp/rel.json -w "create: %{http_code}\n"
+              REL_ID=$(grep -oE '"id": *"?[0-9]+' /tmp/rel.json | head -1 | grep -oE '[0-9]+')
+            fi
+            if [ -z "$REL_ID" ]; then echo "ERROR: cannot resolve release id"; cat /tmp/rel.json 2>/dev/null; exit 1; fi
+            echo "release id: $REL_ID"
+            # 2) 逐文件上传附件：获取预签名上传地址 -> PUT -> 确认（ttl=0 永久）
+            upload_asset() {
+              F="$1"; NAME="$(basename "$F")"; SZ=$(stat -c%s "$F")
+              RESP=$(auth -X POST -H "$JSON" "$API/$SLUG/-/releases/$REL_ID/asset-upload-url" \
+                -d "{\"asset_name\":\"$NAME\",\"size\":$SZ,\"overwrite\":true,\"ttl\":0}")
+              UURL=$(echo "$RESP" | grep -oE '"upload_url":"[^"]+"' | head -1 | sed 's/^"upload_url":"//; s/"$//; s/\\u0026/\&/g; s/\\\//\//g')
+              VURL=$(echo "$RESP" | grep -oE '"verify_url":"[^"]+"' | head -1 | sed 's/^"verify_url":"//; s/"$//; s/\\u0026/\&/g; s/\\\//\//g')
+              if [ -z "$UURL" ]; then echo "ERROR: no upload_url for $NAME: $RESP"; exit 1; fi
+              CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT --upload-file "$F" "$UURL")
+              case "$CODE" in 200|201|204) ;; *) echo "ERROR: PUT $NAME HTTP $CODE"; exit 1;; esac
+              if [ -n "$VURL" ]; then auth -X POST "$VURL" -o /dev/null -w "confirm $NAME: %{http_code}\n"; fi
+              echo "asset uploaded: $NAME ($SZ bytes)"
+            }
+            upload_asset dist/hanyuxin-linux-amd64
+            upload_asset dist/hanyuxin-linux-arm64
+            upload_asset dist/upgrade-manifest.json
+            # 3) 匿名下载自检（主域名 302/200 视为可用）
+            for F in hanyuxin-linux-amd64 hanyuxin-linux-arm64 upgrade-manifest.json; do
+              CODE=$(curl -s -o /dev/null -w "%{http_code}" -I "https://cnb.cool/$SLUG/-/releases/download/$TAG/$F")
+              echo "check $F: HTTP $CODE"
+              case "$CODE" in 200|302) ;; *) echo "ERROR: $F not downloadable anonymously"; exit 1;; esac
+            done
+            echo "release $TAG published"
+        - name: publish-manifest-to-repo
+          script: |
+            VER=$(echo "$CNB_BRANCH" | sed -n 's/^panel-v//p')
+            if [ -z "$VER" ]; then echo "skip: not panel-v* tag"; exit 0; fi
             cd "$CNB_BUILD_WORKSPACE"
             REPO=$(find "$(pwd)" -maxdepth 3 -name go.mod | head -1 | xargs dirname)
             cd "$REPO"
@@ -79,8 +123,10 @@ $:
             git fetch origin main
             git checkout -B main origin/main
             mkdir -p release
-            cp dist/hanyuxin-linux-amd64 dist/hanyuxin-linux-arm64 dist/upgrade-manifest.json release/
+            # 仅清单回写 raw（小文件）；大文件二进制移出 git（历史已占用，新增不再入库）
+            cp dist/upgrade-manifest.json release/
+            git rm -r --cached --ignore-unmatch release/hanyuxin-linux-* >/dev/null 2>&1 || true
             git add release/
-            git commit -m "release: panel v$VER (CNB cloud build)" || { echo "no changes"; exit 0; }
+            git commit -m "release: panel v$VER (CNB Release build)" || { echo "no changes"; exit 0; }
             git push origin main
-            echo "published v$VER to main/release/"
+            echo "manifest for v$VER published to main/release/"
