@@ -11,6 +11,7 @@
           <QrcodeVue v-if="qrText" :value="qrText" :size="200" level="M" render-as="svg" />
         </div>
         <p class="bind-tip">已生成新密钥并吊销旧设备会话——用 APP 重新扫码即绑定到新设备。</p>
+        <a-button size="small" type="primary" ghost :disabled="!qrText" @click="copyBind">复制绑定信息</a-button>
       </template>
 
       <!-- 已生成：显示二维码 + 轮询绑定状态 -->
@@ -19,7 +20,13 @@
           <QrcodeVue v-if="qrText" :value="qrText" :size="200" level="M" render-as="svg" />
           <a-spin v-else size="large" />
         </div>
-        <p v-if="!st.bound" class="bind-tip">打开寒语馨面板 APP → 扫一扫，自动绑定并登录面板<br />（密钥长期有效，绑定后此码不再变化）</p>
+        <p v-if="!st.bound" class="bind-tip">手机 APP：打开寒语馨面板 APP → 扫一扫，自动绑定并登录<br />（密钥长期有效，绑定后此码不再变化）</p>
+
+        <!-- Windows 桌面客户端：无摄像头扫码，粘贴二维码文本内容导入 -->
+        <div v-if="!st.bound" class="bind-pc">
+          <p class="bind-tip"><b>Windows 桌面客户端：</b>打开客户端 → 添加面板 → 「导入」，粘贴下方内容自动填地址与安全入口</p>
+          <a-button size="small" type="primary" ghost :disabled="!qrText" @click="copyBind">复制绑定信息</a-button>
+        </div>
 
         <!-- 已绑定：自动回调完成，不再刷新二维码 -->
         <a-result v-if="st.bound && !rebinding" status="success" title="绑定成功" :sub-title="`已绑定设备：${st.device_name || 'APP'} · 绑定于 ${st.bound_at || ''}`" style="padding: 12px 0" />
@@ -49,6 +56,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import QrcodeVue from 'vue-qrcode'
 import api from '../api'
+import { ElMessage } from '../antd-compat'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits(['update:open'])
@@ -66,6 +74,17 @@ const qrText = computed(() => {
   return `hanyuxin://bind?v=1&host=${encodeURIComponent(bindInfo.value.host)}&entrance=${encodeURIComponent(bindInfo.value.entrance)}&key=${keyFull.value}&name=${encodeURIComponent(bindInfo.value.host)}`
 })
 const keyMask = computed(() => keyFull.value ? keyFull.value.slice(0, 8) + '••••••••' : '—')
+
+// copyBind 复制绑定二维码文本（hanyuxin://bind?...），供 Windows 桌面客户端「导入」粘贴。
+async function copyBind() {
+  if (!qrText.value) return
+  try {
+    await navigator.clipboard.writeText(qrText.value)
+    ElMessage.success('已复制绑定信息，在 Windows 客户端「添加面板 → 导入」中粘贴即可')
+  } catch {
+    ElMessage.error('复制失败，请改用「显示」绑定密钥手动录入')
+  }
+}
 
 async function load() {
   try {
@@ -162,4 +181,5 @@ onUnmounted(() => { if (poll) clearInterval(poll) })
 .bind-key-line { margin: 0; font-size: 12px; color: var(--wm-ink-3); }
 .bind-key-full { margin: 0; font-size: 11px; word-break: break-all; background: var(--wm-surface-2); padding: 6px 8px; border-radius: 6px; }
 .bind-ok { width: 100%; }
+.bind-pc { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; border-top: 1px dashed var(--wm-line); padding-top: 10px; }
 </style>
