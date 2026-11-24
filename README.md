@@ -1,10 +1,10 @@
 # 寒语馨面板 · Hanyuxin Panel
 
-> 单二进制 Go + Vue3 的 Linux 服务器管理面板：一套面板覆盖网站、数据库、Docker、终端、证书、防火墙与多节点运维，配套 Android APP 随身管理。默认 HTTPS、安全入口保护、全量写操作审计，小内存服务器开箱即轻量。
+> 单二进制 Go + Vue3 的 Linux 服务器管理面板：一套面板覆盖网站、数据库、运行时、Docker、终端、证书、防火墙、漏洞扫描与多节点运维，配套 Android APP 随身管理。默认 HTTPS、安全入口保护、全量写操作审计，小内存服务器开箱即轻量。
 
-![Version](https://img.shields.io/badge/version-0.41.0-blue) ![Go](https://img.shields.io/badge/Go-1.26-00ADD8) ![License](https://img.shields.io/badge/license-GPL--v3-blue)
+![Version](https://img.shields.io/badge/version-0.42.18-blue) ![Go](https://img.shields.io/badge/Go-1.26-00ADD8) ![License](https://img.shields.io/badge/license-GPL--v3-blue)
 
-**仓库**：<https://cnb.cool/hanyuxin/panel> · 文档：[开放 API](docs/API.md) · [MCP](docs/MCP.md) · [脚本应用](docs/SCRIPT-REPO.md) · [APP 设计](docs/APP.md)
+**仓库**：<https://cnb.cool/hanyuxin/panel>（主仓库）· 镜像：[GitHub](https://github.com/guhan1232/panel) · 文档：[开放 API](docs/API.md) · [MCP](docs/MCP.md) · [脚本应用](docs/SCRIPT-REPO.md) · [APP 设计](docs/APP.md) · [桌面客户端](docs/DESKTOP.md)
 
 ---
 
@@ -47,6 +47,7 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/raw/main/scripts/install.sh | bash
 | 🌐 网站 | Nginx 站点管理，按项目类型分类（HTML/PHP/反向代理/Java/Node/Go/Python/.Net/其他）；域名绑定、SSL 托管、强制 HTTPS；nginx -t 写前校验失败自动回滚；建站可选「自动解析」 |
 | 🧭 域名解析 | 多云服务商解析账户与记录管理（阿里云/腾讯云 DNSPod/华为云/百度云/火山引擎/京东云/Azure/AWS Route 53/Cloudflare，官方 SDK，凭据 AES-GCM 加密）；解析记录 CRUD、连通性测试、解析日志；建站自动把绑定域名 A 记录指向公网 IP |
 | 🗄 数据库 | MySQL/PostgreSQL 建库建用户授权；MySQL 一键安装/卸载与 root 认证自动修复；dump 备份/恢复/下载 |
+| 🧩 运行时管理 | 编程语言运行时版本管理器（宝塔式）：PHP / Python / Node 多版本独立安装、切换默认版本、卸载；PHP 走发行版仓库装 FPM 并自动 `pm=ondemand` 轻量调优 |
 | 🛒 软件商店 | 容器编排模板一键部署；原生二进制与系统包（多镜像源）；脚本应用仓库（一键安装脚本 + 执行留痕） |
 | 🐳 Docker | 总览/容器/镜像/编排/网络/存储卷/仓库/设置等 11 页签；Docker 一键安装；镜像搜索拉取 |
 | 🖥 终端 | 多标签 SSH/本机 Shell；主机收藏（AES-GCM 加密凭据）；五主题；空闲自动断开；选中即复制 |
@@ -62,6 +63,7 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/raw/main/scripts/install.sh | bash
 | 🖧 节点管理 | Agent 反连接入、远程指标与命令执行 |
 | 🧱 防火墙 | ufw/firewalld 一键安装（防自锁）；端口规则、防扫描、导入导出、同步重放 |
 | 🔒 SSL 证书 | 上传 / ACME 免费证书签发与自动续期（Let's Encrypt / ZeroSSL / Google Trust Services / SSL.com / LiteSSL，支持 EAB） / 19 家 DNS 服务商；一键部署到网站 |
+| 🛡 漏洞扫描 | 系统组件与容器镜像 CVE 扫描（Debian/RHEL 系 + OSV 数据源），支持 AI 辅助研判；报告区分「发行版不回补低优先级 CVE」等真实情况，避免误报 |
 | 📊 通知与存储 | SMTP / IM Webhook（钉钉/企微/飞书/Server酱/Bark/Telegram）测试发送；S3 兼容对象存储备份 |
 | 🧾 审计日志 | 全部写操作与终端命令留痕，筛选/导出/分页，敏感参数自动掩码 |
 | 👥 用户管理 | 三角角色 RBAC（管理员/操作员/只读），禁用登录，禁止改自身 |
@@ -130,12 +132,12 @@ make vet             # go vet 全量检查
 | cmd/server | 面板主程序 |
 | cmd/agent | 多节点 Agent |
 | cmd/desktop | Windows 桌面客户端（内置 WebView2 浏览器，单 exe，见 [docs/DESKTOP.md](docs/DESKTOP.md)） |
-| internal/modules | 后端业务模块（网站/数据库/Docker/终端/防火墙/证书/审计/通知/用户…） |
+| internal/modules | 后端业务模块（网站/域名/数据库/运行时/商店/Docker/终端/计划任务/告警/文件/进程/节点/防火墙/证书/漏洞扫描/通知/审计/用户…） |
 | web/ | Vue3 前端（go:embed 嵌入） |
 | app-android/ | Android APP（Kotlin + Compose） |
 | scripts/ | install.sh（一键安装+轻量化）/ uninstall.sh / smoke.sh（冒烟） |
-| jiaoben/ | 脚本应用仓库（规范见 docs/SCRIPT-REPO.md） |
-| docs/ | 开发文档（API / MCP / SCRIPT-REPO / APP） |
+| docs/ | 开发文档（API / MCP / SCRIPT-REPO / APP / DESKTOP） |
+| release/ | 发布产物与升级清单（CNB Release 附件） |
 
 ## 冒烟测试
 
