@@ -47,6 +47,21 @@ $:
             mkdir -p dist
             GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/hanyuxin-linux-amd64 ./cmd/server
             GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/hanyuxin-linux-arm64 ./cmd/server
+            # CNB git raw 限制单文件 100MiB（多 DNS SDK 后二进制 ~104MiB 超限）：
+            # UPX 自解压压缩后仍为可直接运行的 ELF，面板升级流程无需改动
+            (apt-get update -qq && apt-get install -y -qq upx-ucl) >/dev/null 2>&1 || echo "apt install upx failed"
+            if command -v upx >/dev/null 2>&1; then
+              upx --lzma -q dist/hanyuxin-linux-amd64 || echo "upx amd64 failed"
+              upx --lzma -q dist/hanyuxin-linux-arm64 || echo "upx arm64 failed"
+            else
+              echo "WARN: upx unavailable, keep raw binaries"
+            fi
+            # 尺寸门禁：超 CNB raw 100MiB 直接失败，避免发布不可下载的版本
+            for f in dist/hanyuxin-linux-*; do
+              SZ=$(stat -c%s "$f")
+              echo "$f: $SZ bytes"
+              if [ "$SZ" -ge 104857600 ]; then echo "ERROR: $f exceeds CNB raw 100MiB limit"; exit 1; fi
+            done
             A64=$(sha256sum dist/hanyuxin-linux-amd64 | awk '{print $1}')
             ARM=$(sha256sum dist/hanyuxin-linux-arm64 | awk '{print $1}')
             printf '{\n  "version": "%s",\n  "notes": "%s",\n  "arch": {\n    "amd64": { "url": "https://cnb.cool/%s/-/git/raw/main/release/hanyuxin-linux-amd64", "sha256": "%s" },\n    "arm64": { "url": "https://cnb.cool/%s/-/git/raw/main/release/hanyuxin-linux-arm64", "sha256": "%s" }\n  }\n}\n' "$VER" "hanyuxin-panel $VER (CNB cloud build)" "$CNB_REPO_SLUG" "$A64" "$CNB_REPO_SLUG" "$ARM" > dist/upgrade-manifest.json
