@@ -137,6 +137,15 @@
           </a-form-item>
           <a-form-item v-if="form.ssl_cert" label="强制 HTTPS" style="margin-bottom: 0"><a-switch v-model:checked="form.force_https" /></a-form-item>
         </div>
+        <div class="wm-form-sec">
+          <div class="wm-form-sec__title">自动解析</div>
+          <a-form-item label="DNS 账户" style="margin-bottom: 0">
+            <a-select v-model:value="form.dns_account_id" allow-clear placeholder="不自动解析（可选）" style="width: 100%">
+              <a-select-option v-for="a in dnsAccounts" :key="a.id" :value="a.id">{{ a.name }}（{{ dnsProviderName(a.provider) }}）</a-select-option>
+            </a-select>
+            <div class="hint">选择账户后，创建/编辑站点将自动把绑定域名（不含泛域名）的 A 记录指向服务器公网 IP；解析结果见「域名解析 → 解析日志」，失败不阻断建站。</div>
+          </a-form-item>
+        </div>
       </a-form>
       <template #footer>
         <a-button @click="dlg = false">取消</a-button>
@@ -270,12 +279,15 @@ const totalStats = computed(() => {
 })
 
 const certs = ref<any[]>([])
+const dnsAccounts = ref<any[]>([])
+const dnsProviders = ref<any[]>([])
+const dnsProviderName = (id: string) => dnsProviders.value.find((p: any) => p.id === id)?.name || id
 const loading = ref(false)
 const dlg = ref(false)
 const saving = ref(false)
 const installing = ref(false)
 
-const emptyForm = () => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [] as any[], ssl_cert: '', force_https: false })
+const emptyForm = () => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [] as any[], ssl_cert: '', force_https: false, dns_account_id: 0 as any })
 const form = reactive(emptyForm())
 const certBase = ref('')
 const dlgTitle = computed(() => {
@@ -333,6 +345,16 @@ async function load() {
     } catch {
       phpRt.value = []
     }
+    try {
+      dnsAccounts.value = (await api.get('/dns/accounts')) as any
+    } catch {
+      dnsAccounts.value = []
+    }
+    try {
+      dnsProviders.value = (await api.get('/dns/providers')) as any
+    } catch {
+      dnsProviders.value = []
+    }
   } finally {
     loading.value = false
   }
@@ -366,7 +388,7 @@ function openEdit(row: any) {
     id: s.id, name: s.name, type: s.type, sub_type: s.sub_type || '', domains: s.domains, root: s.root,
     php_socket: s.php_socket, upstream: s.upstream,
     ssl_cert: s.ssl_cert ? s.ssl_cert.replace(/.*certs-managed\//, '').replace(/\/fullchain\.pem$/, '') : '',
-    force_https: s.force_https, extra
+    force_https: s.force_https, extra, dns_account_id: s.dns_account_id || 0
   })
   const known = phpOptions.value.find((p) => p.value === form.php_socket)
   phpChoice.value = known ? known.value : form.php_socket ? PHP_CUSTOM : ''
@@ -381,7 +403,8 @@ function payload() {
     name: form.name, type: form.type, sub_type: form.type === 'proxy' ? form.sub_type : '', domains: form.domains, root: form.root,
     php_socket: form.php_socket, upstream: form.upstream,
     locations: JSON.stringify(locations),
-    ssl_cert: certPath, ssl_key: keyPath, force_https: form.force_https
+    ssl_cert: certPath, ssl_key: keyPath, force_https: form.force_https,
+    dns_account_id: form.dns_account_id || 0
   }
 }
 

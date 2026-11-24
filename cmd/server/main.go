@@ -27,6 +27,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/modules/cron"
 	"cnb.cool/hanyuxin/panel/internal/modules/dashboard"
 	"cnb.cool/hanyuxin/panel/internal/modules/dbmgr"
+	"cnb.cool/hanyuxin/panel/internal/modules/dns"
 	"cnb.cool/hanyuxin/panel/internal/modules/filem"
 	"cnb.cool/hanyuxin/panel/internal/modules/firewall"
 	"cnb.cool/hanyuxin/panel/internal/modules/mcp"
@@ -126,6 +127,14 @@ func main() {
 	// 面板品牌名：登录页/布局壳匿名可读（仍受安全入口防护）
 	api.GET("/setting/brand", settingMod.BrandPublic)
 	certMod.Register(protected)
+
+	// 域名解析（多云服务商解析账户/记录管理 + 网站自动解析）
+	dnsMod := dns.New(db, cfg.DataDir)
+	dnsMod.InitCrypt(cfg)
+	if err := dnsMod.Start(); err != nil {
+		slog.Error("域名解析模块启动失败", "err", err)
+	}
+	dnsMod.Register(protected)
 
 	// P1 模块
 	auditMod.Start()

@@ -34,6 +34,7 @@ Token 不再是单一全权凭证，支持三种粒度控制，生成与保存�
 |---|---|---|---|
 | `status` | /api/dashboard | `tasks` | /api/tasks |
 | `sites` | /api/sites | `files` | /api/files |
+| `dns` | /api/dns（解析账户/记录/日志） | `proc` | /api/proc |
 | `runtimes` | /api/runtimes | `term` | /api/ws/terminal、/api/ws/ssh、/api/term、/api/terminal-logs |
 | `nodes` | /api/nodes | `proc` | /api/proc |
 | `certs` | /api/certs | `notify` | /api/notify |

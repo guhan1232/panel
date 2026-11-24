@@ -17,6 +17,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	dnsm "cnb.cool/hanyuxin/panel/internal/modules/dns"
 )
 
 const confDir = "/etc/nginx/conf.d"
@@ -37,6 +38,7 @@ type Site struct {
 	SSLKey     string    `gorm:"size:256" json:"ssl_key"`
 	SubType    string    `json:"sub_type"` // 分类：html|php|proxy|java|node|go|python|dotnet|other（Tab 区分）
 	ForceHTTPS bool      `json:"force_https"`
+	DnsAccountID uint    `gorm:"default:0" json:"dns_account_id"` // 建站/改站自动解析用的 DNS 账户（0=不解析）
 	Enabled    bool      `json:"enabled"`
 	System     bool      `json:"system"`  // 系统站点（面板反代等），不在网站页显示
 	CreatedAt  time.Time `json:"created_at"`
@@ -301,6 +303,8 @@ func (m *Module) create(c *gin.Context) {
 	}
 	// 站点启用 80/443 对外服务：放行防火墙（未装防火墙时静默跳过）
 	openWebPorts()
+	// 自动解析：按所选 DNS 账户将绑定域名 A 记录指向公网 IP（异步，失败不阻断）
+	dnsm.ResolveForSiteAsync(m.db, s.DnsAccountID, s.Name, splitDomains(s.Domains))
 	core.OK(c, s)
 }
 
@@ -331,6 +335,7 @@ func (m *Module) update(c *gin.Context) {
 	s.Type, s.Root, s.PHPSocket = req.Type, req.Root, req.PHPSocket
 	s.Upstream, s.Locations, s.Domains = req.Upstream, req.Locations, req.Domains
 	s.SSLCert, s.SSLKey, s.ForceHTTPS = req.SSLCert, req.SSLKey, req.ForceHTTPS
+	s.DnsAccountID = req.DnsAccountID
 	if err := m.validate(&s); err != nil {
 		core.Err(c, 400, err.Error())
 		return
@@ -351,6 +356,8 @@ func (m *Module) update(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
+	// 域名变更时同样触发自动解析
+	dnsm.ResolveForSiteAsync(m.db, s.DnsAccountID, s.Name, splitDomains(s.Domains))
 	core.OK(c, s)
 }
 

@@ -154,7 +154,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   Odometer, Connection, Coin, Shop, Box, Monitor, Timer, Warning, Folder, Cpu,
   Share, Lock, Stamp, Document, Bell, Avatar, Setting, Expand, Fold, Sunny, Moon,
-  ArrowDown, SwitchButton, Menu, MoreFilled, Tunnel, Shield, Iphone
+  ArrowDown, SwitchButton, Menu, MoreFilled, Tunnel, Shield, Iphone, Aim
 } from '../antd-compat'
 import AppBindDialog from '../components/AppBindDialog.vue'
 import { useAuth } from '../stores/auth'
@@ -198,6 +198,7 @@ const navGroups = computed(() => [
     label: tr('站点与服务'),
     items: [
       { path: '/website', label: tr('网站'), icon: Connection, c: C.green },
+      { path: '/dns', label: tr('域名解析'), icon: Aim, c: C.teal },
       { path: '/databases', label: tr('数据库'), icon: Coin, c: C.orange },
       { path: '/softstore', label: tr('软件商店'), icon: Shop, c: C.violet },
       { path: '/dockerstore', label: tr('Docker 容器管理'), icon: Box, c: C.cyan },

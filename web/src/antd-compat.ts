@@ -22,7 +22,7 @@ import {
   UserOutlined, ShareAltOutlined, MenuOutlined, MoreOutlined, InboxOutlined,
   DeleteOutlined, LineChartOutlined, DesktopOutlined, CloseOutlined,
   InfoCircleFilled, CheckCircleFilled, ExclamationCircleFilled,
-  MobileOutlined, QrcodeOutlined
+  MobileOutlined, QrcodeOutlined, AimOutlined
 } from '@ant-design/icons-vue'
 
 export const ElMessage = {
@@ -155,6 +155,7 @@ export {
   ExclamationCircleFilled as WarningFilled,
   CheckCircleFilled as CircleCheckFilled,
   MobileOutlined as Iphone,
+  AimOutlined as Aim,
   QrcodeOutlined
 }
 

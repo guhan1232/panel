@@ -44,7 +44,8 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/raw/main/scripts/install.sh | bash
 
 | 模块 | 说明 |
 |---|---|
-| 🌐 网站 | Nginx 站点管理，按项目类型分类（HTML/PHP/反向代理/Java/Node/Go/Python/.Net/其他）；域名绑定、SSL 托管、强制 HTTPS；nginx -t 写前校验失败自动回滚 |
+| 🌐 网站 | Nginx 站点管理，按项目类型分类（HTML/PHP/反向代理/Java/Node/Go/Python/.Net/其他）；域名绑定、SSL 托管、强制 HTTPS；nginx -t 写前校验失败自动回滚；建站可选「自动解析」 |
+| 🧭 域名解析 | 多云服务商解析账户与记录管理（阿里云/腾讯云 DNSPod/华为云/百度云/火山引擎/京东云/Azure/AWS Route 53/Cloudflare，官方 SDK，凭据 AES-GCM 加密）；解析记录 CRUD、连通性测试、解析日志；建站自动把绑定域名 A 记录指向公网 IP |
 | 🗄 数据库 | MySQL/PostgreSQL 建库建用户授权；MySQL 一键安装/卸载与 root 认证自动修复；dump 备份/恢复/下载 |
 | 🛒 软件商店 | 容器编排模板一键部署；原生二进制与系统包（多镜像源）；脚本应用仓库（一键安装脚本 + 执行留痕） |
 | 🐳 Docker | 总览/容器/镜像/编排/网络/存储卷/仓库/设置等 11 页签；Docker 一键安装；镜像搜索拉取 |
