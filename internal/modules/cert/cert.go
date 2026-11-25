@@ -17,6 +17,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,6 +32,7 @@ import (
 	"github.com/go-acme/lego/v4/challenge"
 	"github.com/go-acme/lego/v4/challenge/dns01"
 	"github.com/go-acme/lego/v4/challenge/http01"
+	"github.com/go-acme/lego/v4/challenge/tlsalpn01"
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/providers/dns/acmedns"
 	"github.com/go-acme/lego/v4/providers/dns/alidns"
@@ -66,6 +68,7 @@ type certMeta struct {
 	Email        string    `json:"email,omitempty"`
 	Staging      bool      `json:"staging,omitempty"`
 	CA           string    `json:"ca,omitempty"`     // ACME CA（letsencrypt/zerossl/google/sslcom/litessl）
+	Challenge    string    `json:"challenge,omitempty"` // http01 | tlsalpn01 | dns01（续期沿用）
 	EABKid       string    `json:"eab_kid,omitempty"` // EAB KeyID（续期沿用）
 	EABHmac      string    `json:"eab_hmac,omitempty"`
 	DNSProvider  string             `json:"dns_provider,omitempty"`
@@ -508,11 +511,33 @@ func validDomains(domains []string) error {
 		return fmt.Errorf("域名数量 1-20 个")
 	}
 	for _, d := range domains {
+		// IP 地址（RFC 8738）：Let's Encrypt 支持 IP 证书（http-01/tls-alpn-01）
+		if net.ParseIP(strings.ToLower(d)) != nil {
+			continue
+		}
 		if !domainRe.MatchString(strings.ToLower(d)) {
 			return fmt.Errorf("域名非法: %s", d)
 		}
 	}
 	return nil
+}
+
+// hasIPCert 标识列表中是否包含 IP（LE IP 证书走 shortlived profile，短有效期）。
+func hasIPCert(domains []string) bool {
+	for _, d := range domains {
+		if net.ParseIP(strings.TrimSpace(d)) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// profileStr LE IP 证书必须使用 shortlived profile（约 6 天短有效期）。
+func profileStr(ipCert bool) string {
+	if ipCert {
+		return "shortlived"
+	}
+	return ""
 }
 
 func (m *Module) upload(c *gin.Context) {
@@ -679,13 +704,24 @@ func (m *Module) saveAccount(ca string, u *acmeUser) {
 // IssuePublicCert 面板 HTTPS 用：HTTP-01 给域名签发公共免费 CA 证书（Let's Encrypt），返回证书/私钥目录。
 // 独立于「SSL 证书」页的常规签发（那边支持多 CA/DNS-01/泛域名/测试环境）。
 func (m *Module) IssuePublicCert(domain, email string) (string, error) {
-	return m.issueDomains("letsencrypt", []string{domain}, email, false, nil, "", "")
+	return m.issueDomains("letsencrypt", []string{domain}, email, false, nil, "", "", "http01")
 }
 
 // issueDomains 申请证书（阻塞，HTTP-01 需 80 端口可达面板所在服务器）。
 // ca 为空默认 Let's Encrypt；EAB（kid/hmac）仅注册新账户时使用，已注册账户自动忽略。
-func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac string) (string, error) {
+// challenge：http01（默认，占 80）/ tlsalpn01（占 443）/ dns01（仅域名，不支持 IP）。
+// IP 证书：仅 Let's Encrypt，强制 shortlived profile（短有效期 ~6 天），不支持 DNS 验证。
+func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac, challenge string) (string, error) {
 	spec := FindCA(ca)
+	ipCert := hasIPCert(domains)
+	if ipCert {
+		if spec.ID != "letsencrypt" {
+			return "", fmt.Errorf("IP 证书目前仅 Let's Encrypt 支持，请将 CA 切换为 Let's Encrypt")
+		}
+		if dns != nil && dns.Provider != "" {
+			return "", fmt.Errorf("IP 证书不支持 DNS 验证，请使用 HTTP-01（80 端口）或 TLS-ALPN-01（443 端口）")
+		}
+	}
 	u, err := m.ensureAccount(spec.ID, email, eabKid, eabHmac)
 	if err != nil {
 		return "", err
@@ -701,7 +737,7 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	if err != nil {
 		return "", err
 	}
-	// 挑战类型：dns01（支持泛域名，经 DNS 服务商 API）或 http01（面板 root 绑定 80）
+	// 挑战类型：dns01（支持泛域名，经 DNS 服务商 API）；http01（占 80）；tlsalpn01（占 443）
 	if dns != nil && dns.Provider != "" {
 		p, cleanup, err := dnsProvider(dns)
 		if err != nil {
@@ -712,6 +748,10 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 			return "", err
 		}
 		defer cleanup()
+	} else if challenge == "tlsalpn01" {
+		if err := client.Challenge.SetTLSALPN01Provider(tlsalpn01.NewProviderServer("", "443")); err != nil {
+			return "", err
+		}
 	} else {
 		if err := client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", "80")); err != nil {
 			return "", err
@@ -742,18 +782,24 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 		u.reg = reg
 		m.saveAccount(spec.ID, u)
 	}
-	res, err := client.Certificate.Obtain(certificate.ObtainRequest{Domains: domains, Bundle: true})
+	res, err := client.Certificate.Obtain(certificate.ObtainRequest{Domains: domains, Bundle: true,
+		Profile: profileStr(ipCert)})
 	if err != nil {
 		return "", fmt.Errorf("签发失败: %w", err)
 	}
 	primary := domains[0]
 	meta := certMeta{Domains: domains, Source: "acme", Email: email, Staging: staging,
 		CA: spec.ID, EABKid: eabKid, EABHmac: eabHmac}
-	if dns != nil {
+	if dns != nil && dns.Provider != "" {
+		meta.Challenge = "dns01"
 		meta.DNSProvider = dns.Provider
 		meta.DNSAPIKey = dns.APIKey
 		meta.DNSAPISecret = dns.APISecret
 		meta.DNSFields = dns.Fields
+	} else if challenge == "tlsalpn01" {
+		meta.Challenge = "tlsalpn01"
+	} else {
+		meta.Challenge = "http01"
 	}
 	certDir, err := m.saveCert(primary, res.Certificate, res.PrivateKey, meta)
 	if err != nil {
@@ -771,7 +817,7 @@ func (m *Module) issue(c *gin.Context) {
 		CA           string   `json:"ca"` // letsencrypt（默认）| zerossl | google | sslcom | litessl
 		EABKid       string   `json:"eab_kid"`
 		EABHmac      string   `json:"eab_hmac"`
-		Challenge    string   `json:"challenge"` // http01（默认）| dns01
+		Challenge    string   `json:"challenge"` // http01（默认，占 80）| tlsalpn01（占 443）| dns01（不支持 IP）
 		DNSProvider  string            `json:"dns_provider"`
 		DNSAPIKey    string            `json:"dns_api_key"`
 		DNSAPISecret string            `json:"dns_api_secret"`
@@ -789,6 +835,17 @@ func (m *Module) issue(c *gin.Context) {
 	if req.EABKid != "" && req.EABHmac != "" {
 		if err := decodeEABHmac(req.EABHmac); err != nil {
 			core.Err(c, 400, err.Error())
+			return
+		}
+	}
+	// IP 证书前置校验：仅 LE、仅 http01/tlsalpn01（签发时双重校验，提前给出明确提示）
+	if hasIPCert(req.Domains) {
+		if caSpec.ID != "letsencrypt" {
+			core.Err(c, 400, "IP 证书目前仅 Let's Encrypt 支持，请将 CA 切换为 Let's Encrypt")
+			return
+		}
+		if req.Challenge == "dns01" {
+			core.Err(c, 400, "IP 证书不支持 DNS 验证，请使用 HTTP-01（80 端口）或 TLS-ALPN-01（443 端口）")
 			return
 		}
 	}
@@ -810,7 +867,7 @@ func (m *Module) issue(c *gin.Context) {
 		if req.Challenge == `dns01` {
 			dns = &dnsCfg{Provider: req.DNSProvider, APIKey: req.DNSAPIKey, APISecret: req.DNSAPISecret, Fields: req.DNSFields}
 		}
-		dir, issueErr = m.issueDomains(req.CA, req.Domains, req.Email, req.Staging, dns, req.EABKid, req.EABHmac)
+		dir, issueErr = m.issueDomains(req.CA, req.Domains, req.Email, req.Staging, dns, req.EABKid, req.EABHmac, req.Challenge)
 	}()
 	select {
 	case <-done:
@@ -839,7 +896,7 @@ func (m *Module) checkExpiry() {
 			if meta.DNSProvider != "" {
 				dns = &dnsCfg{Provider: meta.DNSProvider, APIKey: meta.DNSAPIKey, APISecret: meta.DNSAPISecret, Fields: meta.DNSFields}
 			}
-			if _, err := m.issueDomains(meta.CA, meta.Domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac); err != nil {
+			if _, err := m.issueDomains(meta.CA, meta.Domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge); err != nil {
 				slog.Warn("证书自动续期失败", "domain", info.Domain, "err", err)
 				notify.Send(m.db, "证书续期失败: "+info.Domain,
 					fmt.Sprintf("域名 %s 证书剩余 %d 天，自动续期失败: %v", info.Domain, info.DaysLeft, err))

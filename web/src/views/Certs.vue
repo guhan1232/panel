@@ -50,7 +50,10 @@
             </a-select>
             <div v-if="curCA && curCA.doc" class="hint">{{ curCA.doc }}</div>
           </a-form-item>
-          <a-form-item label="域名列表"><a-input v-model:value="issue.domains" placeholder="example.com, www.example.com" /></a-form-item>
+          <a-form-item label="域名 / IP"><a-input v-model:value="issue.domains" placeholder="example.com, www.example.com 或公网 IP（如 1.2.3.4）" /></a-form-item>
+          <WmNotice v-if="isIPCert" tone="warning" class="wm-mt-2">
+            检测到 IP 地址：IP 证书仅 Let's Encrypt 支持，强制使用 shortlived 短有效期（约 6 天，自动续期）；仅支持 HTTP-01（占用 80 端口）或 TLS-ALPN-01（占用 443 端口）验证，不支持 DNS 验证；签发期间对应端口必须可达且未被占用（如 nginx 正占用请临时停用）。
+          </WmNotice>
           <a-form-item label="邮箱" style="margin-bottom: 0"><a-input v-model:value="issue.email" placeholder="用于 ACME 账户注册" /></a-form-item>
         </div>
         <div class="wm-form-sec" v-if="curCA && curCA.eab">
@@ -67,9 +70,12 @@
           <a-form-item label="挑战类型">
             <a-radio-group v-model:value="issue.challenge" option-type="button" button-style="solid">
               <a-radio-button value="http01">HTTP-01</a-radio-button>
-              <a-radio-button value="dns01">DNS-01</a-radio-button>
+              <a-radio-button value="tlsalpn01">TLS-ALPN-01</a-radio-button>
+              <a-radio-button value="dns01" :disabled="isIPCert">DNS-01</a-radio-button>
             </a-radio-group>
-            <div class="hint">泛域名（*.example.com）必须使用 DNS-01</div>
+            <div class="hint">
+              HTTP-01 需 80 端口可达；TLS-ALPN-01 需 443 端口可达（临时占用）；泛域名（*.example.com）必须使用 DNS-01
+            </div>
           </a-form-item>
           <template v-if="issue.challenge === 'dns01'">
             <a-form-item label="DNS 服务商">
@@ -143,6 +149,24 @@ const curDnsFields = computed(() => dnsProviders.value.find((sp: any) => sp.id =
 // ACME CA 列表（/certs/cas）
 const cas = ref<any[]>([])
 const curCA = computed(() => cas.value.find((c: any) => c.id === issue.ca))
+// IP 检测：IPv4（每段 ≤255）或 IPv6（含冒号的十六进制串）
+const isIPStr = (s: string) => {
+  const t = s.trim()
+  if (!t) return false
+  const m = t.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (m) return m.slice(1).every((o) => Number(o) <= 255)
+  return t.includes(':') && /^[0-9a-fA-F:]+$/.test(t) && t.length >= 2
+}
+// 标识中包含 IP（IP 证书：仅 LE、短有效期、仅 http01/tlsalpn01）
+const isIPCert = computed(() => issue.domains.split(/[,;\s]+/).filter(Boolean).some(isIPStr))
+
+// 域名/IP 输入含 IP 时：强制 LE，禁用 DNS 验证
+watch(isIPCert, (v) => {
+  if (v) {
+    issue.ca = 'letsencrypt'
+    if (issue.challenge === 'dns01') issue.challenge = 'http01'
+  }
+})
 
 async function loadCAs() {
   try {
@@ -225,7 +249,8 @@ async function doIssue() {
   try {
     await api.post('/certs/issue', {
       domains: issue.domains.split(/[,;\s]+/).filter(Boolean), email: issue.email, staging: issue.staging,
-      ca: issue.ca, eab_kid: issue.eab_kid || '', eab_hmac: issue.eab_hmac || ''
+      ca: issue.ca, eab_kid: issue.eab_kid || '', eab_hmac: issue.eab_hmac || '',
+      challenge: isIPCert.value && issue.challenge === 'dns01' ? 'http01' : issue.challenge
     }, { timeout: 200000 })
     ElMessage.success('签发成功')
     issueDlg.value = false

@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>寒语馨面板 · Windows 客户端</title>
+<link rel="stylesheet" href="/assets/xterm.css">
+<style>
+  :root{
+    --accent:#0e9e8e; --accent-dark:#0b7f72; --bg:#f4f7f7; --card:#ffffff;
+    --line:#e4eaea; --text:#1f2d2d; --sub:#6b7f7f; --danger:#d9534f;
+    --sidebar:#122b28; --sidebar-hover:#1a3a36;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden}
+  body{background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+    display:flex}
+  /* ---- 侧栏 ---- */
+  .sidebar{width:210px;background:var(--sidebar);color:#cfe5e2;display:flex;flex-direction:column;flex:none}
+  .brand{display:flex;align-items:center;gap:10px;padding:16px 14px 12px}
+  .logo{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#14c0ab,#0b7f72);
+    color:#fff;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:700;flex:none}
+  .brand h1{font-size:14.5px;margin:0;color:#fff;line-height:1.3}
+  .brand small{color:#7fa8a3;font-size:11px;display:block}
+  nav{display:flex;flex-direction:column;gap:2px;padding:6px 10px}
+  nav button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:transparent;
+    border:none;color:#a9c9c5;padding:9px 12px;border-radius:8px;font-size:13.5px;font-family:inherit;cursor:pointer}
+  nav button:hover{background:var(--sidebar-hover);color:#fff}
+  nav button.active{background:var(--accent-dark);color:#fff}
+  .side-foot{margin-top:auto;padding:12px 14px;font-size:11px;color:#5f8580}
+  .side-foot button{background:transparent;border:1px solid #2a514c;color:#a9c9c5;border-radius:6px;
+    padding:4px 10px;font-size:11.5px;cursor:pointer;font-family:inherit;width:100%}
+  /* ---- 主区 ---- */
+  .main{flex:1;display:flex;flex-direction:column;min-width:0}
+  .view{flex:1;overflow:auto;padding:22px 26px}
+  .view h2{font-size:17px;margin:0 0 4px}
+  .hint{color:var(--sub);font-size:12.5px;margin:0 0 18px}
+  /* ---- 服务器视图 ---- */
+  .toolbar{display:flex;gap:10px;margin-bottom:16px;align-items:center}
+  button{cursor:pointer;border:none;border-radius:8px;padding:8px 16px;font-size:13.5px;
+    font-family:inherit;transition:filter .15s}
+  button:hover{filter:brightness(1.06)}
+  .primary{background:var(--accent);color:#fff}
+  .ghost{background:#fff;border:1px solid var(--line);color:var(--text)}
+  .danger{background:#fff;border:1px solid #f0d2d1;color:var(--danger)}
+  .mini{padding:4px 10px;font-size:12.5px;border-radius:6px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 16px 12px;
+    box-shadow:0 1px 3px rgba(31,45,45,.05);display:flex;flex-direction:column;gap:6px}
+  .card .name{font-size:15.5px;font-weight:600;display:flex;align-items:center;gap:8px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none}
+  .url{color:var(--sub);font-size:12.5px;word-break:break-all;font-family:Consolas,monospace}
+  .meta{font-size:12px;color:var(--sub);display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+  .chip{display:inline-block;background:#eef4f3;border:1px solid var(--line);border-radius:5px;
+    padding:0 8px;font-size:12px;color:var(--accent-dark);font-family:Consolas,monospace}
+  .warn{color:#b45309}
+  .ops{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+  .empty{background:var(--card);border:1px dashed #c7d6d4;border-radius:14px;padding:40px 24px;
+    text-align:center;color:var(--sub)}
+  .empty b{color:var(--text);font-size:15px}
+  .empty ol{text-align:left;display:inline-block;margin:14px 0 0;padding-left:18px;font-size:13px}
+  /* ---- 终端视图 ---- */
+  .term-wrap{display:flex;flex-direction:column;height:calc(100vh - 44px);margin:-22px -26px;padding:0}
+  .term-tabs{display:flex;gap:6px;padding:10px 14px;background:var(--card);border-bottom:1px solid var(--line);
+    overflow-x:auto;align-items:center}
+  .term-tab{display:flex;align-items:center;gap:8px;background:#eef4f3;border:1px solid var(--line);
+    border-radius:8px;padding:5px 12px;font-size:12.5px;cursor:pointer;white-space:nowrap;max-width:220px}
+  .term-tab.active{background:var(--accent);color:#fff;border-color:var(--accent-dark)}
+  .term-tab .x{opacity:.6;font-size:14px;padding:0 2px}
+  .term-tab .x:hover{opacity:1}
+  .term-new{background:#eef4f3;border:1px dashed #b9cfcd;border-radius:8px;padding:5px 12px;font-size:12.5px;
+    color:var(--accent-dark);cursor:pointer;font-family:inherit}
+  .term-new:hover{background:#e2efed}
+  .term-body{flex:1;position:relative;background:#0f172a;min-height:0}
+  .term-pane{position:absolute;inset:0;padding:4px;display:none}
+  .term-pane.active{display:block}
+  .term-status{position:absolute;right:12px;bottom:8px;z-index:5;font-size:11.5px;color:#94a3b8;
+    background:rgba(15,23,42,.7);border-radius:6px;padding:2px 10px}
+  .term-placeholder{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    color:#64748b;font-size:14px;background:#0f172a}
+  /* ---- 文件视图 ---- */
+  .file-head{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+  .file-head select{padding:6px 10px;border-radius:8px;border:1px solid var(--line);font-family:inherit;font-size:13px;background:#fff}
+  .crumb{font-family:Consolas,monospace;font-size:13px;color:var(--sub);word-break:break-all;margin-bottom:10px}
+  .crumb a{color:var(--accent-dark);cursor:pointer;text-decoration:none}
+  table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);
+    border-radius:10px;overflow:hidden}
+  th,td{padding:7px 12px;border-bottom:1px solid var(--line);font-size:13px;text-align:left}
+  th{background:#eef4f3;color:var(--sub);font-weight:500;font-size:12px}
+  tr:hover td{background:#f7fbfa}
+  td.name{font-family:Consolas,monospace;cursor:pointer;word-break:break-all}
+  td.name.dir{color:#0b7f72;font-weight:600}
+  td.dim{color:var(--sub);white-space:nowrap}
+  .upstate{font-size:12px;color:var(--sub);margin:6px 0}
+  /* ---- 弹窗 / 提示 ---- */
+  dialog{border:none;border-radius:14px;padding:0;max-width:540px;width:94vw;box-shadow:0 18px 60px rgba(0,0,0,.22)}
+  dialog::backdrop{background:rgba(15,23,42,.35)}
+  .dlg{padding:20px 24px;max-height:80vh;overflow:auto}
+  .dlg h3{margin:0 0 14px;font-size:16px}
+  .dlg h4{margin:16px 0 10px;font-size:13.5px;color:var(--accent-dark);border-top:1px solid var(--line);padding-top:12px}
+  .field{margin-bottom:11px}
+  .field label{display:block;font-size:12.5px;color:var(--sub);margin-bottom:4px}
+  .field input,.field textarea{width:100%;border:1px solid var(--line);border-radius:8px;
+    padding:8px 10px;font-size:13.5px;font-family:inherit;background:#fff;color:var(--text)}
+  .field input:focus,.field textarea:focus{outline:none;border-color:var(--accent)}
+  .field textarea{resize:vertical;min-height:52px;font-family:Consolas,monospace;font-size:12px}
+  .row{display:flex;gap:10px}.row .field{flex:1}
+  .check{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--sub);margin-bottom:10px}
+  .probe{font-size:12.5px;margin-top:6px;min-height:18px}
+  .probe.ok{color:var(--accent-dark)} .probe.err{color:var(--danger)}
+  .dlg-foot{display:flex;gap:10px;justify-content:flex-end;margin-top:8px}
+  #toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:999;
+    background:#1f2d2d;color:#fff;border-radius:999px;padding:7px 18px;font-size:13px;
+    display:none;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+  #toast.ok{background:var(--accent-dark)} #toast.err{background:#b3403c}
+</style>
+</head>
+<body>
+<aside class="sidebar">
+  <div class="brand">
+    <div class="logo">寒</div>
+    <h1>寒语馨面板<small>Windows 客户端 <span id="ver"></span></small></h1>
+  </div>
+  <nav>
+    <button id="navServers" class="active" onclick="nav('servers')">🖥 服务器</button>
+    <button id="navTerm" onclick="nav('term')">⌨️ 终端</button>
+    <button id="navFiles" onclick="nav('files')">📁 文件</button>
+  </nav>
+  <div class="side-foot">
+    <button onclick="location.href='/'">↺ 刷新应用</button>
+    <div style="margin-top:8px">多机管理 · SSH / SFTP / FTP<br>内置浏览器免密登录面板</div>
+  </div>
+</aside>
+
+<main class="main">
+  <!-- 服务器视图 -->
+  <section class="view" id="viewServers">
+    <div class="toolbar">
+      <button class="primary" onclick="openAdd()">＋ 添加面板</button>
+    </div>
+    <p class="hint">「打开面板」在内置浏览器中登录管理全部机器；SSH/SFTP/FTP 为原生直连。配置好 SSH 后可从「终端」页开多标签会话。</p>
+    <div class="grid" id="list"></div>
+    <div class="empty" id="empty" style="display:none">
+      <b>还没有添加任何面板</b>
+      <ol>
+        <li>在面板 Web 端复制「绑定 APP」二维码内容，点「添加面板」粘贴导入（自动填地址、入口、免密密钥）；</li>
+        <li>或手动填写面板地址与安全入口（面板 <code>config.yaml</code> 的 <code>entrance</code>）；</li>
+        <li>在编辑弹窗的 SSH 区域填入用户名/密码或私钥后，即可使用终端与文件管理。</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- 终端视图 -->
+  <section class="view" id="viewTerm" style="display:none;padding:0">
+    <div class="term-wrap">
+      <div class="term-tabs">
+        <div id="termTabs" style="display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto"></div>
+        <select id="termServerPick" class="mini" style="padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:#fff;font-family:inherit;font-size:12.5px"></select>
+        <button class="term-new" onclick="newTermFromPick()">＋ 新建终端</button>
+      </div>
+      <div class="term-body">
+        <div class="term-placeholder" id="termPlaceholder">从上方选择服务器新建终端会话（可同时开多个标签）</div>
+        <div id="termPanes"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 文件视图 -->
+  <section class="view" id="viewFiles" style="display:none">
+    <div class="file-head">
+      <select id="fileServerPick" onchange="filePickChange()"></select>
+      <select id="fileModePick" onchange="loadFiles()">
+        <option value="sftp">SFTP</option>
+        <option value="ftp">FTP</option>
+      </select>
+      <span style="flex:1"></span>
+      <button class="ghost mini" onclick="mkdirPrompt()">＋ 新建目录</button>
+      <button class="ghost mini" onclick="uploadPick()">⇧ 上传文件</button>
+      <input type="file" id="upFile" style="display:none" onchange="uploadDo()">
+    </div>
+    <div class="crumb" id="crumb"></div>
+    <div class="upstate" id="upState"></div>
+    <div id="fileList"></div>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <div class="dlg">
+    <h3 id="dlgTitle">添加面板</h3>
+    <div class="field" id="importField">
+      <label id="importLabel">从二维码导入（可选）：粘贴 Web 端「绑定 APP」二维码内容，自动填地址与安全入口</label>
+      <textarea id="fImport" placeholder="hanyuxin://bind?v=1&host=...（支持绑定码 / 扫码登录码 / 完整面板地址）"></textarea>
+      <div class="probe" id="importErr"></div>
+      <button class="ghost mini" style="margin-top:6px" onclick="doImport()">解析并填充</button>
+    </div>
+    <div class="field">
+      <label>名称</label>
+      <input id="fName" placeholder="留空则取面板地址">
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>面板地址（https://IP:端口）</label>
+        <input id="fHost" placeholder="https://1.2.3.4:8080">
+      </div>
+      <div class="field" style="flex:.7">
+        <label>安全入口 entrance</label>
+        <input id="fEntrance" placeholder="ab12cd34">
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>用户名（可选）</label>
+        <input id="fUser" autocomplete="off">
+      </div>
+      <div class="field">
+        <label id="passLabel">密码（可选，DPAPI 加密保存）</label>
+        <input id="fPass" type="password" autocomplete="new-password">
+      </div>
+    </div>
+    <div class="check" id="clearPassRow" style="display:none">
+      <input type="checkbox" id="fClear"> <span>清除已保存的密码</span>
+    </div>
+    <h4>SSH / SFTP 直连</h4>
+    <div class="row">
+      <div class="field">
+        <label>SSH 主机（留空=面板地址域名）</label>
+        <input id="fSSHHost" placeholder="1.2.3.4">
+      </div>
+      <div class="field" style="flex:.5">
+        <label>端口（默认 22）</label>
+        <input id="fSSHPort" placeholder="22" inputmode="numeric">
+      </div>
+      <div class="field">
+        <label>用户名（默认 root）</label>
+        <input id="fSSHUser" placeholder="root">
+      </div>
+    </div>
+    <div class="field">
+      <label id="sshPassLabel">SSH 密码（可选，DPAPI 加密保存）</label>
+      <input id="fSSHPass" type="password" autocomplete="new-password">
+    </div>
+    <div class="field">
+      <label id="sshKeyLabel">SSH 私钥（可选，OpenSSH PEM 原文，DPAPI 加密保存）</label>
+      <textarea id="fSSHKey" spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+    </div>
+    <h4>FTP 直连</h4>
+    <div class="row">
+      <div class="field">
+        <label>FTP 主机（留空=SSH 主机）</label>
+        <input id="fFTPHost" placeholder="1.2.3.4">
+      </div>
+      <div class="field" style="flex:.5">
+        <label>端口（默认 21）</label>
+        <input id="fFTPPort" placeholder="21" inputmode="numeric">
+      </div>
+      <div class="field">
+        <label>用户名（默认 anonymous）</label>
+        <input id="fFTPUser" placeholder="anonymous">
+      </div>
+    </div>
+    <div class="field">
+      <label id="ftpPassLabel">FTP 密码（可选，DPAPI 加密保存）</label>
+      <input id="fFTPPass" type="password" autocomplete="new-password">
+    </div>
+    <div class="probe" id="probeOut"></div>
+    <div class="dlg-foot">
+      <button class="ghost" onclick="doProbe()">测试连接</button>
+      <button class="ghost" onclick="dlg.close()">取消</button>
+      <button class="primary" onclick="doSave()">保存</button>
+    </div>
+  </div>
+</dialog>
+<div id="toast"></div>
+
+<script src="/assets/xterm.js"></script>
+<script src="/assets/xterm-fit.js"></script>
+<script>
+/* ================= 基础 ================= */
+let servers = [];
+let view = 'servers';
+let editingId = null, importedKey = '';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function toast(msg, cls){
+  const t = $('#toast');
+  t.textContent = msg; t.className = cls || ''; t.style.display = 'block';
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', 2600);
+}
+function showImportErr(m){ const el = $('#importErr'); el.textContent = m || ''; el.className = 'probe err'; }
+function showImportOk(m){ const el = $('#importErr'); el.textContent = m || ''; el.className = 'probe ok'; }
+
+function nav(v){
+  view = v;
+  for (const k of ['servers','term','files']){
+    $('#view' + k[0].toUpperCase() + k.slice(1)).style.display = (k === v) ? '' : 'none';
+    $('#nav' + k[0].toUpperCase() + k.slice(1)).classList.toggle('active', k === v);
+  }
+  if (v === 'servers') refresh();
+  if (v === 'term') refreshTermPicker();
+  if (v === 'files') refreshFilePicker();
+  requestAnimationFrame(() => Object.values(terms).forEach(t => t.fit && t.fit.fit()));
+}
+
+/* ================= 服务器 ================= */
+async function refresh(){
+  servers = await srvList();
+  $('#empty').style.display = servers.length ? 'none' : 'block';
+  $('#list').innerHTML = servers.map(s => `
+    <div class="card">
+      <div class="name"><span class="dot"></span>${esc(s.name)}</div>
+      <div class="url">${esc(s.host)}/s/<span class="chip">${esc(s.entrance)}</span></div>
+      <div class="meta">
+        ${s.has_bind_key ? '<span class="chip">🔑 密钥自动登录</span>' : ''}
+        ${s.username ? '账号 ' + esc(s.username) + (s.has_password ? '（已存密码）' : '') : (s.has_bind_key ? '' : '未保存登录凭据')}
+        ${s.last_open_at ? ' · 上次打开 ' + esc(s.last_open_at) : ''}
+        ${!s.has_bind_key && !s.has_password ? ' · <span class="warn">⚠️ 未配置免密，编辑后粘贴绑定二维码</span>' : ''}
+      </div>
+      <div class="ops">
+        <button class="primary mini" onclick="openPanel('${s.id}')">打开面板</button>
+        ${s.ssh.ready ? `<button class="ghost mini" onclick="nav('term');newTerm('${s.id}')">SSH 终端</button>
+        <button class="ghost mini" onclick="fileOpen('${s.id}','sftp')">SFTP</button>` : ''}
+        <button class="ghost mini" onclick="fileOpen('${s.id}','ftp')">FTP</button>
+        <button class="ghost mini" onclick="editPanel('${s.id}')">编辑</button>
+        <button class="ghost mini" onclick="external('${s.id}')">系统浏览器</button>
+        <button class="danger mini" onclick="delPanel('${s.id}')">删除</button>
+      </div>
+    </div>`).join('');
+}
+
+async function openPanel(id){
+  toast('正在打开面板…');
+  await srvOpen(id);
+}
+async function delPanel(id){
+  if (!confirm('确定删除该面板？仅删除客户端的接入配置，不影响面板本身。')) return;
+  await srvDelete(id);
+  refresh();
+}
+async function external(id){
+  const s = servers.find(x => x.id === id);
+  if (s) appOpenExternal(s.host + '/s/' + s.entrance);
+}
+
+/* ================= 添加 / 编辑 ================= */
+function openAdd(){
+  editingId = null; importedKey = '';
+  $('#dlgTitle').textContent = '添加面板';
+  ['#fName','#fHost','#fEntrance','#fUser','#fPass','#fImport',
+   '#fSSHHost','#fSSHPort','#fSSHUser','#fSSHPass','#fSSHKey',
+   '#fFTPHost','#fFTPPort','#fFTPUser','#fFTPPass'].forEach(s => $(s).value = '');
+  $('#importLabel').textContent = '从二维码导入（可选）：粘贴 Web 端「绑定 APP」二维码内容，自动填地址与安全入口';
+  $('#clearPassRow').style.display = 'none';
+  $('#passLabel').textContent = '密码（可选，DPAPI 加密保存）';
+  $('#sshPassLabel').textContent = 'SSH 密码（可选，DPAPI 加密保存）';
+  $('#sshKeyLabel').textContent = 'SSH 私钥（可选，OpenSSH PEM 原文，DPAPI 加密保存）';
+  $('#ftpPassLabel').textContent = 'FTP 密码（可选，DPAPI 加密保存）';
+  $('#probeOut').textContent = ''; $('#probeOut').className = 'probe';
+  showImportErr('');
+  dlg.showModal();
+}
+
+$('#fHost').addEventListener('change', () => {
+  if (editingId || $('#fSSHHost').value) return;
+  const h = $('#fHost').value.trim();
+  if (!h) return;
+  try { $('#fSSHHost').value = new URL(h).hostname; }
+  catch(e){ $('#fSSHHost').value = h.replace(/^https?:\/\//, '').split(/[:/]/)[0]; }
+});
+
+function editPanel(id){
+  const s = servers.find(x => x.id === id);
+  if (!s) return;
+  editingId = id; importedKey = '';
+  $('#dlgTitle').textContent = '编辑面板';
+  $('#fName').value = s.name; $('#fHost').value = s.host; $('#fEntrance').value = s.entrance;
+  $('#fUser').value = s.username; $('#fPass').value = ''; $('#fImport').value = '';
+  $('#fSSHHost').value = s.ssh.ssh_host || ''; $('#fSSHPort').value = s.ssh.ssh_port || '';
+  $('#fSSHUser').value = s.ssh.ssh_user || ''; $('#fSSHPass').value = ''; $('#fSSHKey').value = '';
+  $('#fFTPHost').value = s.ftp.ftp_host || ''; $('#fFTPPort').value = s.ftp.ftp_port || '';
+  $('#fFTPUser').value = s.ftp.ftp_user || ''; $('#fFTPPass').value = '';
+  $('#importLabel').textContent = s.has_bind_key
+    ? '重新导入绑定二维码（可选）：更新地址 / 入口 / 绑定密钥'
+    : '导入绑定二维码：粘贴 Web 端「绑定 APP」二维码内容，保存后打开面板免密登录';
+  $('#clearPassRow').style.display = (s.has_password || s.has_bind_key) ? 'flex' : 'none';
+  $('#fClear').nextElementSibling.textContent =
+    '清除已保存的' + (s.has_password ? '密码' : '') + (s.has_password && s.has_bind_key ? '与' : '') + (s.has_bind_key ? '绑定密钥' : '');
+  $('#passLabel').textContent = s.has_password ? '密码（留空保持不变）' : '密码（可选，DPAPI 加密保存）';
+  $('#sshPassLabel').textContent = s.ssh.has_password ? 'SSH 密码（留空保持不变）' : 'SSH 密码（可选，DPAPI 加密保存）';
+  $('#sshKeyLabel').textContent = s.ssh.has_key ? 'SSH 私钥（已保存，留空保持不变）' : 'SSH 私钥（可选，OpenSSH PEM 原文，DPAPI 加密保存）';
+  $('#ftpPassLabel').textContent = s.ftp.has_password ? 'FTP 密码（留空保持不变）' : 'FTP 密码（可选，DPAPI 加密保存）';
+  $('#probeOut').textContent = ''; $('#probeOut').className = 'probe';
+  if (s.has_bind_key) showImportOk('已保存绑定密钥：打开面板时自动登录'); else showImportErr('');
+  dlg.showModal();
+}
+
+async function doImport(){
+  const raw = $('#fImport').value;
+  if (!raw.trim()) return;
+  const r = await srvImport(raw);
+  if (!r.ok){ showImportErr(r.msg); return; }
+  $('#fHost').value = r.host;
+  $('#fEntrance').value = r.entrance;
+  if (r.name && !$('#fName').value.trim()) $('#fName').value = r.name;
+  if (r.key){ importedKey = r.key; showImportOk('已读取绑定密钥：打开面板时自动登录，无需账号密码'); }
+  else showImportOk('已填充面板地址与安全入口');
+}
+$('#fImport').addEventListener('paste', () => setTimeout(() => { if ($('#fImport').value.trim()) doImport(); }, 120));
+
+async function doSave(){
+  const payload = {
+    id: editingId || '',
+    name: $('#fName').value, host: $('#fHost').value, entrance: $('#fEntrance').value,
+    username: $('#fUser').value, password: $('#fPass').value, bind_key: importedKey,
+    clear: $('#fClear').checked,
+    ssh: { ssh_host: $('#fSSHHost').value.trim(), ssh_port: parseInt($('#fSSHPort').value) || 0,
+      ssh_user: $('#fSSHUser').value.trim(), ssh_password: $('#fSSHPass').value, ssh_key: $('#fSSHKey').value },
+    ftp: { ftp_host: $('#fFTPHost').value.trim(), ftp_port: parseInt($('#fFTPPort').value) || 0,
+      ftp_user: $('#fFTPUser').value.trim(), ftp_password: $('#fFTPPass').value }
+  };
+  const r = await srvSave(JSON.stringify(payload));
+  if (!r.ok){ toast(r.msg, 'err'); return; }
+  dlg.close(); toast('已保存', 'ok'); refresh();
+}
+
+function doProbe(){
+  $('#probeOut').textContent = '正在测试连接…'; $('#probeOut').className = 'probe';
+  srvProbe($('#fHost').value, $('#fEntrance').value);
+}
+window.__probeResult = r => {
+  $('#probeOut').textContent = r.msg;
+  $('#probeOut').className = 'probe ' + (r.ok ? 'ok' : 'err');
+};
+
+/* ================= 终端（多标签） ================= */
+const terms = {};      // tabId -> {serverId, name, ws, term, fit, paneEl, stEl}
+let activeTab = null, termSeq = 0;
+
+function refreshTermPicker(){
+  $('#termServerPick').innerHTML = servers.filter(s => s.ssh.ready)
+    .map(s => `<option value="${s.id}">${esc(s.name)}（${esc(s.ssh.ssh_host || s.ssh.ssh_host)}）</option>`).join('')
+    || '<option value="">—— 先在「服务器」页配置 SSH ——</option>';
+}
+function newTermFromPick(){
+  const id = $('#termServerPick').value;
+  if (id) newTerm(id);
+}
+function newTerm(id){
+  const s = servers.find(x => x.id === id);
+  if (!s || !s.ssh.ready){ toast('请先在编辑面板中配置 SSH 用户名与密码/私钥', 'err'); return; }
+  const tabId = 't' + (++termSeq);
+  const tab = {serverId: id, name: s.name, seq: termSeq};
+  // 标签
+  const tabEl = document.createElement('div');
+  tabEl.className = 'term-tab'; tabEl.id = 'tab-' + tabId;
+  tabEl.innerHTML = `<span>⌨️ ${esc(s.name)} #${termSeq}</span><span class="x" title="关闭">×</span>`;
+  tabEl.onclick = ev => { if (ev.target.classList.contains('x')) closeTerm(tabId); else activateTerm(tabId); };
+  $('#termTabs').appendChild(tabEl);
+  // 面板
+  const pane = document.createElement('div');
+  pane.className = 'term-pane'; pane.id = 'pane-' + tabId;
+  const status = document.createElement('div');
+  status.className = 'term-status'; status.textContent = '连接中…';
+  pane.appendChild(status);
+  const holder = document.createElement('div');
+  holder.style.cssText = 'position:absolute;inset:4px;top:0';
+  pane.appendChild(holder);
+  $('#termPanes').appendChild(pane);
+  tab.paneEl = pane; tab.stEl = status; tab.tabEl = tabEl; tab.holder = holder;
+  terms[tabId] = tab;
+  activateTerm(tabId);
+  connectTerm(tabId);
+}
+
+function activateTerm(tabId){
+  activeTab = tabId;
+  for (const [tid, t] of Object.entries(terms)){
+    t.paneEl.classList.toggle('active', tid === tabId);
+    t.tabEl.classList.toggle('active', tid === tabId);
+    if (tid === tabId && t.term){ requestAnimationFrame(() => t.fit.fit()); }
+  }
+}
+
+function connectTerm(tabId){
+  const t = terms[tabId];
+  if (!t) return;
+  if (t.ws) try{ t.ws.close() }catch(e){}
+  t.holder.innerHTML = '';
+  t.term = new Terminal({
+    fontFamily: 'Consolas, "Courier New", monospace', fontSize: 13.5, cursorBlink: true,
+    theme: {background: '#0f172a', foreground: '#e5e7eb', cursor: '#5eead4'}
+  });
+  t.fit = new FitAddon.FitAddon();
+  t.term.loadAddon(t.fit);
+  t.term.open(t.holder);
+  try{ t.fit.fit(); }catch(e){}
+  t.term.onData(d => { if (t.ws && t.ws.readyState === 1) t.ws.send(new TextEncoder().encode(d)); });
+  t.setSt = txt => { t.stEl.textContent = txt; };
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(proto + '://' + location.host + '/ws/ssh/' + t.serverId);
+  ws.binaryType = 'arraybuffer';
+  t.ws = ws;
+  ws.onopen = () => { t.setSt('已连接'); resizeTerm(tabId); };
+  ws.onmessage = ev => {
+    if (typeof ev.data === 'string'){
+      try {
+        const d = JSON.parse(ev.data);
+        if (d.type === 'error'){ t.setSt('错误：' + d.msg); t.term.write('\r\n\x1b[31m' + d.msg + '\x1b[0m\r\n'); }
+        if (d.type === 'closed') t.setSt('会话已结束');
+      } catch(e){}
+      return;
+    }
+    t.term.write(new Uint8Array(ev.data));
+  };
+  ws.onclose = () => t.setSt('连接已断开');
+  ws.onerror = () => t.setSt('连接失败');
+}
+
+function resizeTerm(tabId){
+  const t = terms[tabId];
+  if (!t || !t.ws || t.ws.readyState !== 1 || !t.term) return;
+  try{ t.fit.fit(); }catch(e){}
+  t.ws.send(JSON.stringify({type:'resize', cols: t.term.cols, rows: t.term.rows}));
+}
+window.addEventListener('resize', () => resizeTerm(activeTab));
+
+function closeTerm(tabId){
+  const t = terms[tabId];
+  if (!t) return;
+  if (t.ws) try{ t.ws.close() }catch(e){}
+  t.paneEl.remove(); t.tabEl.remove();
+  delete terms[tabId];
+  if (activeTab === tabId){
+    const rest = Object.keys(terms);
+    activeTab = null;
+    if (rest.length) activateTerm(rest[rest.length - 1]);
+    else $('#termPlaceholder').style.display = 'flex';
+  }
+}
+
+/* ================= 文件管理 ================= */
+let fileState = {serverId: '', mode: 'sftp', cwd: '/'};
+
+function refreshFilePicker(){
+  $('#fileServerPick').innerHTML = servers.map(s =>
+    `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  if (fileState.serverId && servers.some(s => s.id === fileState.serverId)){
+    $('#fileServerPick').value = fileState.serverId;
+  } else if (servers.length){
+    fileState.serverId = servers[0].id;
+  }
+}
+function filePickChange(){ fileState.serverId = $('#fileServerPick').value; fileState.cwd = '/'; loadFiles(); }
+function fileOpen(id, mode){
+  fileState.serverId = id; fileState.mode = mode; fileState.cwd = '/';
+  nav('files');
+  $('#fileServerPick').value = id;
+  $('#fileModePick').value = mode;
+  loadFiles();
+}
+
+async function httpOp(op, body){
+  const r = await fetch('/fs/' + op, {method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(Object.assign({id: fileState.serverId, mode: fileState.mode}, body))});
+  const d = await r.json();
+  if (!d.ok) throw new Error(d.msg || ('HTTP ' + r.status));
+  return d;
+}
+
+function fmtSize(n){
+  if (n < 1024) return n + ' B';
+  const u = ['KB','MB','GB','TB']; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(1) + ' ' + u[i];
+}
+function joinPath(dir, name){ return (dir === '/' ? '' : dir) + '/' + name; }
+function baseName(p){ return p.split('/').pop() || '/'; }
+function jsq(s){ return s.replaceAll('\'', '\\\''); }
+
+async function loadFiles(){
+  if (!fileState.serverId){ $('#fileList').innerHTML = '<div class="empty">先在「服务器」页添加面板</div>'; return; }
+  const s = servers.find(x => x.id === fileState.serverId);
+  if (s && fileState.mode === 'sftp' && !s.ssh.ready){
+    $('#fileList').innerHTML = '<div class="empty">该面板未配置 SSH 账号，无法使用 SFTP（编辑面板填写后重试）</div>';
+    $('#crumb').innerHTML = ''; return;
+  }
+  $('#fileModePick').value = fileState.mode;
+  let entries;
+  try { entries = (await httpOp('list', {path: fileState.cwd})).entries; }
+  catch(e){ toast('读取失败：' + e.message, 'err'); entries = []; }
+  const parts = fileState.cwd.split('/').filter(Boolean);
+  let html = '<a onclick="fileCd(\'/\')">/</a> ', acc = '';
+  for (const p of parts){
+    acc += '/' + p;
+    html += `<a onclick="fileCd('${jsq(acc)}')">${esc(p)}</a> / `;
+  }
+  $('#crumb').innerHTML = html;
+  entries.sort((a,b) => (b.is_dir - a.is_dir) || a.name.localeCompare(b.name));
+  if (!entries.length){
+    $('#fileList').innerHTML = '<div class="empty">目录为空</div>';
+    return;
+  }
+  $('#fileList').innerHTML = '<table><tr><th style="width:38%">名称</th><th>大小</th><th>权限</th><th>修改时间</th><th style="width:230px">操作</th></tr>' +
+    entries.map(f => {
+      const fp = jsq(joinPath(fileState.cwd, f.name));
+      const nameCell = f.is_dir
+        ? `<td class="name dir" onclick="fileCd('${fp}')">📁 ${esc(f.name)}</td>`
+        : `<td class="name" onclick="download('${fp}')">📄 ${esc(f.name)}</td>`;
+      return '<tr>' + nameCell +
+        `<td class="dim">${f.is_dir ? '目录' : fmtSize(f.size)}</td>` +
+        `<td class="dim">${esc(f.mode)}</td><td class="dim">${esc(f.mtime)}</td>` +
+        '<td class="dim">' +
+        `<button class="ghost mini" onclick="download('${fp}')">下载</button>` +
+        `<button class="ghost mini" onclick="renamePrompt('${fp}', ${f.is_dir})">改名</button>` +
+        `<button class="danger mini" onclick="delPrompt('${fp}', ${f.is_dir})">删除</button>` +
+        '</td></tr>';
+    }).join('') + '</table>';
+}
+
+function fileCd(p){ fileState.cwd = p; loadFiles(); }
+async function mkdirPrompt(){
+  const name = prompt('新目录名（在 ' + fileState.cwd + ' 下创建）：');
+  if (!name) return;
+  try { await httpOp('mkdir', {path: joinPath(fileState.cwd, name)}); toast('目录已创建', 'ok'); loadFiles(); }
+  catch(e){ toast('创建失败：' + e.message, 'err'); }
+}
+async function renamePrompt(p, isDir){
+  const nn = prompt('重命名为：', baseName(p));
+  if (!nn) return;
+  try { await httpOp('rename', {path: p, to: joinPath(fileState.cwd, nn)}); toast('已重命名', 'ok'); loadFiles(); }
+  catch(e){ toast('重命名失败：' + e.message, 'err'); }
+}
+async function delPrompt(p, isDir){
+  if (!confirm('确定删除 ' + p + (isDir ? ' 及其全部内容' : '') + '？此操作不可恢复！')) return;
+  try { await httpOp('rm', {path: p, is_dir: isDir}); toast('已删除', 'ok'); loadFiles(); }
+  catch(e){ toast('删除失败：' + e.message, 'err'); }
+}
+function download(p){
+  location.href = '/fs/dl?id=' + fileState.serverId + '&mode=' + fileState.mode + '&path=' + encodeURIComponent(p);
+}
+function uploadPick(){ document.getElementById('upFile').click(); }
+async function uploadDo(){
+  const f = document.getElementById('upFile').files[0];
+  if (!f) return;
+  const st = $('#upState');
+  st.textContent = '上传中：' + f.name + '…';
+  const fd = new FormData();
+  fd.append('file', f, f.name);
+  try {
+    const r = await fetch('/fs/up?id=' + fileState.serverId + '&mode=' + fileState.mode + '&path=' + encodeURIComponent(fileState.cwd),
+      {method: 'POST', body: fd});
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.msg || 'HTTP ' + r.status);
+    st.textContent = ''; toast('上传完成：' + f.name, 'ok'); loadFiles();
+  } catch(e){ st.textContent = ''; toast('上传失败：' + e.message, 'err'); }
+  document.getElementById('upFile').value = '';
+}
+
+/* ================= 启动 ================= */
+(async () => {
+  const info = await appInfo();
+  $('#ver').textContent = 'v' + info.version;
+  await refresh();
+})();
+</script>
+</body>
+</html>

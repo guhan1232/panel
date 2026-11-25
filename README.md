@@ -83,11 +83,15 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/raw/main/scripts/install.sh | bash
 
 ## 桌面客户端（Windows）
 
-单 exe 原生 Windows 工具（`cmd/desktop`，Go + WebView2，约 7MB）：像内置了一个浏览器一样，登录面板即可管理全部机器。
+单 exe 原生 Windows 工具（`cmd/desktop` + `internal/desktop/*`，Go + WebView2，约 9MB）：像内置了一个浏览器一样，登录面板即可管理全部机器。
 
-- 服务器（面板）列表本地管理，卡片式增删改；粘贴 Web 端「绑定 APP」二维码内容一键导入
+- **单壳应用**（v2 重构）：侧栏三视图——服务器管理 / 多标签终端 / 文件管理，不再页面间跳转
+- 服务器列表卡片式增删改；粘贴 Web 端「绑定 APP」二维码内容一键导入（自动提取免密密钥）
 - 内置 WebView2 浏览器打开 `https://面板/s/安全入口`，登录会话跨启动保留
-- 可选保存账密（Windows DPAPI 加密），打开面板时自动填充登录表单（不自动提交，兼容 TOTP）
+- 绑定密钥免密自动登录：首次打开直达面板，无需输入账号密码（需面板 v0.43+）
+- 可选保存账密（Windows DPAPI 加密），登录表单自动填充（不自动提交，兼容 TOTP）
+- **原生 SSH 终端**（v1.1.0+）：xterm.js 多标签并发会话，直连服务器，自适应窗口尺寸
+- **原生 SFTP / FTP 文件管理**（v1.1.0+）：浏览/上传/下载/改名/递归删除，凭据 DPAPI 加密
 - 自签 HTTPS 证书直接放行（仅客户端进程内生效）；「测试连接」校验入口正确性
 - 构建：`make desktop` → `bin/hanyuxin-desktop.exe`，设计文档见 [docs/DESKTOP.md](docs/DESKTOP.md)
 
@@ -131,7 +135,8 @@ make vet             # go vet 全量检查
 |---|---|
 | cmd/server | 面板主程序 |
 | cmd/agent | 多节点 Agent |
-| cmd/desktop | Windows 桌面客户端（内置 WebView2 浏览器，单 exe，见 [docs/DESKTOP.md](docs/DESKTOP.md)） |
+| cmd/desktop | Windows 桌面客户端装配层（见 [docs/DESKTOP.md](docs/DESKTOP.md)） |
+| internal/desktop | 客户端实现：store 数据层 / remote SSH-SFTP-FTP / local 本地服务 / ui 壳页面 |
 | internal/modules | 后端业务模块（网站/域名/数据库/运行时/商店/Docker/终端/计划任务/告警/文件/进程/节点/防火墙/证书/漏洞扫描/通知/审计/用户…） |
 | web/ | Vue3 前端（go:embed 嵌入） |
 | app-android/ | Android APP（Kotlin + Compose） |
