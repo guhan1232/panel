@@ -5,6 +5,7 @@
 #    -> 产物发布到 CNB Release 附件（主域名 /-/releases/download/{tag}/{file} 匿名 302 可下载，
 #       不受 git raw 单文件 100MiB 限制；DNS SDK 引入后 amd64 ~104MiB）
 #    -> upgrade-manifest.json 回写 main/release/（小文件 raw 不受限），老版本面板默认清单地址保持可用
+#    -> 清理旧面板 Release：只保留最新 KEEP_RELEASES 个（仅匹配 panel-v*，不动 app-release 等 APP 产物）
 main:
   push:
     - name: backend-test
@@ -130,3 +131,28 @@ $:
             git commit -m "release: panel v$VER (CNB Release build)" || { echo "no manifest changes"; exit 0; }
             git push origin main
             echo "panel v$VER published: Release assets + manifest on main/release/"
+
+            # ---- 清理旧面板 Release：只保留本次发布的 $TAG，其余 panel-v* 全删；APP 的 app-release 等不受影响 ----
+            # 发布与自检均成功后才清理；清理失败不阻断发布（|| true 兜底）
+            echo "cleanup: keep panel release $TAG, delete other panel-v*"
+            curl -s -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" \
+              "$API/$SLUG/-/releases?page=1&page-size=100" > /tmp/rel-list.json || true
+            # 只匹配 release 对象（"id" 紧邻 "tag_name"），asset 的 id 后跟 path 不会误命中；
+            # 提取 id|tag_name，仅留 panel-v*。用本次 TAG 作保留判定，不依赖 API 排序
+            grep -oE '"id":"[0-9]+","tag_name":"[^"]+"' /tmp/rel-list.json 2>/dev/null \
+              | sed -E 's/"id":"([0-9]+)","tag_name":"([^"]+)"/\1|\2/' \
+              | grep -E '\|panel-v' > /tmp/panel-rels.txt || true
+            TOTAL=$(wc -l < /tmp/panel-rels.txt 2>/dev/null || echo 0)
+            echo "panel releases found: $TOTAL"
+            # 安全闸：列表中必须能找到本次发布的 TAG，否则不删任何东西（防 API 异常误删）
+            if grep -qF "|$TAG" /tmp/panel-rels.txt; then
+              grep -vF "|$TAG" /tmp/panel-rels.txt | while IFS='|' read -r RID RTAG; do
+                [ -z "$RID" ] && continue
+                echo "deleting old panel release: $RTAG (id=$RID)"
+                curl -s -X DELETE -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" \
+                  "$API/$SLUG/-/releases/$RID" -o /dev/null -w "  delete $RTAG: HTTP %{http_code}\n" || true
+              done
+            else
+              echo "cleanup skip: current tag $TAG not found in list"
+            fi
+            echo "cleanup done"
