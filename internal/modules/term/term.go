@@ -31,6 +31,28 @@ var upgrader = websocket.Upgrader{
 	},
 }
 
+// maxWSRead 终端 WS 单帧读上限（64KB）：cred 消息含私钥也远小于此值。
+const maxWSRead = 64 << 10
+
+// wsWriter gorilla/websocket 同一时刻仅允许一个并发写者；
+// 终端的输出协程、空闲提醒与退出帧可能并发写，统一经此串行化。
+type wsWriter struct {
+	mu sync.Mutex
+	ws *websocket.Conn
+}
+
+func (w *wsWriter) writeJSON(v any) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ws.WriteJSON(v)
+}
+
+func (w *wsWriter) writeMessage(mt int, data []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ws.WriteMessage(mt, data)
+}
+
 type wsMsg struct {
 	Type string `json:"type"` // input | resize | cred | idle | connected | exit
 	Data string `json:"data"`
@@ -66,8 +88,9 @@ func Register(api gin.IRouter, db *gorm.DB) {
 
 // RegisterDockerExec 容器终端 WS：?name=<容器名>&sh=bash。
 // docker exec 交互（复用本机终端 PTY 通道）；sh 缺省 bash，bash 不存在自动回退 sh。
-func RegisterDockerExec(api gin.IRouter) {
-	api.GET("/ws/docker-exec", func(c *gin.Context) { handleDockerExec(c) })
+// 输入逐行落 TerminalLog（与本机/SSH 终端同一记录器），保证留痕完整。
+func RegisterDockerExec(api gin.IRouter, db *gorm.DB) {
+	api.GET("/ws/docker-exec", func(c *gin.Context) { handleDockerExec(c, db) })
 }
 
 // RegisterSSH 多标签 SSH 终端 WS：?host_id=N 或 ?quick=1（临时连接，凭据在首条消息里，用后即弃）。
@@ -90,6 +113,8 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 		return
 	}
 	defer ws.Close()
+	ws.SetReadLimit(maxWSRead)
+	w := &wsWriter{ws: ws}
 	user := c.GetString("user")
 	rec := &lineRecorder{user: user, db: db}
 
@@ -102,7 +127,7 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 	if hid := parseIntDefault(c.Query("host_id"), 0); hid > 0 {
 		var h SSHHost
 		if err := db.First(&h, hid).Error; err != nil {
-			_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "主机不存在或已删除"})
+			_ = w.writeJSON(wsMsg{Type: "exit", Data: "主机不存在或已删除"})
 			return
 		}
 		if h.Name == "" {
@@ -120,12 +145,12 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 		cli, err = dialQuick(m, cols, rows)
 	}
 	if err != nil {
-		_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "SSH 连接失败: " + err.Error()})
+		_ = w.writeJSON(wsMsg{Type: "exit", Data: "SSH 连接失败: " + err.Error()})
 		return
 	}
 	defer cli.Close()
 	slog.Info("SSH 终端会话建立", "user", user, "host", hostName, "ip", c.ClientIP())
-	_ = ws.WriteJSON(wsMsg{Type: "connected", Data: hostName})
+	_ = w.writeJSON(wsMsg{Type: "connected", Data: hostName})
 
 	// 空闲监控：最后一次 input 时间；提醒后仍未活动则断开
 	const idleWarn = 10 * time.Minute
@@ -145,15 +170,15 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 			case <-t.C:
 				mu.Lock()
 				idle := time.Since(lastInput)
-				w := warned
+				wasWarned := warned
 				mu.Unlock()
-				if idle > idleWarn && !w {
-					_ = ws.WriteJSON(wsMsg{Type: "idle", Data: fmt.Sprintf("已空闲 %s，确认继续使用？超过 %s 将自动断开", "10 分钟", "15 分钟")})
+				if idle > idleWarn && !wasWarned {
+					_ = w.writeJSON(wsMsg{Type: "idle", Data: fmt.Sprintf("已空闲 %s，确认继续使用？超过 %s 将自动断开", "10 分钟", "15 分钟")})
 					mu.Lock()
 					warned = true
 					mu.Unlock()
 				} else if idle > idleDrop {
-					_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "会话空闲超时，已自动断开"})
+					_ = w.writeJSON(wsMsg{Type: "exit", Data: "会话空闲超时，已自动断开"})
 					_ = ws.Close()
 					return
 				}
@@ -170,7 +195,7 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 		for {
 			n, err := cli.Read(buf)
 			if n > 0 {
-				if werr := ws.WriteMessage(websocket.TextMessage, buf[:n]); werr != nil {
+				if werr := w.writeMessage(websocket.TextMessage, buf[:n]); werr != nil {
 					return
 				}
 			}
@@ -196,7 +221,7 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 			if _, werr := cli.Write([]byte(m.Data)); werr != nil {
 				slog.Debug("SSH 终端写入失败", "err", werr)
 			}
-			rec.feed(m.Data)
+			rec.Feed(m.Data)
 		case "resize":
 			_ = cli.Resize(m.Cols, m.Rows)
 		}
@@ -235,7 +260,7 @@ func maskSecrets(line string) string {
 	return secretRe.ReplaceAllString(line, "$1***")
 }
 
-func (r *lineRecorder) feed(data string) {
+func (r *lineRecorder) Feed(data string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.buf.WriteString(data)
@@ -264,12 +289,20 @@ func (r *lineRecorder) feed(data string) {
 	}
 }
 
+// NewLineRecorder 供容器终端、节点终端等通道复用的行记录器，
+// 保证所有终端入口留痕一致（进入 TerminalLog 表）。
+func NewLineRecorder(user string, db *gorm.DB) *lineRecorder {
+	return &lineRecorder{user: user, db: db}
+}
+
 func handle(c *gin.Context, db *gorm.DB) {
 	ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		return
 	}
 	defer ws.Close()
+	ws.SetReadLimit(maxWSRead)
+	w := &wsWriter{ws: ws}
 	user := c.GetString("user")
 	rec := &lineRecorder{user: user, db: db}
 
@@ -277,7 +310,7 @@ func handle(c *gin.Context, db *gorm.DB) {
 	rows := uint16(parseIntDefault(c.Query("rows"), 32))
 	term, err := platform.StartTerminal(cols, rows)
 	if err != nil {
-		_ = ws.WriteJSON(wsMsg{Type: "exit", Data: err.Error()})
+		_ = w.writeJSON(wsMsg{Type: "exit", Data: err.Error()})
 		return
 	}
 	defer term.Close()
@@ -292,7 +325,7 @@ func handle(c *gin.Context, db *gorm.DB) {
 		for {
 			n, err := term.Read(buf)
 			if n > 0 {
-				if werr := ws.WriteMessage(websocket.TextMessage, buf[:n]); werr != nil {
+				if werr := w.writeMessage(websocket.TextMessage, buf[:n]); werr != nil {
 					return
 				}
 			}
@@ -314,7 +347,7 @@ func handle(c *gin.Context, db *gorm.DB) {
 			if _, err := term.Write([]byte(m.Data)); err != nil {
 				slog.Debug("终端写入失败", "err", err)
 			}
-			rec.feed(m.Data)
+			rec.Feed(m.Data)
 		case "resize":
 			_ = term.Resize(m.Cols, m.Rows)
 		}
@@ -332,26 +365,28 @@ func parseIntDefault(s string, def int) int {
 }
 
 // handleDockerExec 容器内终端会话：校验容器存在且运行中后走 PTY 桥接（同本机终端）。
-func handleDockerExec(c *gin.Context) {
+func handleDockerExec(c *gin.Context, db *gorm.DB) {
 	ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		return
 	}
 	defer ws.Close()
+	ws.SetReadLimit(maxWSRead)
+	w := &wsWriter{ws: ws}
 
 	name := c.Query("name")
 	if name == "" || strings.ContainsAny(name, `/\ "';$`) {
-		_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "容器名非法"})
+		_ = w.writeJSON(wsMsg{Type: "exit", Data: "容器名非法"})
 		return
 	}
 	// 容器存在且运行中才允许 exec
 	out, _, err := execx.Run("term", 10*time.Second, "docker", "inspect", "-f", "{{.State.Running}}", name)
 	if err != nil {
-		_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "容器不存在或 docker 不可用"})
+		_ = w.writeJSON(wsMsg{Type: "exit", Data: "容器不存在或 docker 不可用"})
 		return
 	}
 	if strings.TrimSpace(out) != "true" {
-		_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "容器未运行，请先启动容器"})
+		_ = w.writeJSON(wsMsg{Type: "exit", Data: "容器未运行，请先启动容器"})
 		return
 	}
 
@@ -366,11 +401,13 @@ func handleDockerExec(c *gin.Context) {
 		term, err = platform.StartExecTerminal(cols, rows, name, "sh") // bash 不存在回退 sh
 	}
 	if err != nil {
-		_ = ws.WriteJSON(wsMsg{Type: "exit", Data: "容器终端启动失败: " + err.Error()})
+		_ = w.writeJSON(wsMsg{Type: "exit", Data: "容器终端启动失败: " + err.Error()})
 		return
 	}
 	defer term.Close()
-	slog.Info("容器终端会话建立", "user", c.GetString("user"), "container", name, "ip", c.ClientIP())
+	user := c.GetString("user")
+	rec := &lineRecorder{user: user, db: db}
+	slog.Info("容器终端会话建立", "user", user, "container", name, "ip", c.ClientIP())
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -380,7 +417,7 @@ func handleDockerExec(c *gin.Context) {
 		for {
 			n, rerr := term.Read(buf)
 			if n > 0 {
-				if werr := ws.WriteMessage(websocket.TextMessage, buf[:n]); werr != nil {
+				if werr := w.writeMessage(websocket.TextMessage, buf[:n]); werr != nil {
 					return
 				}
 			}
@@ -400,11 +437,12 @@ func handleDockerExec(c *gin.Context) {
 			if _, err := term.Write([]byte(m.Data)); err != nil {
 				slog.Debug("容器终端写入失败", "err", err)
 			}
+			rec.Feed(m.Data)
 		case "resize":
 			_ = term.Resize(m.Cols, m.Rows)
 		}
 	}
 	term.Close()
 	wg.Wait()
-	slog.Info("容器终端会话结束", "user", c.GetString("user"), "container", name, "ip", c.ClientIP())
+	slog.Info("容器终端会话结束", "user", user, "container", name, "ip", c.ClientIP())
 }

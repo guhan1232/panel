@@ -21,6 +21,7 @@ import (
 	"gorm.io/gorm"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/modules/term"
 )
 
 const (
@@ -186,6 +187,8 @@ type agentMsg struct {
 	Exit     int    `json:"exit"`
 	Err      string `json:"err"`
 	Ok       bool   `json:"ok"`
+	Token    string `json:"token,omitempty"` // 新版 agent 在 hello 中携带（不进 URL）
+	Name     string `json:"name,omitempty"`
 	Sample   *struct {
 		CPU      float64 `json:"cpu"`
 		MemPct   float64 `json:"mem_pct"`
@@ -219,13 +222,11 @@ type fileResult struct {
 }
 
 func (m *Module) HandleAgent(c *gin.Context) {
-	token := c.Query("token")
-	name := c.Query("name")
-	if token == "" || name == "" {
-		c.String(http.StatusUnauthorized, "missing token/name")
-		return
-	}
-	if token != core.GetSetting(m.db, core.KNodeToken) {
+	// 兼容两种接入方式：旧版 query 携带 token/name（错误 token 在握手前拒绝）；
+	// 新版（v0.42.20+）token/name 在握手后首条 hello 消息中携带，避免
+	// 进入反代访问日志与进程参数。部署时先升级面板再升级 agent。
+	qToken, qName := c.Query("token"), c.Query("name")
+	if qToken != "" && qToken != core.GetSetting(m.db, core.KNodeToken) {
 		c.String(http.StatusUnauthorized, "invalid token")
 		return
 	}
@@ -234,11 +235,22 @@ func (m *Module) HandleAgent(c *gin.Context) {
 		return
 	}
 	defer ws.Close()
+	ws.SetReadLimit(4 << 20) // Agent 消息单帧上限 4MB（file 上传/term 输出等）
 
 	// 首条消息必须是 hello
 	var hello agentMsg
 	ws.SetReadDeadline(time.Now().Add(readIdleTimeout))
 	if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" {
+		return
+	}
+	token, name := qToken, qName
+	if token == "" {
+		token = hello.Token
+	}
+	if name == "" {
+		name = hello.Name
+	}
+	if token == "" || name == "" || token != core.GetSetting(m.db, core.KNodeToken) {
 		return
 	}
 	node, err := m.upsertNode(name, &hello, c.ClientIP())
@@ -619,7 +631,8 @@ func (m *Module) fileDelete(c *gin.Context) {
 }
 
 // HandleNodeTerm 节点终端 WS 桥：浏览器 ↔ 面板 ↔ agent。
-// 路由：GET /api/ws/nodeterm/:id（会话鉴权中间件之后）。
+// 路由：GET /api/ws/nodeterm/:id（会话鉴权 + RequireRole 之后）。
+// 浏览器输入经 lineRecorder 逐行落 TerminalLog，与本机/SSH/容器终端留痕一致。
 func (m *Module) HandleNodeTerm(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	ac := m.hub.get(uint(id))
@@ -632,6 +645,8 @@ func (m *Module) HandleNodeTerm(c *gin.Context) {
 		return
 	}
 	defer ws.Close()
+	ws.SetReadLimit(64 << 10) // 终端单帧输入上限
+	rec := term.NewLineRecorder(c.GetString("user"), m.db)
 	termID := fmt.Sprintf("t%d", m.hub.termSeq.Add(1))
 	if err := ac.send(map[string]any{"type": "term_open", "id": termID}); err != nil {
 		return
@@ -656,6 +671,7 @@ func (m *Module) HandleNodeTerm(c *gin.Context) {
 			_ = mt
 			data := base64.StdEncoding.EncodeToString(msg)
 			_ = ac.send(map[string]any{"type": "term_in", "id": termID, "data": data})
+			rec.Feed(string(msg))
 		}
 	}()
 	select {

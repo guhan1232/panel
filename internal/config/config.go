@@ -49,6 +49,10 @@ type ServerConfig struct {
 	Entrance string    `yaml:"entrance"`
 	Secret   string    `yaml:"secret"` // 32 字节 hex；终端凭据等本地加密用途（缺省自动生成 .term.key）
 	TLS      TLSConfig `yaml:"tls"`
+	// TrustedProxies 可信反向代理网段（如 ["10.0.0.0/8","127.0.0.1"]）。
+	// 缺省为空 = 不信任任何代理头，ClientIP 一律取 TCP 对端地址，伪造 X-Forwarded-For 无法绕过登录锁定。
+	// 仅当面板确实部署在可信反向代理之后时才配置。
+	TrustedProxies []string `yaml:"trusted_proxies"`
 }
 
 type Config struct {

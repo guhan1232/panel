@@ -140,6 +140,9 @@ func sendMail(c EmailConfig, subject, body string) error {
 	return smtp.SendMail(addr, auth, from, c.To, buf.Bytes())
 }
 
+// sharedHTTPClient 通知外呼共享客户端（带超时；D8：避免无超时的默认客户端悬挂 goroutine）。
+var sharedHTTPClient = &http.Client{Timeout: 15 * time.Second}
+
 func sendWebhook(c WebhookConfig, title, content string) error {
 	text := title + "\n" + content
 	var payload any
@@ -152,8 +155,7 @@ func sendWebhook(c WebhookConfig, title, content string) error {
 		data2, _ := json.Marshal(map[string]string{"title": title, "desp": content})
 		req2, _ := http.NewRequest(http.MethodPost, c.URL, bytes.NewReader(data2))
 		req2.Header.Set("Content-Type", "application/json")
-		client2 := &http.Client{Timeout: 10 * time.Second}
-		resp2, err2 := client2.Do(req2)
+		resp2, err2 := sharedHTTPClient.Do(req2)
 		if err2 != nil {
 			return err2
 		}
@@ -168,7 +170,7 @@ func sendWebhook(c WebhookConfig, title, content string) error {
 		}
 		apiURL := "https://api.telegram.org/bot" + c.URL + "/sendMessage"
 		data4, _ := json.Marshal(map[string]any{"chat_id": c.ChatID, "text": text})
-		resp4, err4 := http.Post(apiURL, "application/json", bytes.NewReader(data4))
+		resp4, err4 := sharedHTTPClient.Post(apiURL, "application/json", bytes.NewReader(data4))
 		if err4 != nil {
 			return err4
 		}
@@ -179,7 +181,7 @@ func sendWebhook(c WebhookConfig, title, content string) error {
 		return nil
 	case "bark":
 		barkURL := strings.TrimRight(c.URL, "/") + "/" + url.PathEscape(title) + "/" + url.PathEscape(content)
-		resp3, err3 := http.Get(barkURL)
+		resp3, err3 := sharedHTTPClient.Get(barkURL)
 		if err3 != nil {
 			return err3
 		}
@@ -189,11 +191,10 @@ func sendWebhook(c WebhookConfig, title, content string) error {
 		}
 		return nil
 	default:
-		payload = map[string]string{"title": title, "content": content}
+		payload = map[string]string{"title": title, "content": text}
 	}
 	data, _ := json.Marshal(payload)
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Post(c.URL, "application/json", bytes.NewReader(data))
+	resp, err := sharedHTTPClient.Post(c.URL, "application/json", bytes.NewReader(data))
 	if err != nil {
 		return err
 	}

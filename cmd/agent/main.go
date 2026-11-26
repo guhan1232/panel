@@ -5,8 +5,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,6 +57,8 @@ type msgOut struct {
 	Data     string      `json:"data,omitempty"`     // file read 的 base64
 	Entries  []fileEntry `json:"entries,omitempty"`  // file ls
 	DataB64  bool        `json:"data_b64,omitempty"` // Output 是否 base64（term_out 二进制安全）
+	Token    string      `json:"token,omitempty"`    // hello 携带接入 token（不出现在 URL）
+	Name     string      `json:"name,omitempty"`     // hello 携带节点名
 }
 
 type sample struct {
@@ -88,12 +94,13 @@ func (c *conn) send(v any) error {
 
 func main() {
 	server := flag.String("s", "", "面板地址，如 ws://1.2.3.4:24567")
-	token := flag.String("t", "", "节点接入 token（面板-节点管理页获取）")
+	token := flag.String("t", "", "节点接入 token（面板-节点管理页获取；建议配合 systemd EnvironmentFile 传入，避免出现在 ps/命令历史）")
 	name := flag.String("name", "", "节点名称（默认取主机名）")
+	caPin := flag.String("ca-pin", "", "面板 TLS 证书 SPKI SHA256 指纹（hex 或 base64）。提供后严格校验面板证书；缺省仅建议自签环境使用（中间人可冒充面板下发 root 命令）")
 	flag.Parse()
 
 	if *server == "" || *token == "" {
-		fmt.Fprintln(os.Stderr, "用法: hanyuxin-agent -s ws://<面板IP>:<端口> -t <token> [-name <节点名>]")
+		fmt.Fprintln(os.Stderr, "用法: hanyuxin-agent -s ws://<面板IP>:<端口> -t <token> [-name <节点名>] [-ca-pin <指纹>]")
 		os.Exit(1)
 	}
 	nodeName := *name
@@ -118,29 +125,38 @@ func main() {
 			return
 		default:
 		}
-		if err := run(*server, *token, nodeName, hostname, quit); err != nil {
+		if err := run(*server, *token, nodeName, hostname, *caPin, quit); err != nil {
 			slog.Warn("连接中断", "err", err, "reconnect_in", backoff)
 		}
+		// 成功连接后重置退避：避免一次抖动后长期保持 30s 上限
+		backoff = 3 * time.Second
 		select {
 		case <-quit:
 			slog.Info("agent 退出")
 			return
 		case <-time.After(backoff):
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-		}
 	}
 }
 
-func run(server, token, nodeName, hostname string, quit <-chan os.Signal) error {
+func run(server, token, nodeName, hostname, caPin string, quit <-chan os.Signal) error {
 	wsURL, err := toWSUrl(server)
 	if err != nil {
 		return err
 	}
-	dialURL := fmt.Sprintf("%s/api/ws/agent?token=%s&name=%s", wsURL, url.QueryEscape(token), url.QueryEscape(nodeName))
-	// 面板 HTTPS 多为自签/私有 CA 证书（v0.37 CA 签发），跳过证书校验
-	dialer := &websocket.Dialer{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	// token/name 不再进入 URL 查询参数（可能落入反代访问日志），改为握手后首条 hello 携带；
+	// 面板同时兼容旧版 query 方式（v0.42.20+ 优先 hello）。
+	dialURL := wsURL + "/api/ws/agent"
+	tlsCfg := &tls.Config{InsecureSkipVerify: true} //nolint:gosec // 自签面板兜底；配置 --ca-pin 后强制校验
+	if pin := strings.TrimSpace(caPin); pin != "" {
+		tlsCfg.InsecureSkipVerify = false
+		tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			return verifyCAPin(rawCerts, pin)
+		}
+	} else {
+		slog.Warn("未配置 --ca-pin，TLS 证书校验已跳过；中间人可冒充面板向本机下发 root 命令。建议执行：openssl s_client -connect <面板> </dev/null 2>/dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256")
+	}
+	dialer := &websocket.Dialer{TLSClientConfig: tlsCfg, HandshakeTimeout: 15 * time.Second}
 	ws, _, err := dialer.Dial(dialURL, nil)
 	if err != nil {
 		return fmt.Errorf("连接面板失败: %w", err)
@@ -152,10 +168,14 @@ func run(server, token, nodeName, hostname string, quit <-chan os.Signal) error 
 	if err := c.send(msgOut{
 		Type: "hello", Hostname: hostname, OS: hi.OS + " " + hi.Platform,
 		Arch: hi.KernelArch, Version: core.Version,
+		Token: token, Name: nodeName,
 	}); err != nil {
 		return err
 	}
 	slog.Info("已连接面板并注册")
+
+	// 连接断开时结束全部终端子进程，避免残留交互 shell
+	defer cleanupTerms()
 
 	// 指标采样上报（15s）
 	ctx, cancel := context.WithCancel(context.Background())
@@ -183,6 +203,29 @@ func run(server, token, nodeName, hostname string, quit <-chan os.Signal) error 
 	}
 }
 
+// verifyCAPin 校验面板证书 SPKI SHA256 指纹（接受 hex 或 base64 两种写法）。
+func verifyCAPin(rawCerts [][]byte, pin string) error {
+	if len(rawCerts) == 0 {
+		return fmt.Errorf("面板未出示证书")
+	}
+	cert, err := x509.ParseCertificate(rawCerts[0])
+	if err != nil {
+		return fmt.Errorf("解析面板证书失败: %w", err)
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	got := hex.EncodeToString(sum[:])
+	want := strings.ToLower(strings.TrimSpace(pin))
+	if got == want {
+		return nil
+	}
+	if b, err := base64.StdEncoding.DecodeString(pin); err == nil && len(b) == sha256.Size {
+		if got == hex.EncodeToString(b) {
+			return nil
+		}
+	}
+	return fmt.Errorf("面板证书指纹不匹配: got sha256/%s，请核对 --ca-pin", got)
+}
+
 func handleExec(c *conn, in msgIn) {
 	timeout := time.Duration(in.TimeoutSec) * time.Second
 	if timeout <= 0 {
@@ -201,6 +244,8 @@ func handleExec(c *conn, in msgIn) {
 }
 
 // handleFile 文件操作：ls | read | write | delete。
+// 设计说明：Agent 管理通道等效 root（面板下发任意命令的既有能力），文件接口
+// 不做"允许路径"白名单；仅拒绝 `..` 字面量穿越误用，删除另有系统目录拒止名单。
 func handleFile(c *conn, in msgIn) {
 	res := msgOut{Type: "file_result", ID: in.ID}
 	defer func() {
@@ -209,7 +254,7 @@ func handleFile(c *conn, in msgIn) {
 			_ = c.send(res)
 		}
 	}()
-	// 路径安全：禁止 .. 穿越
+	// 路径安全：禁止 .. 穿越（误用防护；能力上 agent 本身等效 root）
 	if strings.Contains(in.Path, "..") {
 		res.Err = "路径不允许包含 .."
 		_ = c.send(res)
@@ -237,13 +282,23 @@ func handleFile(c *conn, in msgIn) {
 		}
 		res.Entries = out
 	case "read":
-		data, err := os.ReadFile(in.Path)
+		// 先 Stat 判大小再读：超限文件不再整体读入内存
+		fi, err := os.Stat(in.Path)
 		if err != nil {
 			res.Err = err.Error()
 			break
 		}
-		if len(data) > 8<<20 {
+		if fi.IsDir() {
+			res.Err = "不能读取目录"
+			break
+		}
+		if fi.Size() > 8<<20 {
 			res.Err = "文件超过 8MB，请用其他方式传输"
+			break
+		}
+		data, err := os.ReadFile(in.Path)
+		if err != nil {
+			res.Err = err.Error()
 			break
 		}
 		res.Data = base64.StdEncoding.EncodeToString(data)
@@ -263,6 +318,10 @@ func handleFile(c *conn, in msgIn) {
 			res.Err = "删除需确认"
 			break
 		}
+		if deleteDenied(in.Path) {
+			res.Err = "该路径属于系统关键目录，禁止删除"
+			break
+		}
 		if err := os.RemoveAll(in.Path); err != nil {
 			res.Err = err.Error()
 		}
@@ -272,6 +331,22 @@ func handleFile(c *conn, in msgIn) {
 	if err := c.send(res); err != nil {
 		slog.Warn("回传文件结果失败", "id", in.ID, "err", err)
 	}
+}
+
+// protectedDeletePaths 删除拒止名单：系统关键目录本身不可删（目录内文件不受限）。
+var protectedDeletePaths = []string{
+	"/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64",
+	"/proc", "/run", "/sbin", "/sys", "/usr", "/var",
+}
+
+func deleteDenied(p string) bool {
+	p = filepath.Clean(strings.TrimSpace(p))
+	for _, d := range protectedDeletePaths {
+		if p == d {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- 节点终端：bash 子进程流式转发 ----
@@ -359,6 +434,17 @@ func handleTermClose(in msgIn) {
 	terms.mu.Unlock()
 	if t != nil {
 		_ = t.cmd.Process.Kill()
+	}
+}
+
+// cleanupTerms 连接断开时结束全部终端子进程，避免残留交互 shell。
+func cleanupTerms() {
+	terms.mu.Lock()
+	defer terms.mu.Unlock()
+	for id, t := range terms.m {
+		_ = t.cmd.Process.Kill()
+		delete(terms.m, id)
+		slog.Info("节点终端会话随连接断开已结束", "id", id)
 	}
 }
 

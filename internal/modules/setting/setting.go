@@ -15,9 +15,9 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -29,7 +29,8 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/archive"
 	"cnb.cool/hanyuxin/panel/internal/config"
 	"cnb.cool/hanyuxin/panel/internal/auth"
-"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/execx"
 	"cnb.cool/hanyuxin/panel/internal/modules/cert"
 	"cnb.cool/hanyuxin/panel/internal/selfcert"
 )
@@ -49,10 +50,9 @@ func (m *Module) Register(api gin.IRouter) {
 	g.GET("/info", m.info)
 	g.POST("/password", m.changePassword)
 	g.POST("/profile", m.changeUsername)
-	g.GET("/panel-backup", m.panelBackup)
 	g.POST("/panel-restore", m.panelRestore)
 	g.POST("/panel-restore/rollback", m.panelRestoreRollback)
-	g.GET("/upgrade/check", m.upgradeCheck)
+	g.POST("/upgrade/check", m.upgradeCheck)
 	g.POST("/upgrade/apply", m.upgradeApply)
 	// 移动 APP（docs/APP.md §7 F3）：对外地址 / APK 分发 / 自更新元数据
 	g.GET("/app-config", m.appConfigGet)
@@ -73,6 +73,13 @@ func (m *Module) RegisterTokenAdmin(admin gin.IRouter) {
 	admin.DELETE("/setting/api-token", m.apiTokenClear)
 }
 
+// RegisterAdmin 管理员专属接口。面板备份包含 panel.db（明文会话/API Token）、config.yaml
+// （安全入口与本地加密密钥）与托管证书，任何非 admin 角色都不可获取；
+// 用 POST 而非 GET，避免浏览器预加载/缓存与第三方页面直接引用触发下载。
+func (m *Module) RegisterAdmin(admin gin.IRouter) {
+	admin.POST("/setting/panel-backup", m.panelBackup)
+}
+
 // ---- 开放 API Token 管理 ----
 
 func (m *Module) apiTokenGet(c *gin.Context) {
@@ -85,7 +92,8 @@ func (m *Module) apiTokenGet(c *gin.Context) {
 	if scopes == nil {
 		scopes = []string{}
 	}
-	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "mode": rec.Mode, "scopes": scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown})
+	// B6：Token 仅存哈希，GET 不再回显明文（生成时展示一次）；hashed 提示前端显示占位文案
+	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "hashed": rec.TokenHash != "" && rec.Token == "", "mode": rec.Mode, "scopes": scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown})
 }
 
 func (m *Module) apiTokenGen(c *gin.Context) {
@@ -132,7 +140,7 @@ func (m *Module) apiTokenPermUpdate(c *gin.Context) {
 		return
 	}
 	slog.Info("开放 API Token 权限已更新", "by", c.GetString("user"), "mode", rec.Mode, "readonly", rec.ReadOnly)
-	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown})
+	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "hashed": rec.TokenHash != "" && rec.Token == "", "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown})
 }
 
 func (m *Module) apiTokenClear(c *gin.Context) {
@@ -301,18 +309,21 @@ func (m *Module) acmeIssue(domain, email string) (string, string, error) {
 	if email == "" {
 		email = "admin@" + domain
 	}
-	// nginx 占 80（面板反代 vhost）时临时让位：停 nginx → 签发 → 立即恢复（约 15 秒）
+	// nginx 占 80（面板反代 vhost）时临时让位：停 nginx → 签发 → defer 恢复（C8：
+	// 签发过程中面板异常退出前 defer 也会尝试拉起 nginx，避免全部站点中断）
 	nginxWasRunning := false
-	if _, err := exec.Command("sh", "-c", "systemctl is-active --quiet nginx").CombinedOutput(); err == nil {
+	if out, _, err := execx.RunShell("setting:acme", 10*time.Second, "systemctl is-active --quiet nginx"); err == nil && strings.TrimSpace(out) == "active" {
 		nginxWasRunning = true
-		_, _ = exec.Command("sh", "-c", "systemctl stop nginx").CombinedOutput()
+		_, _, _ = execx.RunShell("setting:acme", 30*time.Second, "systemctl stop nginx")
 		slog.Info("ACME 签发：临时停止 nginx 释放 80 端口")
 	}
-	dir, err := m.cert.IssuePublicCert(domain, email)
 	if nginxWasRunning {
-		_, _ = exec.Command("sh", "-c", "systemctl start nginx").CombinedOutput()
-		slog.Info("ACME 签发完成，nginx 已恢复")
+		defer func() {
+			_, _, _ = execx.RunShell("setting:acme", 30*time.Second, "systemctl start nginx")
+			slog.Info("ACME 签发完成，nginx 已恢复")
+		}()
 	}
+	dir, err := m.cert.IssuePublicCert(domain, email)
 	if err != nil {
 		return "", "", fmt.Errorf("公共 CA 签发失败（确认域名已解析到本服务器且 80 端口外网可达）: %w", err)
 	}
@@ -345,9 +356,8 @@ func (m *Module) writePanelCertAndRestart(certPEM, keyPEM []byte, panelDir, mode
 	slog.Info("HTTPS 证书已更新，准备重启面板", "mode", mode, "cert", certPath)
 	go func() {
 		time.Sleep(800 * time.Millisecond)
-		cmd2 := exec.Command("sh", "-c", "systemctl restart hanyuxin || systemctl restart digong 2>/dev/null")
-		if out2, err2 := cmd2.CombinedOutput(); err2 != nil {
-			slog.Warn("systemctl 重启不可用，改用 exec 自重启", "out", strings.TrimSpace(string(out2)))
+		if _, _, err := execx.RunShell("setting:tls", 30*time.Second, "systemctl restart hanyuxin || systemctl restart digong 2>/dev/null"); err != nil {
+			slog.Warn("systemctl 重启不可用，改用 exec 自重启")
 			exe, _ := os.Executable()
 			if exePath, _ := filepath.Abs(exe); exePath != "" {
 				_ = syscall.Exec(exePath, os.Args, os.Environ())
@@ -625,7 +635,7 @@ func (m *Module) panelRestore(c *gin.Context) {
 		return
 	}
 	slog.Info("面板恢复任务已受理", "items", strings.Join(items, ","), "rollback", filepath.Base(rollbackZip))
-	_, _ = exec.Command("sh", "-c", "setsid nohup sh "+filepath.Join(restoreDir, "restore.sh")+" >/dev/null 2>&1 &").CombinedOutput()
+	_, _, _ = execx.RunShell("setting:restore", 15*time.Second, "setsid nohup sh "+shQuote(filepath.Join(restoreDir, "restore.sh"))+" >/dev/null 2>&1 &")
 	core.OK(c, gin.H{"ok": true, "message": "恢复任务已执行：面板将在数秒内重启，恢复前数据已留存为回滚点", "rollback": filepath.Base(rollbackZip)})
 }
 
@@ -695,7 +705,7 @@ func (m *Module) panelRestoreRollback(c *gin.Context) {
 	exeName := filepath.Base(exe)
 	script := buildRestoreScript(workDir, restoreDir, m.cfg.Path, m.cfg.DataDir, exeName, items)
 	_ = os.WriteFile(filepath.Join(restoreDir, "restore.sh"), []byte(script), 0o700)
-	_, _ = exec.Command("sh", "-c", "setsid nohup sh "+filepath.Join(restoreDir, "restore.sh")+" >/dev/null 2>&1 &").CombinedOutput()
+	_, _, _ = execx.RunShell("setting:rollback", 15*time.Second, "setsid nohup sh "+shQuote(filepath.Join(restoreDir, "restore.sh"))+" >/dev/null 2>&1 &")
 	core.OK(c, gin.H{"ok": true, "message": "回滚任务已执行（使用 " + latest.Name() + "），面板将重启"})
 }
 
@@ -764,7 +774,8 @@ func (m *Module) upgradeCheck(c *gin.Context) {
 		"current": core.Version, "remote": mf.Version,
 		"arch": goarch, "binary_url": url, "urls": urls, "sha256": sha,
 		"encoding": enc, "notes": mf.Notes,
-		"has_update": mf.Version != "" && mf.Version != core.Version,
+		// 语义化比较：远端低于当前版本时不提示更新（防止误降级）
+		"has_update": mf.Version != "" && versionNewer(mf.Version, core.Version),
 	})
 }
 
@@ -809,6 +820,22 @@ func (m *Module) upgradeApply(c *gin.Context) {
 	if len(req.URLs) == 0 {
 		core.Err(c, 400, "缺少下载地址")
 		return
+	}
+	// B11：升级包哈希必填——远端清单与二进制同源且无独立签名，缺哈希等于放弃完整性校验
+	if strings.TrimSpace(req.SHA256) == "" {
+		core.Err(c, 400, "缺少 SHA256 校验和，拒绝升级（请在升级清单中提供 sha256）")
+		return
+	}
+	// 下载地址仅允许 HTTPS，防降级为明文信道投递二进制
+	for _, u := range req.URLs {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(u), "https://") {
+			core.Err(c, 400, "升级包下载地址必须为 HTTPS: "+u)
+			return
+		}
 	}
 	tmp, err := os.CreateTemp("", "hanyuxin-upgrade-*")
 	if err != nil {
@@ -875,7 +902,7 @@ func (m *Module) upgradeApply(c *gin.Context) {
 		return
 	}
 	got := hex.EncodeToString(h.Sum(nil))
-	if req.SHA256 != "" && !strings.EqualFold(got, req.SHA256) {
+	if !strings.EqualFold(got, strings.TrimSpace(req.SHA256)) {
 		core.Err(c, 400, "SHA256 校验失败: got "+got)
 		return
 	}
@@ -887,25 +914,18 @@ func (m *Module) upgradeApply(c *gin.Context) {
 		return
 	}
 	exePath, _ := filepath.Abs(exe)
-	// 备份当前二进制
-	data, err := os.ReadFile(exePath)
-	if err != nil {
-		core.Err(c, 500, err.Error())
+	// 备份当前二进制（流式拷贝，避免把二进制整体读入内存——GOMEMLIMIT 64MiB 下 amd64 包约 100MB 会顶爆）
+	if err := copyFile(exePath, exePath+".bak", 0o755); err != nil {
+		core.Err(c, 500, "备份当前二进制失败: "+err.Error())
 		return
 	}
-	_ = os.WriteFile(exePath+".bak", data, 0o755)
 	// 赋权 + 原子替换（下载临时文件已完成下载与 SHA256 校验）
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	newBin, err := io.ReadAll(tmp)
-	if err != nil {
-		core.Err(c, 500, err.Error())
-		return
-	}
-	if err := os.WriteFile(exePath+".new", newBin, 0o755); err != nil {
-		core.Err(c, 500, err.Error())
+	if err := copyFile(tmp.Name(), exePath+".new", 0o755); err != nil {
+		core.Err(c, 500, "写入新二进制失败: "+err.Error())
 		return
 	}
 	if err := os.Rename(exePath+".new", exePath); err != nil {
@@ -918,12 +938,66 @@ func (m *Module) upgradeApply(c *gin.Context) {
 	core.OK(c, gin.H{"ok": true, "restarting": true})
 	go func() {
 		time.Sleep(800 * time.Millisecond)
-		cmd2 := exec.Command("sh", "-c", "systemctl restart hanyuxin || systemctl restart digong 2>/dev/null")
-		if out2, err2 := cmd2.CombinedOutput(); err2 != nil {
-			slog.Warn("systemctl 重启不可用，改用 exec 自重启", "out", strings.TrimSpace(string(out2)))
+		if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart hanyuxin || systemctl restart digong 2>/dev/null"); err != nil {
+			slog.Warn("systemctl 重启不可用，改用 exec 自重启")
 			_ = syscall.Exec(exePath, os.Args, os.Environ())
 		}
 	}()
+}
+
+// shQuote POSIX 单引号转义（恢复脚本路径含空格/特殊字符时防注入）。
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// copyFile 流式文件拷贝（不整读入内存），dst 权限 perm；src 允许是仍打开的临时文件路径。
+func copyFile(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Sync()
+}
+
+// versionNewer 语义化版本比较：remote 是否高于 current（忽略 v 前缀与 -suffix）。
+// 修复"版本号不相等即提示更新"的降级问题：远端为旧版本时不再误报。
+func versionNewer(remote, current string) bool {
+	parse := func(s string) []int {
+		s = strings.TrimPrefix(strings.TrimSpace(strings.ToLower(s)), "v")
+		if i := strings.IndexAny(s, "-+"); i >= 0 {
+			s = s[:i]
+		}
+		parts := strings.Split(s, ".")
+		out := make([]int, 0, len(parts))
+		for _, p := range parts {
+			n, _ := strconv.Atoi(strings.TrimSpace(p))
+			out = append(out, n)
+		}
+		return out
+	}
+	pa, pb := parse(remote), parse(current)
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		av, bv := 0, 0
+		if i < len(pa) {
+			av = pa[i]
+		}
+		if i < len(pb) {
+			bv = pb[i]
+		}
+		if av != bv {
+			return av > bv
+		}
+	}
+	return false
 }
 
 // changeUsername 当前登录用户修改自己的用户名（唯一性校验，3-64 位）。

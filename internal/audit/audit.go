@@ -5,6 +5,7 @@ package audit
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -39,27 +40,50 @@ func truncate(s string, n int) string {
 	return s
 }
 
-var sensitiveKeys = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[_-]?key|auth)`)
+var sensitiveKeys = regexp.MustCompile(`(?i)(pass(word|wd|phrase)|pwd|secret|token|api[_-]?key|private[_-]?key|auth|credential)`)
 
-// sanitizeBody 脱敏请求体：密码/密钥字段打码，超长截断。
-func sanitizeBody(raw []byte) string {
-	s := string(raw)
-	var m map[string]any
-	if json.Unmarshal(raw, &m) == nil {
-		masked := false
-		for k := range m {
+// maskValue 递归脱敏：命中敏感键的值打码，数组与嵌套对象继续下探，
+// 确保 SSH 私钥（private_key/passphrase 等嵌套字段）不会以明文落盘。
+func maskValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, vv := range t {
 			if sensitiveKeys.MatchString(k) {
-				m[k] = "******"
-				masked = true
+				t[k] = "******"
+			} else {
+				t[k] = maskValue(vv)
 			}
 		}
-		if masked {
-			if b, err := json.Marshal(m); err == nil {
-				s = string(b)
+		return t
+	case []any:
+		for i, vv := range t {
+			t[i] = maskValue(vv)
+		}
+		return t
+	default:
+		return v
+	}
+}
+
+// sanitizeBody 脱敏请求体：密码/密钥字段（含嵌套）打码，超长截断。
+// 非 JSON 或超过 8KB 的请求体不落原文，只记录长度与 SHA-256 摘要前 16 位。
+func sanitizeBody(raw []byte) string {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) == nil && len(raw) <= maxBodyCapture {
+		masked := make(map[string]any, len(m))
+		for k, v := range m {
+			if sensitiveKeys.MatchString(k) {
+				masked[k] = "******"
+			} else {
+				masked[k] = maskValue(v)
 			}
+		}
+		if b, err := json.Marshal(masked); err == nil {
+			return truncate(string(b), maxBodyCapture)
 		}
 	}
-	return truncate(s, maxBodyCapture)
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("<body 未落盘: %d 字节, sha256:%x>", len(raw), sum[:8])
 }
 
 // ---- 中文操作描述 ----
@@ -179,18 +203,20 @@ type auditEntry struct {
 // Module 审计模块。
 type Module struct {
 	db     *gorm.DB
-	dataMu sync.Mutex
-	seq    int64 // 当日行序号（id 生成用）
-	clean  string
+	// dataDir 审计目录基准（取配置的数据目录，而非工作目录相对路径——D4）。
+	dataDir string
+	dataMu  sync.Mutex
+	seq     int64 // 当日行序号（id 生成用）
+	clean   string
 }
 
-func New(db *gorm.DB) *Module { return &Module{db: db} }
+func New(db *gorm.DB, dataDir string) *Module { return &Module{db: db, dataDir: dataDir} }
 
-// auditDir 审计文件目录（data/audit）。
+// auditDir 审计文件目录（<dataDir>/audit）。
 func (m *Module) auditDir() string {
-	d, err := filepath.Abs(filepath.Join("data", "audit"))
+	d, err := filepath.Abs(filepath.Join(m.dataDir, "audit"))
 	if err != nil {
-		return filepath.Join("data", "audit")
+		return filepath.Join(m.dataDir, "audit")
 	}
 	return d
 }

@@ -32,10 +32,45 @@ type Entry struct {
 
 type Module struct {
 	dataDir string
+	// deniedPrefixes 面板自身敏感路径（数据目录、config.yaml 等，绝对路径）。
+	// 任何角色（含 admin/operator）都不可经文件接口读写，防止绕过备份权限
+	// 直接取走 panel.db（明文令牌）与 config.yaml（安全入口、加密密钥）。
+	deniedPrefixes []string
 }
 
-func New(dataDir string) *Module {
-	return &Module{dataDir: dataDir}
+// New 创建文件模块。extraDenied 为额外拒止路径（如 config.yaml），内部自动转为绝对路径。
+func New(dataDir string, extraDenied ...string) *Module {
+	m := &Module{dataDir: dataDir}
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		m.deniedPrefixes = append(m.deniedPrefixes, abs)
+	}
+	for _, p := range extraDenied {
+		if p == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			m.deniedPrefixes = append(m.deniedPrefixes, abs)
+		}
+	}
+	return m
+}
+
+// denied 检查用户提供的路径是否落在面板自身敏感路径内（按解析后的绝对路径前缀判断）。
+// 注意仅用于用户输入的路径；模块内部路径（chunks、recycle）不受影响。
+func (m *Module) denied(p string) error {
+	if len(m.deniedPrefixes) == 0 {
+		return nil
+	}
+	abs, err := filepath.Abs(clean(p))
+	if err != nil {
+		return err
+	}
+	for _, pre := range m.deniedPrefixes {
+		if abs == pre || strings.HasPrefix(abs, pre+string(filepath.Separator)) {
+			return fmt.Errorf("该路径属于面板自身数据（配置/数据库/证书），文件管理接口禁止访问")
+		}
+	}
+	return nil
 }
 
 func (m *Module) Register(api gin.IRouter) {
@@ -74,6 +109,10 @@ func guard(p string) error {
 
 func (m *Module) list(c *gin.Context) {
 	dir := clean(c.Query("path"))
+	if err := m.denied(dir); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
 	info, err := os.Stat(dir)
 	if err != nil {
 		core.Err(c, 404, "路径不存在: "+err.Error())
@@ -123,6 +162,10 @@ func (m *Module) mkdir(c *gin.Context) {
 		return
 	}
 	target := filepath.Join(clean(req.Path), req.Name)
+	if err := m.denied(target); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		core.Err(c, 500, err.Error())
 		return
@@ -144,6 +187,10 @@ func (m *Module) rename(c *gin.Context) {
 		return
 	}
 	target := filepath.Join(filepath.Dir(clean(req.Path)), req.Name)
+	if err := m.denied(target); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
 	if err := os.Rename(clean(req.Path), target); err != nil {
 		core.Err(c, 500, err.Error())
 		return
@@ -165,6 +212,10 @@ func (m *Module) move(c *gin.Context) {
 		return
 	}
 	dst := filepath.Join(clean(req.Dst), filepath.Base(clean(req.Src)))
+	if err := m.denied(req.Src); err != nil || m.denied(dst) != nil {
+		core.Err(c, 403, "源或目标属于面板自身数据，文件管理接口禁止访问")
+		return
+	}
 	if err := os.Rename(clean(req.Src), dst); err != nil {
 		core.Err(c, 500, err.Error())
 		return
@@ -189,6 +240,10 @@ func (m *Module) delete(c *gin.Context) {
 			msgs = append(msgs, fmt.Sprintf("%s: %v", p, err))
 			continue
 		}
+		if err := m.denied(p); err != nil {
+			msgs = append(msgs, fmt.Sprintf("%s: %v", p, err))
+			continue
+		}
 		p = clean(p)
 		name := fmt.Sprintf("%d-%s", time.Now().UnixNano()+int64(i), filepath.Base(p))
 		if err := os.Rename(p, filepath.Join(recycle, name)); err != nil {
@@ -209,6 +264,10 @@ func (m *Module) delete(c *gin.Context) {
 
 func (m *Module) read(c *gin.Context) {
 	p := clean(c.Query("path"))
+	if err := m.denied(p); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
 	fi, err := os.Stat(p)
 	if err != nil {
 		core.Err(c, 404, err.Error())
@@ -243,6 +302,10 @@ func (m *Module) save(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
+	if err := m.denied(req.Path); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
 	if err := os.WriteFile(clean(req.Path), []byte(req.Content), 0o644); err != nil {
 		core.Err(c, 500, err.Error())
 		return
@@ -252,6 +315,10 @@ func (m *Module) save(c *gin.Context) {
 
 func (m *Module) download(c *gin.Context) {
 	p := clean(c.Query("path"))
+	if err := m.denied(p); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
 	fi, err := os.Stat(p)
 	if err != nil {
 		core.Err(c, 404, err.Error())
@@ -272,6 +339,10 @@ func (m *Module) upload(c *gin.Context) {
 		return
 	}
 	target := filepath.Join(dir, filepath.Base(fh.Filename))
+	if err := m.denied(target); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
 	if err := c.SaveUploadedFile(fh, target); err != nil {
 		core.Err(c, 500, err.Error())
 		return
@@ -291,6 +362,10 @@ func (m *Module) chmod(c *gin.Context) {
 	mode, err := strconv.ParseUint(strings.TrimPrefix(req.Mode, "0"), 8, 32)
 	if err != nil {
 		core.Err(c, 400, "权限格式错误（应为八进制，如 0644）")
+		return
+	}
+	if err := m.denied(req.Path); err != nil {
+		core.Err(c, 403, err.Error())
 		return
 	}
 	if err := os.Chmod(clean(req.Path), os.FileMode(mode)); err != nil {
@@ -313,6 +388,12 @@ func (m *Module) compress(c *gin.Context) {
 		core.Err(c, 400, "未选择文件")
 		return
 	}
+	for _, src := range req.Paths {
+		if err := m.denied(src); err != nil {
+			core.Err(c, 403, err.Error())
+			return
+		}
+	}
 	first := clean(req.Paths[0])
 	base := filepath.Dir(first)
 	name := strings.TrimSuffix(filepath.Base(first), filepath.Ext(first))
@@ -324,6 +405,10 @@ func (m *Module) compress(c *gin.Context) {
 		ext = ".zip"
 	}
 	out := filepath.Join(base, name+ext)
+	if err := m.denied(out); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
 	var err error
 	if req.Format == "zip" {
 		err = archive.ZipAt(c.Request.Context(), base, req.Paths, out)
@@ -346,6 +431,10 @@ func (m *Module) decompress(c *gin.Context) {
 		return
 	}
 	p := clean(req.Path)
+	if err := m.denied(p); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
 	lower := strings.ToLower(p)
 	var dest string
 	var err error
@@ -409,6 +498,8 @@ func (m *Module) uploadChunk(c *gin.Context) {
 }
 
 // uploadFinish 合并分片到目标文件（按 index 数字序），并清理临时目录。
+// 先校验全部分片齐全，再合并到同目录临时文件，成功后 rename 覆盖目标——
+// 分片缺失时不触碰目标文件（旧实现先 os.Create 会把目标截断为 0）。
 func (m *Module) uploadFinish(c *gin.Context) {
 	var req struct {
 		Path     string `binding:"required"`
@@ -417,6 +508,10 @@ func (m *Module) uploadFinish(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
+		return
+	}
+	if req.Total < 1 || req.Total > 4096 {
+		core.Err(c, 400, "分片数量非法")
 		return
 	}
 	if !uploadIDRe.MatchString(req.UploadID) {
@@ -429,23 +524,47 @@ func (m *Module) uploadFinish(c *gin.Context) {
 		core.Err(c, 400, "目标路径非法")
 		return
 	}
-	out, err := os.Create(target)
+	if err := m.denied(target); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
+	// 1) 校验全部分片存在，流式合并到同目录临时文件（不整读入内存）
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".upload-*")
 	if err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	defer out.Close()
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		tmp.Close()
+		if !ok {
+			_ = os.Remove(tmpName)
+		}
+	}()
 	for i := 0; i < req.Total; i++ {
-		part, err := os.ReadFile(filepath.Join(cdir, fmt.Sprintf("%06d.part", i)))
+		part, err := os.Open(filepath.Join(cdir, fmt.Sprintf("%06d.part", i)))
 		if err != nil {
-			core.Err(c, 500, fmt.Sprintf("分片 %d 缺失: %v", i, err))
+			core.Err(c, 400, fmt.Sprintf("分片 %d 缺失，目标文件未改动: %v", i, err))
 			return
 		}
-		if _, err := out.Write(part); err != nil {
-			core.Err(c, 500, err.Error())
+		_, copyErr := io.Copy(tmp, part)
+		part.Close()
+		if copyErr != nil {
+			core.Err(c, 500, "分片合并失败: "+copyErr.Error())
 			return
 		}
 	}
+	if err := tmp.Close(); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	// 2) 原子替换目标文件
+	if err := os.Rename(tmpName, target); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	ok = true
 	_ = os.RemoveAll(cdir)
 	fi, _ := os.Stat(target)
 	var size int64
@@ -453,6 +572,25 @@ func (m *Module) uploadFinish(c *gin.Context) {
 		size = fi.Size()
 	}
 	core.OK(c, gin.H{"path": target, "size": size})
+}
+
+// CleanExpiredChunks 清理超过 24 小时未完成的分片目录（启动与每日定时调用）。
+func (m *Module) CleanExpiredChunks() {
+	dir := filepath.Join(m.dataDir, "chunks")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cut := time.Now().Add(-24 * time.Hour)
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if fi, err := e.Info(); err == nil && fi.ModTime().Before(cut) {
+			_ = os.RemoveAll(p)
+		}
+	}
 }
 
 // uploadIDRe 分片上传会话 ID 白名单。

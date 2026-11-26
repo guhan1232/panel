@@ -78,7 +78,8 @@ func (m *Module) getToken(c *gin.Context) {
 	if scopes == nil {
 		scopes = []string{}
 	}
-	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "mode": rec.Mode, "scopes": scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.publicURL() + "/api/mcp"})
+	// B6：Token 仅存哈希，GET 不再回显明文（生成时展示一次）；hashed 提示前端显示占位文案
+	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "hashed": rec.TokenHash != "" && rec.Token == "", "mode": rec.Mode, "scopes": scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.publicURL() + "/api/mcp"})
 }
 
 // genToken 生成/重置 MCP Token（可携带权限配置：mode/scopes/readonly；与开放 API Token 相互独立）。
@@ -127,7 +128,7 @@ func (m *Module) updateTokenPerm(c *gin.Context) {
 		return
 	}
 	slog.Info("MCP Token 权限已更新", "by", c.GetString("user"), "mode", rec.Mode, "readonly", rec.ReadOnly)
-	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.publicURL() + "/api/mcp"})
+	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "hashed": rec.TokenHash != "" && rec.Token == "", "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.publicURL() + "/api/mcp"})
 }
 
 
@@ -186,7 +187,12 @@ func (m *Module) agentGuide(c *gin.Context) {
 	if tlsRequired && certPEM == "" {
 		certPEM = "（证书文件读取失败，请手动从面板安装目录 " + m.cfg.Server.TLS.Cert + " 导出证书链）"
 	}
-	core.OK(c, gin.H{"markdown": buildAgentGuide(rec.Token, url, tlsRequired, certPEM), "mcp_url": url})
+	// B6：Token 只存哈希，不再回显原文——guide 提示使用生成时展示/保存的 Token
+	tokenHint := rec.Token
+	if tokenHint == "" {
+		tokenHint = "<请使用生成 MCP Token 时展示并保存的令牌（面板不再回显，可重新生成获取新令牌）>"
+	}
+	core.OK(c, gin.H{"markdown": buildAgentGuide(tokenHint, url, tlsRequired, certPEM), "mcp_url": url})
 }
 
 // buildAgentGuide 组装自配置指令 Markdown。

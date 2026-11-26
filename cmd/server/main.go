@@ -73,6 +73,13 @@ func main() {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
+	r.Use(securityHeaders(cfg.Server.TLS.Enabled))
+	// 不信任任何代理头（X-Forwarded-For 等）：来源 IP 一律取 TCP 对端地址，
+	// 防止伪造请求头绕过登录锁定与限频；确有反向代理时在 config.yaml
+	// 的 server.trusted_proxies 中声明可信网段。
+	if err := r.SetTrustedProxies(cfg.Server.TrustedProxies); err != nil {
+		slog.Warn("设置可信代理失败，按不信任任何代理处理", "err", err)
+	}
 
 	authSvc := auth.New(db, cfg)
 
@@ -80,7 +87,7 @@ func main() {
 	r.GET("/s/:code", authSvc.HandleEntrance)
 
 	// API：全部经过入口防护；登录之外的接口需要会话
-	auditMod := audit.New(db)
+	auditMod := audit.New(db, cfg.DataDir)
 	api := r.Group("/api", authSvc.EntranceRequired(), audit.Middleware(auditMod))
 	authSvc.Register(api)
 	protected := api.Group("", authSvc.Middleware())
@@ -96,7 +103,9 @@ func main() {
 	}
 	r.GET("/api/ws/agent", nodeMod.HandleAgent)
 	nodeMod.Register(protected, protectedRW, protectedAdmin)
-	r.GET("/api/ws/nodeterm/:id", authSvc.EntranceRequired(), authSvc.Middleware(), nodeMod.HandleNodeTerm)
+	// 节点终端为节点 root shell，viewer 不可用（WS 握手是 GET，必须显式限角色）
+	r.GET("/api/ws/nodeterm/:id", authSvc.EntranceRequired(), authSvc.Middleware(),
+		authSvc.RequireRole(auth.RoleAdmin, auth.RoleOperator), nodeMod.HandleNodeTerm)
 
 	// 开放 API 与 MCP Server（外部脚本 / AI 客户端接入，凭 API Token 等效 admin）
 	mcpMod := mcp.New(db, cfg, authSvc)
@@ -109,12 +118,23 @@ func main() {
 		os.Exit(1)
 	}
 	cronMod.Register(protected)
-	filem.New(cfg.DataDir).Register(protected)
+	// 文件管理挂读写组（viewer 不可见），并拒止面板数据目录与 config.yaml，
+	// 防止经文件接口绕过备份/数据库权限读取 panel.db 与配置
+	fileMod := filem.New(cfg.DataDir, cfg.Path)
+	fileMod.CleanExpiredChunks() // 启动清理 + 每日定时清理超过 24h 的未完成分片
+	go func() {
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			fileMod.CleanExpiredChunks()
+		}
+	}()
+	fileMod.Register(protectedRW)
 	// 终端为系统 shell，viewer 角色禁止
 	termGrp := protected.Group("", authSvc.RequireRole(auth.RoleAdmin, auth.RoleOperator))
 	term.Register(termGrp, db)
-	// 容器终端：docker exec 交互（同终端权限门槛）
-	term.RegisterDockerExec(termGrp)
+	// 容器终端：docker exec 交互（同终端权限门槛，输入留痕）
+	term.RegisterDockerExec(termGrp, db)
 	// SSH 多标签终端：主机收藏 CRUD + SSH 拨号 WS（凭据加密落库）
 	term.RegisterHosts(termGrp, db, cfg)
 	term.RegisterSSH(termGrp, db, cfg)
@@ -122,6 +142,8 @@ func main() {
 	certMod := cert.New(db, cfg.DataDir)
 	settingMod := setting.New(db, cfg, certMod)
 	settingMod.Register(protected)
+	// 面板备份下载（含明文凭据）：仅 admin，POST 方式
+	settingMod.RegisterAdmin(protectedAdmin)
 	// 开放 API Token 管理（独立于 MCP Token，见 docs/API.md）
 	settingMod.RegisterTokenAdmin(protectedAdmin)
 	// 面板品牌名：登录页/布局壳匿名可读（仍受安全入口防护）
@@ -212,7 +234,12 @@ func main() {
 		webui.ServeIndex(c.Writer, spaFS)
 	})
 
-	srv := &http.Server{Addr: cfg.Server.Listen, Handler: r}
+	srv := &http.Server{
+		Addr:              cfg.Server.Listen,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second, // Slowloris 防护；WebSocket hijack 后不受影响
+		IdleTimeout:       120 * time.Second,
+	}
 	go serve(srv, cfg, cfg.DataDir)
 
 	// 优雅退出
@@ -226,8 +253,27 @@ func main() {
 	slog.Info("面板已停止")
 }
 
-func serve(srv *http.Server, cfg *config.Config, dataDir string) {
-	var err error
+// securityHeaders 基础安全响应头：防点击劫持（DENY）、MIME 嗅探（nosniff）、
+// referer 泄露与脚本注入面（CSP）。CSP 先取较宽松策略：组件库需行内样式、
+// 终端与图表需 ws/wss 与 blob 图片；前端未用 v-html，后续可逐步收紧。
+// HSTS 仅在 TLS 启用时下发（关闭 TLS 时下发会导致 HTTP 访问被浏览器强制跳转）。
+func securityHeaders(tlsEnabled bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		h := c.Writer.Header()
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; "+
+				"style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		if tlsEnabled {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		c.Next()
+	}
+}
+
+func serve(srv *http.Server, cfg *config.Config, dataDir string) {	var err error
 	if cfg.Server.TLS.Enabled {
 		cert, key := cfg.Server.TLS.Cert, cfg.Server.TLS.Key
 		if cert == "" || key == "" {
@@ -242,6 +288,7 @@ func serve(srv *http.Server, cfg *config.Config, dataDir string) {
 		err = srv.ListenAndServeTLS(cert, key)
 	} else {
 		slog.Warn("HTTPS 未启用（可在 config.yaml 中开启 server.tls.enabled）", "addr", cfg.Server.Listen)
+		slog.Warn("TLS 关闭期间会话 Cookie 不携带 Secure 标志，凭据可能随明文请求泄露；建议尽快启用 HTTPS")
 		err = srv.ListenAndServe()
 	}
 	if err != nil && err != http.ErrServerClosed {

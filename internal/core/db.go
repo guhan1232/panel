@@ -93,19 +93,26 @@ type Setting struct {
 }
 
 // OpenDB 打开面板 SQLite 数据库（纯 Go 驱动，CGO_ENABLED=0 可编译），并自动迁移核心表。
+// D2：DSN 级 PRAGMA（busy_timeout/synchronous/journal_mode 对池中所有连接生效），
+// 连接池限 1——面板 QPS 低，单连接消除 SQLITE_BUSY 写冲突，busy_timeout 兜底。
 func OpenDB(dataDir string) (*gorm.DB, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
 	}
-	db, err := gorm.Open(sqlite.Open(filepath.Join(dataDir, "panel.db")), &gorm.Config{
+	dsn := "file:" + filepath.Join(dataDir, "panel.db") +
+		"?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=journal_mode(WAL)"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Warn),
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := db.Exec("PRAGMA journal_mode=WAL;").Error; err != nil {
+	sqlDB, err := db.DB()
+	if err != nil {
 		return nil, err
 	}
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
 	if err := db.AutoMigrate(&User{}, &Session{}, &Setting{}, &TerminalLog{}); err != nil {
 		return nil, err
 	}

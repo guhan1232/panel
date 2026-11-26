@@ -373,6 +373,7 @@ func (s *Service) qrExchange(c *gin.Context) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: CookieSession, Value: token, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, MaxAge: 86400,
+		Secure: s.secureCookies(),
 	})
 	slog.Info("扫码登录成功", "username", u.Username, "web_ip", rec.WebIP, "approve_ip", c.ClientIP())
 	core.OK(c, gin.H{"username": u.Username, "role": u.Role})

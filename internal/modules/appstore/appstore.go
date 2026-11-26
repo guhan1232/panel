@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -3164,13 +3165,18 @@ func httpGetAccept(url string, timeout time.Duration, limit int64, accept string
 	return data, err
 }
 
+// sharedHTTP 仓库/清单下载共享客户端（D8：不整体新建；超时经 per-request context 控制）。
+var sharedHTTP = &http.Client{}
+
 // httpGetCondAccept httpGetCond 的带 Accept 头版本。
 func httpGetCondAccept(url string, timeout time.Duration, limit int64, lastModified, accept string) (data []byte, notModified bool, respLM string, err error) {
-	client := &http.Client{Timeout: timeout}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, false, "", err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req = req.WithContext(ctx)
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 	if accept != "" {
 		req.Header.Set("Accept", accept)
@@ -3178,7 +3184,7 @@ func httpGetCondAccept(url string, timeout time.Duration, limit int64, lastModif
 	if lastModified != "" {
 		req.Header.Set("If-Modified-Since", lastModified)
 	}
-	resp, err := client.Do(req)
+	resp, err := sharedHTTP.Do(req)
 	if err != nil {
 		return nil, false, "", err
 	}
@@ -3197,16 +3203,18 @@ func httpGetCondAccept(url string, timeout time.Duration, limit int64, lastModif
 // 服务端返回 304（内容未变化）时不下载正文，直接返回 notModified=true（调用方沿用缓存）。
 // 返回的 respLM 为本次响应的 Last-Modified 头（304 时为请求传入值，调用方应保留）。
 func httpGetCond(url string, timeout time.Duration, limit int64, lastModified string) (data []byte, notModified bool, respLM string, err error) {
-	client := &http.Client{Timeout: timeout}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, false, "", err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req = req.WithContext(ctx)
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 	if lastModified != "" {
 		req.Header.Set("If-Modified-Since", lastModified)
 	}
-	resp, err := client.Do(req)
+	resp, err := sharedHTTP.Do(req)
 	if err != nil {
 		return nil, false, "", err
 	}

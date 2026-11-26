@@ -171,6 +171,7 @@ func (s *Service) bindLogin(c *gin.Context) {
 		http.SetCookie(c.Writer, &http.Cookie{
 			Name: CookieSession, Value: token, Path: "/", HttpOnly: true,
 			SameSite: http.SameSiteLaxMode, MaxAge: int(appSessionTTL.Seconds()),
+			Secure: s.secureCookies(),
 		})
 	}
 	core.OK(c, gin.H{

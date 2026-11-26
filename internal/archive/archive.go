@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -131,7 +132,32 @@ func addZipEntry(ctx context.Context, zw *zip.Writer, base, path string) error {
 	})
 }
 
-// UnTarGz 解压 tar.gz 到 dest 目录。
+// 解压安全边界（B12）：总大小与条目数上限防压缩炸弹；符号链接/硬链接条目
+// 一律拒绝（链接可指向目标目录之外，后续写入会跟随链接越界）；每个文件
+// 写入前复核解析后的绝对路径仍在目标目录内。
+const (
+	maxExtractSize  = int64(4) << 30 // 解压总大小上限 4GB
+	maxExtractFiles = 100000         // 条目数上限
+)
+
+// safeTarget 计算条目落点并复核：解析后的绝对路径必须仍在 dest 目录内。
+func safeTarget(dest, name string) (string, error) {
+	target := filepath.Join(dest, filepath.Clean("/"+name))
+	absDest, err := filepath.Abs(dest)
+	if err != nil {
+		return "", err
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	if absTarget != absDest && !strings.HasPrefix(absTarget, absDest+string(filepath.Separator)) {
+		return "", fmt.Errorf("条目 %q 解析后越界，拒绝解压", name)
+	}
+	return absTarget, nil
+}
+
+// UnTarGz 解压 tar.gz 到 dest 目录（拒绝符号链接/硬链接条目；总量与条目数受限）。
 func UnTarGz(src, dest string) error {
 	f, err := os.Open(src)
 	if err != nil {
@@ -144,6 +170,8 @@ func UnTarGz(src, dest string) error {
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
+	var total int64
+	var entries int
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -152,50 +180,64 @@ func UnTarGz(src, dest string) error {
 		if err != nil {
 			return err
 		}
-		// 锚定相对路径，防穿越
-		target := filepath.Join(dest, filepath.Clean("/"+hdr.Name))
+		entries++
+		if entries > maxExtractFiles {
+			return fmt.Errorf("条目数超过上限 %d，疑似压缩炸弹", maxExtractFiles)
+		}
+		// 拒绝链接条目：链接目标未校验，可指向 dest 之外形成穿越
+		switch hdr.Typeflag {
+		case tar.TypeSymlink, tar.TypeLink:
+			return fmt.Errorf("压缩包含符号链接/硬链接条目 %q，拒绝解压", hdr.Name)
+		}
+		target, err := safeTarget(dest, hdr.Name)
+		if err != nil {
+			return err
+		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(target, os.FileMode(hdr.Mode)&0o777|0o700); err != nil {
-				return err
-			}
-		case tar.TypeSymlink:
-			_ = os.Remove(target)
-			if err := os.Symlink(hdr.Linkname, target); err != nil {
-				return err
-			}
-		case tar.TypeLink:
-			_ = os.Remove(target)
-			if err := os.Link(filepath.Join(dest, filepath.Clean("/"+hdr.Linkname)), target); err != nil {
 				return err
 			}
 		case tar.TypeReg:
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
+			// 累计大小限制：剩余额度由 LimitReader 兜底（hdr.Size 可能被谎报）
+			lr := io.LimitReader(tr, maxExtractSize-total+1)
 			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, os.FileMode(hdr.Mode)&0o777|0o600)
 			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(out, tr); err != nil {
-				out.Close()
-				return err
-			}
+			n, copyErr := io.Copy(out, lr)
 			out.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			total += n
+			if total > maxExtractSize {
+				return fmt.Errorf("解压总大小超过上限（%d GB），疑似压缩炸弹", maxExtractSize>>30)
+			}
 		}
 	}
 	return nil
 }
 
-// UnZip 解压 zip 到 dest 目录。
+// UnZip 解压 zip 到 dest 目录（总量与条目数受限；写前复核路径边界）。
 func UnZip(src, dest string) error {
 	r, err := zip.OpenReader(src)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
+	if len(r.File) > maxExtractFiles {
+		return fmt.Errorf("条目数超过上限 %d，疑似压缩炸弹", maxExtractFiles)
+	}
+	var total int64
 	for _, f := range r.File {
-		target := filepath.Join(dest, filepath.Clean("/"+f.Name))
+		target, err := safeTarget(dest, f.Name)
+		if err != nil {
+			return err
+		}
 		if strings.HasSuffix(f.Name, "/") {
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
@@ -209,16 +251,21 @@ func UnZip(src, dest string) error {
 		if err != nil {
 			return err
 		}
+		lr := io.LimitReader(in, maxExtractSize-total+1)
 		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 		if err != nil {
 			in.Close()
 			return err
 		}
-		_, err = io.Copy(out, in)
+		n, copyErr := io.Copy(out, lr)
 		in.Close()
 		out.Close()
-		if err != nil {
-			return err
+		if copyErr != nil {
+			return copyErr
+		}
+		total += n
+		if total > maxExtractSize {
+			return fmt.Errorf("解压总大小超过上限（%d GB），疑似压缩炸弹", maxExtractSize>>30)
 		}
 	}
 	return nil

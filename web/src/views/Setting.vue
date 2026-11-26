@@ -132,7 +132,7 @@
             <WmStatusPill :label="apiToken.enabled ? '已启用' : '未启用'" :tone="apiToken.enabled ? 'success' : 'warning'" :dot="false" />
           </a-descriptions-item>
           <a-descriptions-item label="Token">
-            <span class="wm-mono">{{ apiToken.token ? (apiRevealed ? apiToken.token : apiToken.token.slice(0, 8) + '••••••••') : '—' }}</span>
+            <span class="wm-mono">{{ apiToken.token ? (apiRevealed ? apiToken.token : apiToken.token.slice(0, 8) + '••••••••') : (apiToken.hashed ? '已保存（仅生成时展示一次，如需查看请重置）' : '—') }}</span>
             <a-button v-if="apiToken.token" size="small" type="link" @click="apiRevealed = !apiRevealed">{{ apiRevealed ? '隐藏' : '显示' }}</a-button>
           </a-descriptions-item>
           <a-descriptions-item label="权限">
@@ -784,8 +784,29 @@ async function doRollback() {
   }
 }
 
-function downloadBackup() {
-  window.open('/api/setting/panel-backup')
+async function downloadBackup() {
+  // 备份接口为 POST + 仅 admin：改用 fetch 下载（window.open 的 GET 方式已废弃）
+  try {
+    const r = await fetch('/api/setting/panel-backup', { method: 'POST' })
+    if (!r.ok) {
+      const data = await r.json().catch(() => null)
+      ElMessage.error(data?.msg || `备份下载失败（${r.status}）`)
+      return
+    }
+    const blob = await r.blob()
+    const cd = r.headers.get('Content-Disposition') || ''
+    const name = decodeURIComponent(cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/)?.[1] || 'hanyuxin-panel-backup.zip')
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  } catch (e: any) {
+    ElMessage.error(e?.message || '备份下载失败')
+  }
 }
 
 async function submit() {
@@ -1086,7 +1107,7 @@ const mcpCfg = computed(() =>
   JSON.stringify(
     {
       mcpServers: {
-        'hanyuxin-panel': { url: `${panelOrigin}/api/mcp`, headers: { Authorization: `Bearer ${mcpToken.value.token}` } }
+        'hanyuxin-panel': { url: `${panelOrigin}/api/mcp`, headers: { Authorization: `Bearer ${mcpToken.value.token || '<生成 MCP Token 时保存的令牌>'}` } }
       }
     },
     null,

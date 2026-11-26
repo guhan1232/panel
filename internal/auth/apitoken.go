@@ -1,10 +1,13 @@
 // apitoken.go —— 开放 API Token 记录与权限（scope）校验。
-// KApiToken 存 JSON 记录：{"token":"<48hex>","mode":"full|custom","scopes":[...],"readonly":bool}
-// 旧格式（纯 hex 字符串）自动兼容为 full 权限。
+// KApiToken 存 JSON 记录：{"token_hash":"<sha256hex>","mode":"full|custom","scopes":[...],"readonly":bool}
+// B6：令牌只保存 SHA-256，明文仅在生成时展示一次；旧格式（明文 token 字段 / 纯 hex 字符串）
+// 兼容读取（内存中即时哈希比较），权限更新等下次保存时自动升级为哈希存储。
 package auth
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,10 +21,17 @@ import (
 
 // APITokenRec Token 记录。
 type APITokenRec struct {
-	Token    string   `json:"token"`
-	Mode     string   `json:"mode"`          // full（全部权限）| custom（按 scopes）
-	Scopes   []string `json:"scopes"`        // mode=custom 时生效的模块清单
-	ReadOnly bool     `json:"readonly"`      // 仅允许 GET/HEAD（对所有已授权模块）
+	Token     string   `json:"token,omitempty"`      // 旧格式明文（仅兼容读取；新记录恒为空）
+	TokenHash string   `json:"token_hash,omitempty"` // SHA-256 hex（新格式唯一存储形式）
+	Mode      string   `json:"mode"`                 // full（全部权限）| custom（按 scopes）
+	Scopes    []string `json:"scopes"`               // mode=custom 时生效的模块清单
+	ReadOnly  bool     `json:"readonly"`             // 仅允许 GET/HEAD（对所有已授权模块）
+}
+
+// hashToken 令牌 SHA-256 hex（存储形式；校验时对传入值取哈希后恒定时间比较）。
+func hashToken(t string) string {
+	sum := sha256.Sum256([]byte(t))
+	return hex.EncodeToString(sum[:])
 }
 
 // scopePrefixes 模块 scope → API 路径前缀（path 以 /api/ 开头）。
@@ -45,6 +55,7 @@ var scopePrefixes = []struct {
 	{"alerts", []string{"/api/alerts"}},
 	{"audit", []string{"/api/audit"}},
 	{"s3", []string{"/api/s3"}},
+	{"dns", []string{"/api/dns"}}, // G4：补齐 docs/API.md 已记载的 dns 范围
 	{"setting", []string{"/api/setting", "/api/users"}},
 	{"auth", []string{"/api/auth/me", "/api/auth/logout", "/api/auth/sessions", "/api/sessions"}},
 	{"mcp", []string{"/api/mcp"}},
@@ -60,25 +71,38 @@ var ScopesKnown = func() []string {
 	return out
 }()
 
-// parseTokenRecord 解析 KApiToken 存储值（JSON 记录或旧格式纯 hex）。
+// parseTokenRecord 解析 KApiToken 存储值（哈希记录 / 旧明文 JSON / 纯 hex 兼容）。
 func parseTokenRecord(raw string) *APITokenRec {
 	if raw == "" {
 		return nil
 	}
 	rec := &APITokenRec{}
-	if err := json.Unmarshal([]byte(raw), rec); err == nil && rec.Token != "" {
+	if err := json.Unmarshal([]byte(raw), rec); err == nil && (rec.Token != "" || rec.TokenHash != "") {
 		if rec.Mode != "custom" {
 			rec.Mode = "full"
 			rec.Scopes = nil
 		}
+		if rec.TokenHash == "" && rec.Token != "" {
+			rec.TokenHash = hashToken(rec.Token) // 旧明文：即时哈希用于校验，下次保存落库升级
+		}
 		return rec
 	}
-	return &APITokenRec{Token: raw, Mode: "full"} // 旧格式兼容
+	return &APITokenRec{Token: raw, TokenHash: hashToken(raw), Mode: "full"} // 旧格式兼容
 }
 
-// SaveTokenRecord 写回 Token 记录。
+// prepareForStore 保存前把明文 Token 转为哈希（B6：令牌原文不落库）。
+func prepareForStore(rec *APITokenRec) *APITokenRec {
+	out := *rec
+	if out.Token != "" {
+		out.TokenHash = hashToken(out.Token)
+		out.Token = ""
+	}
+	return &out
+}
+
+// SaveTokenRecord 写回 Token 记录（明文自动转哈希）。
 func SaveTokenRecord(db *gorm.DB, rec *APITokenRec) error {
-	b, err := json.Marshal(rec)
+	b, err := json.Marshal(prepareForStore(rec))
 	if err != nil {
 		return err
 	}
@@ -90,10 +114,22 @@ func (s *Service) APITokenRec() *APITokenRec {
 	return parseTokenRecord(core.GetSetting(s.db, core.KApiToken))
 }
 
-// apiTokenMatch 请求携带的 Token 是否与记录一致（恒定时间比较）。
+// apiTokenMatch 请求携带的 Token 是否与记录一致（恒定时间比较；哈希存储优先）。
 func (s *Service) apiTokenMatch(c *gin.Context, rec *APITokenRec) bool {
 	t := apiTokenFrom(c)
-	return t != "" && subtle.ConstantTimeCompare([]byte(t), []byte(rec.Token)) == 1
+	return t != "" && tokenMatchValue(t, rec)
+}
+
+// tokenMatchValue 校验令牌：对传入值取 SHA-256 与存储哈希恒定时间比较；
+// 无哈希的旧明文记录退回原文比较。
+func tokenMatchValue(t string, rec *APITokenRec) bool {
+	if rec.TokenHash != "" {
+		return subtle.ConstantTimeCompare([]byte(hashToken(t)), []byte(rec.TokenHash)) == 1
+	}
+	if rec.Token != "" {
+		return subtle.ConstantTimeCompare([]byte(t), []byte(rec.Token)) == 1
+	}
+	return false
 }
 
 // APITokenValid 请求携带有效 Token（入口豁免判断用，不含 scope）。
@@ -194,9 +230,9 @@ func (s *Service) MCPTokenRec() *APITokenRec {
 	return parseTokenRecord(core.GetSetting(s.db, core.KMcpToken))
 }
 
-// SaveMCPTokenRecord 写回 MCP Token 记录。
+// SaveMCPTokenRecord 写回 MCP Token 记录（明文自动转哈希）。
 func SaveMCPTokenRecord(db *gorm.DB, rec *APITokenRec) error {
-	b, err := json.Marshal(rec)
+	b, err := json.Marshal(prepareForStore(rec))
 	if err != nil {
 		return err
 	}
@@ -213,10 +249,10 @@ func APITokenRecOf(db *gorm.DB) *APITokenRec {
 	return parseTokenRecord(core.GetSetting(db, core.KApiToken))
 }
 
-// TokenMatch 请求携带的 Token 是否与记录一致（包级，恒定时间比较）。
+// TokenMatch 请求携带的 Token 是否与记录一致（包级，恒定时间比较；哈希存储优先）。
 func TokenMatch(c *gin.Context, rec *APITokenRec) bool {
 	t := apiTokenFrom(c)
-	return t != "" && subtle.ConstantTimeCompare([]byte(t), []byte(rec.Token)) == 1
+	return t != "" && tokenMatchValue(t, rec)
 }
 
 // PermInput 权限配置输入（开放 API Token 与 MCP Token 共用校验规则）。

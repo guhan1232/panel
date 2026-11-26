@@ -56,11 +56,16 @@ type Service struct {
 	cfg   *config.Config
 	mu    sync.Mutex
 	fails map[string][]time.Time
-	qr    *qrStore
+	// totpUsed 已使用的 TOTP 时间步（uid:step → 使用时间）：拒绝同一验证码在
+	// 有效窗口内重放；容量超限时按时间清理，无长期增长。
+	totpUsed map[string]int64
+	qr       *qrStore
 }
 
 func New(db *gorm.DB, cfg *config.Config) *Service {
-	return &Service{db: db, cfg: cfg, fails: map[string][]time.Time{}, qr: newQRStore()}
+	s := &Service{db: db, cfg: cfg, fails: map[string][]time.Time{}, totpUsed: map[string]int64{}, qr: newQRStore()}
+	s.startFailCleaner()
+	return s
 }
 
 func randomToken(n int) string {
@@ -69,35 +74,113 @@ func randomToken(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// ---- 防爆破：15 分钟内失败 5 次锁定该 IP ----
+// secureCookies HTTPS 启用时为会话/入口 Cookie 附加 Secure 标志，
+// 防止会话凭据随明文 HTTP 请求泄露。TLS 关闭时保持 false（否则 Cookie 无法工作），
+// 此时启动日志会给出明确告警（见 cmd/server/main.go serve）。
+func (s *Service) secureCookies() bool { return s.cfg.Server.TLS.Enabled }
 
-func (s *Service) locked(ip string) (bool, time.Duration) {
+// ---- 防爆破：15 分钟内失败 5 次锁定，按"IP"与"IP+用户名"双维度计数 ----
+// 双维度：同 IP 换用户名、同用户名换 IP 都会被锁；计数表每 10 分钟
+// 定期清理过期项，分布式扫描下不再无界增长。
+
+const (
+	maxFails          = 5
+	failWindow        = 15 * time.Minute
+	failCleanInterval = 10 * time.Minute
+)
+
+// startFailCleaner 定期清理过期失败记录（原实现只在对应 IP 再次登录时清理）。
+func (s *Service) startFailCleaner() {
+	go func() {
+		t := time.NewTicker(failCleanInterval)
+		defer t.Stop()
+		for range t.C {
+			s.mu.Lock()
+			now := time.Now()
+			for k, ts := range s.fails {
+				keep := ts[:0]
+				for _, tt := range ts {
+					if now.Sub(tt) < failWindow {
+						keep = append(keep, tt)
+					}
+				}
+				if len(keep) == 0 {
+					delete(s.fails, k)
+				} else {
+					s.fails[k] = keep
+				}
+			}
+			s.mu.Unlock()
+		}
+	}()
+}
+
+func failKeys(ip, username string) (string, string) {
+	return "ip:" + ip, "user:" + ip + "\x00" + username
+}
+
+// locked 检查 IP 或 IP+用户名 任一维度达到失败上限。
+func (s *Service) locked(ip, username string) (bool, time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	var keep []time.Time
-	for _, t := range s.fails[ip] {
-		if now.Sub(t) < 15*time.Minute {
-			keep = append(keep, t)
+	pick := func(k string) []time.Time {
+		var keep []time.Time
+		for _, t := range s.fails[k] {
+			if now.Sub(t) < failWindow {
+				keep = append(keep, t)
+			}
 		}
+		s.fails[k] = keep
+		return keep
 	}
-	s.fails[ip] = keep
-	if len(keep) >= 5 {
-		return true, 15*time.Minute - now.Sub(keep[0])
+	ipKey, userKey := failKeys(ip, username)
+	byIP := pick(ipKey)
+	byUser := pick(userKey)
+	longest := byIP
+	if len(byUser) > len(longest) {
+		longest = byUser
+	}
+	if len(byIP) >= maxFails || len(byUser) >= maxFails {
+		return true, failWindow - now.Sub(longest[0])
 	}
 	return false, 0
 }
 
-func (s *Service) recordFail(ip string) {
+func (s *Service) recordFail(ip, username string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.fails[ip] = append(s.fails[ip], time.Now())
+	ipKey, userKey := failKeys(ip, username)
+	s.fails[ipKey] = append(s.fails[ipKey], time.Now())
+	s.fails[userKey] = append(s.fails[userKey], time.Now())
 }
 
-func (s *Service) clearFails(ip string) {
+func (s *Service) clearFails(ip, username string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.fails, ip)
+	ipKey, userKey := failKeys(ip, username)
+	delete(s.fails, ipKey)
+	delete(s.fails, userKey)
+}
+
+// totpReplayed 检查并记录 TOTP 时间步使用：同一 uid 的同一时间步只允许使用一次。
+func (s *Service) totpReplayed(uid uint, step int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := fmt.Sprintf("%d:%d", uid, step)
+	if _, ok := s.totpUsed[key]; ok {
+		return true
+	}
+	s.totpUsed[key] = time.Now().Unix()
+	if len(s.totpUsed) > 2048 {
+		cut := time.Now().Add(-10 * time.Minute).Unix()
+		for k, ts := range s.totpUsed {
+			if ts < cut {
+				delete(s.totpUsed, k)
+			}
+		}
+	}
+	return false
 }
 
 // ---- 路由 ----
@@ -153,14 +236,21 @@ func (s *Service) login(c *gin.Context) {
 		client = SessionClientApp
 	}
 	ip := c.ClientIP()
-	if ok, wait := s.locked(ip); ok {
+	if ok, wait := s.locked(ip, req.Username); ok {
 		core.Err(c, 429, fmt.Sprintf("登录失败次数过多，请 %d 分钟后再试", int(wait.Minutes())+1))
 		return
 	}
 	var u core.User
-	if err := s.db.Where("username = ?", req.Username).First(&u).Error; err != nil ||
-		bcrypt.CompareHashAndPassword([]byte(u.Password), []byte(req.Password)) != nil {
-		s.recordFail(ip)
+	if err := s.db.Where("username = ?", req.Username).First(&u).Error; err != nil {
+		// 用户不存在也执行一次 bcrypt 比较（恒定时间），防响应时间差枚举用户名
+		_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(req.Password))
+		s.recordFail(ip, req.Username)
+		slog.Warn("登录失败", "username", req.Username, "ip", ip)
+		core.Err(c, 401, "用户名或密码错误")
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.Password), []byte(req.Password)) != nil {
+		s.recordFail(ip, req.Username)
 		slog.Warn("登录失败", "username", req.Username, "ip", ip)
 		core.Err(c, 401, "用户名或密码错误")
 		return
@@ -175,13 +265,14 @@ func (s *Service) login(c *gin.Context) {
 			core.OK(c, gin.H{"need_2fa": true})
 			return
 		}
-		if !totpVerify(u.TOTPSecret, req.Code) {
-			s.recordFail(ip)
+		step, ok := totpTimeStep(u.TOTPSecret, req.Code, time.Now())
+		if !ok || s.totpReplayed(u.ID, step) {
+			s.recordFail(ip, req.Username)
 			core.Err(c, 401, "两因素验证码错误")
 			return
 		}
 	}
-	s.clearFails(ip)
+	s.clearFails(ip, req.Username)
 	token := randomToken(32)
 	ttl := 24 * time.Hour
 	if client == SessionClientApp {
@@ -200,6 +291,7 @@ func (s *Service) login(c *gin.Context) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: CookieSession, Value: token, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, MaxAge: int(ttl.Seconds()),
+		Secure: s.secureCookies(),
 	})
 	slog.Info("登录成功", "username", u.Username, "role", u.Role, "ip", ip, "client", client)
 	out := gin.H{"username": u.Username, "role": u.Role, "client": client}
@@ -215,7 +307,7 @@ func (s *Service) logout(c *gin.Context) {
 	if tok := c.GetString("session"); tok != "" {
 		s.db.Where("token = ?", tok).Delete(&core.Session{})
 	}
-	http.SetCookie(c.Writer, &http.Cookie{Name: CookieSession, Value: "", Path: "/", MaxAge: -1})
+	http.SetCookie(c.Writer, &http.Cookie{Name: CookieSession, Value: "", Path: "/", MaxAge: -1, Secure: s.secureCookies()})
 	core.OK(c, nil)
 }
 
@@ -235,18 +327,29 @@ func apiTokenFrom(c *gin.Context) string {
 }
 
 func (s *Service) currentSession(c *gin.Context) (*core.Session, bool) {
+	// D7：同一请求内缓存（入口中间件与会话中间件各查一次库 → 只查一次）
+	if v, ok := c.Get("cookie_session"); ok {
+		if sess, ok := v.(*core.Session); ok && sess != nil {
+			return sess, true
+		}
+		return nil, false
+	}
 	tok, err := c.Cookie(CookieSession)
 	if err != nil || tok == "" {
+		c.Set("cookie_session", (*core.Session)(nil))
 		return nil, false
 	}
 	var sess core.Session
 	if err := s.db.Where("token = ?", tok).First(&sess).Error; err != nil {
+		c.Set("cookie_session", (*core.Session)(nil))
 		return nil, false
 	}
 	if time.Now().After(sess.ExpiresAt) {
 		s.db.Delete(&sess)
+		c.Set("cookie_session", (*core.Session)(nil))
 		return nil, false
 	}
+	c.Set("cookie_session", &sess)
 	return &sess, true
 }
 
@@ -520,6 +623,7 @@ func (s *Service) HandleEntrance(c *gin.Context) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: CookieEntrance, Value: s.cfg.Server.Entrance, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, MaxAge: 30 * 86400,
+		Secure: s.secureCookies(),
 	})
 	c.Redirect(http.StatusFound, "/")
 }
@@ -555,14 +659,20 @@ func totpCode(secret string, t time.Time) (string, error) {
 }
 
 func totpVerify(secret, code string) bool {
-	now := time.Now()
+	_, ok := totpTimeStep(secret, code, time.Now())
+	return ok
+}
+
+// totpTimeStep 验证验证码并返回命中的时间步（供重放检测使用）。
+func totpTimeStep(secret, code string, now time.Time) (int64, bool) {
 	for _, d := range []time.Duration{-30 * time.Second, 0, 30 * time.Second} {
-		got, err := totpCode(secret, now.Add(d))
+		t := now.Add(d)
+		got, err := totpCode(secret, t)
 		if err == nil && subtle.ConstantTimeCompare([]byte(got), []byte(strings.TrimSpace(code))) == 1 {
-			return true
+			return t.Unix() / 30, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 // totpGenerate 随机 20 字节 base32 secret。
@@ -573,6 +683,13 @@ func totpGenerate() (string, error) {
 	}
 	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b), nil
 }
+
+// dummyHash 固定 bcrypt 哈希：用户不存在时也执行一次等价比较，
+// 使两种失败路径的响应时间一致，防用户名枚举。
+var dummyHash = func() string {
+	h, _ := bcrypt.GenerateFromPassword([]byte("hanyuxin-dummy-password-9f3a"), bcrypt.DefaultCost)
+	return string(h)
+}()
 
 // twoFAStatus 当前账号是否已启用 2FA（APP/前端状态显示用）。
 func (s *Service) twoFAStatus(c *gin.Context) {
