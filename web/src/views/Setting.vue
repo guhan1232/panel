@@ -698,7 +698,8 @@ async function disable2fa() {
 }
 
 async function checkUpgrade() {
-  upInfo.value = (await api.get('/setting/upgrade/check')) as any
+  // 升级检查会发起外部请求（拉取清单），按审查要求改 POST（viewer 已被非 GET 拦截）
+  upInfo.value = (await api.post('/setting/upgrade/check', {})) as any
 }
 
 const upgrading = ref(false)

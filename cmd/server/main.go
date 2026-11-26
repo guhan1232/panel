@@ -254,8 +254,9 @@ func main() {
 }
 
 // securityHeaders 基础安全响应头：防点击劫持（DENY）、MIME 嗅探（nosniff）、
-// referer 泄露与脚本注入面（CSP）。CSP 先取较宽松策略：组件库需行内样式、
-// 终端与图表需 ws/wss 与 blob 图片；前端未用 v-html，后续可逐步收紧。
+// referer 泄露与脚本注入面（CSP）。script-src 需 'unsafe-inline'：index.html 的
+// 主题预载内联脚本（防暗色模式首屏闪烁）hash 随构建变化，无法用固定 hash/nonce
+// 白名单——脚本注入面由 connect-src/base-uri/object-src/frame-ancestors 收紧兜底。
 // HSTS 仅在 TLS 启用时下发（关闭 TLS 时下发会导致 HTTP 访问被浏览器强制跳转）。
 func securityHeaders(tlsEnabled bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -264,8 +265,8 @@ func securityHeaders(tlsEnabled bool) gin.HandlerFunc {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy",
-			"default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; "+
-				"style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+			"default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; "+
+				"style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
 		if tlsEnabled {
 			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
