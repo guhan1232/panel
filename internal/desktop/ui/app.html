@@ -276,6 +276,9 @@
 <script src="/assets/xterm-fit.js"></script>
 <script>
 /* ================= 基础 ================= */
+// B8：本地服务访问令牌（服务启动时注入；/fs/*、/ws/ssh/* 全部要求携带，
+// 防恶意网页跨站借用本地服务；Host/Origin 校验另在服务端）
+window.LOCAL_TOKEN = '__LOCAL_TOKEN__';
 let servers = [];
 let view = 'servers';
 let editingId = null, importedKey = '';
@@ -497,7 +500,7 @@ function connectTerm(tabId){
   t.term.onData(d => { if (t.ws && t.ws.readyState === 1) t.ws.send(new TextEncoder().encode(d)); });
   t.setSt = txt => { t.stEl.textContent = txt; };
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(proto + '://' + location.host + '/ws/ssh/' + t.serverId);
+  const ws = new WebSocket(proto + '://' + location.host + '/ws/ssh/' + t.serverId + '?t=' + encodeURIComponent(window.LOCAL_TOKEN || ''));
   ws.binaryType = 'arraybuffer';
   t.ws = ws;
   ws.onopen = () => { t.setSt('已连接'); resizeTerm(tabId); };
@@ -560,7 +563,7 @@ function fileOpen(id, mode){
 }
 
 async function httpOp(op, body){
-  const r = await fetch('/fs/' + op, {method: 'POST',
+  const r = await fetch('/fs/' + op + '?t=' + encodeURIComponent(window.LOCAL_TOKEN || ''), {method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(Object.assign({id: fileState.serverId, mode: fileState.mode}, body))});
   const d = await r.json();
@@ -637,7 +640,7 @@ async function delPrompt(p, isDir){
   catch(e){ toast('删除失败：' + e.message, 'err'); }
 }
 function download(p){
-  location.href = '/fs/dl?id=' + fileState.serverId + '&mode=' + fileState.mode + '&path=' + encodeURIComponent(p);
+  location.href = '/fs/dl?id=' + fileState.serverId + '&mode=' + fileState.mode + '&path=' + encodeURIComponent(p) + '&t=' + encodeURIComponent(window.LOCAL_TOKEN || '');
 }
 function uploadPick(){ document.getElementById('upFile').click(); }
 async function uploadDo(){
@@ -648,7 +651,7 @@ async function uploadDo(){
   const fd = new FormData();
   fd.append('file', f, f.name);
   try {
-    const r = await fetch('/fs/up?id=' + fileState.serverId + '&mode=' + fileState.mode + '&path=' + encodeURIComponent(fileState.cwd),
+    const r = await fetch('/fs/up?id=' + fileState.serverId + '&mode=' + fileState.mode + '&path=' + encodeURIComponent(fileState.cwd) + '&t=' + encodeURIComponent(window.LOCAL_TOKEN || ''),
       {method: 'POST', body: fd});
     const d = await r.json();
     if (!d.ok) throw new Error(d.msg || 'HTTP ' + r.status);

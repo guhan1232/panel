@@ -95,12 +95,25 @@ func (c *conn) send(v any) error {
 func main() {
 	server := flag.String("s", "", "面板地址，如 ws://1.2.3.4:24567")
 	token := flag.String("t", "", "节点接入 token（面板-节点管理页获取；建议配合 systemd EnvironmentFile 传入，避免出现在 ps/命令历史）")
+	tokenFile := flag.String("token-file", "", "token 文件路径（0600，优先于 -t；面板 SSH 接入默认使用此方式，token 不出现在 ps/unit）")
 	name := flag.String("name", "", "节点名称（默认取主机名）")
 	caPin := flag.String("ca-pin", "", "面板 TLS 证书 SPKI SHA256 指纹（hex 或 base64）。提供后严格校验面板证书；缺省仅建议自签环境使用（中间人可冒充面板下发 root 命令）")
 	flag.Parse()
 
+	// token 解析：-token-file 优先（0600 文件，防 ps/命令历史泄露）
+	if *tokenFile != "" {
+		if b, err := os.ReadFile(*tokenFile); err == nil {
+			t := strings.TrimSpace(string(b))
+			if t != "" {
+				*token = t
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "读取 token 文件失败: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	if *server == "" || *token == "" {
-		fmt.Fprintln(os.Stderr, "用法: hanyuxin-agent -s ws://<面板IP>:<端口> -t <token> [-name <节点名>] [-ca-pin <指纹>]")
+		fmt.Fprintln(os.Stderr, "用法: hanyuxin-agent -s ws://<面板IP>:<端口> -t <token> [-name <节点名>] [-ca-pin <指纹>]（或 -token-file <路径> 替代 -t）")
 		os.Exit(1)
 	}
 	nodeName := *name

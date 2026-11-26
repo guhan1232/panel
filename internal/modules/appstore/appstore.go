@@ -2086,6 +2086,9 @@ func (m *Module) install(c *gin.Context) {
 		Version string            `json:"version"`
 		Mirror  string            `json:"mirror"`
 		Params  map[string]string `json:"params"`
+		// G5：防火墙自动放行改为安装时可选。缺省 false = 不自动放行公网入站
+		// （仅本机回环可达）；勾选后由 ufw/firewalld 放行映射的宿主端口
+		OpenFirewall bool `json:"open_firewall"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
@@ -2204,10 +2207,14 @@ func (m *Module) install(c *gin.Context) {
 		}
 	}
 	row.Version = req.Version
-	// 安装成功后自动放行端口（ufw/firewalld；数据库类应用跳过，云服务器安全组需自行放行）
-	if opened, tool := autoOpenAppPorts(tpl.Key, tpl.Kind, p, scriptInfo, composeYAML); len(opened) > 0 {
-		row.OpenPorts = strings.Join(opened, ",")
-		status += "；已自动放行端口 " + strings.Join(opened, ", ") + "（" + tool + "）"
+	// 防火墙放行改为可选（G5）：默认不自动放行公网入站，安装时显式勾选才执行
+	if req.OpenFirewall {
+		if opened, tool := autoOpenAppPorts(tpl.Key, tpl.Kind, p, scriptInfo, composeYAML); len(opened) > 0 {
+			row.OpenPorts = strings.Join(opened, ",")
+			status += "；已自动放行端口 " + strings.Join(opened, ", ") + "（" + tool + "）"
+		}
+	} else {
+		status += "；未自动放行防火墙端口（如需公网访问请在安装时勾选，或手动在防火墙放行）"
 	}
 	if err := m.db.Create(&row).Error; err != nil {
 		core.Err(c, 500, err.Error())

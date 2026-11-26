@@ -276,6 +276,9 @@
             </a-select>
             <div class="hint">版本清单来自官方源和镜像目录，与面板运行在 Windows 还是 Linux 无关。</div>
           </a-form-item>
+          <a-form-item style="margin-bottom: 0">
+            <a-checkbox v-model:checked="openFw">在防火墙放行该应用的端口（默认仅本机回环可达；云服务器另需在安全组放行）</a-checkbox>
+          </a-form-item>
         </div>
         <div class="wm-form-sec" v-if="cur?.kind === 'native'">
           <div class="wm-form-sec__title">下载与安装</div>
@@ -863,17 +866,27 @@ function sourceDisabled(id: string) {
   return false
 }
 
+// G5：安装时是否在防火墙放行端口（默认不勾选——仅本机回环可达，公网访问需显式放行）
+const openFw = ref(false)
+
 async function deploy() {
   if (!instName.value) {
     ElMessage.warning('请填写实例名称')
     return
   }
+  // E3：脚本以 root 执行，安装前强制二次确认（内容可在脚本页核对）
+  if (cur.value.kind === 'script') {
+    try {
+      await ElMessageBox.confirm('脚本将以 root 权限执行。请确认脚本来源可信（仅允许 HTTPS 地址、内容已在脚本页核对），继续安装？', '脚本执行确认', { type: 'warning' })
+    } catch { return }
+  }
   deploying.value = true
   try {
     // package 走系统镜像源（可指定源内版本 pin 安装），无下载源选择
+    // G5：防火墙放行改为安装时可选（默认不自动放行公网入站）
     const payload = cur.value.kind === 'package'
-      ? { app_key: cur.value.key, name: instName.value, version: instVer.value, params: { ...instParams } }
-      : { app_key: cur.value.key, name: instName.value, version: instVer.value, mirror: instSource.value, params: { ...instParams } }
+      ? { app_key: cur.value.key, name: instName.value, version: instVer.value, params: { ...instParams }, open_firewall: openFw.value }
+      : { app_key: cur.value.key, name: instName.value, version: instVer.value, mirror: instSource.value, params: { ...instParams }, open_firewall: openFw.value }
     const d: any = await api.post('/apps', payload, { timeout: 1900000 })
     ElMessage.success(d?.status || '安装完成')
     dlg.value = false

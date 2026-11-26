@@ -7,7 +7,9 @@
 package auth
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -28,16 +30,53 @@ type bindDevice struct {
 	SessionToken string    `json:"session_token"` // 绑定会话令牌（新设备顶替时吊销）
 }
 
+// bindKeyRec 绑定密钥记录（B13）：只存哈希，带生成时间与最近使用时间，
+// 有效期 90 天——过期后须重新生成（长期有效的管理员凭据风险过高）。
+type bindKeyRec struct {
+	KeyHash   string    `json:"key_hash,omitempty"` // SHA-256 hex
+	Legacy    string    `json:"legacy_key,omitempty"` // 旧明文密钥（兼容读取，成功使用后升级为哈希）
+	CreatedAt time.Time `json:"created_at"`
+	LastUsed  time.Time `json:"last_used,omitempty"`
+}
+
 const (
-	kBindKey    = "app_bind_key"    // 绑定密钥（64 hex，空=未生成/未启用）
+	kBindKey    = "app_bind_key"    // 绑定密钥记录（JSON，空=未生成/未启用）
 	kBindDevice = "app_bind_device" // 绑定设备 JSON
+
+	bindKeyTTL = 90 * 24 * time.Hour // 绑定密钥有效期
 )
+
+// parseBindKey 解析 kBindKey 存储值（哈希结构 / 旧明文 hex 兼容）。
+func parseBindKey(raw string) *bindKeyRec {
+	if raw == "" {
+		return nil
+	}
+	rec := &bindKeyRec{}
+	if json.Unmarshal([]byte(raw), rec) == nil && (rec.KeyHash != "" || rec.Legacy != "") {
+		return rec
+	}
+	// 旧格式：明文 64hex。CreatedAt 未知，从本版本起算宽限期
+	return &bindKeyRec{Legacy: raw, CreatedAt: time.Now()}
+}
+
+// bindMatchKey 恒定时间校验输入密钥；返回是否匹配。
+func (rec *bindKeyRec) bindMatchKey(input string) bool {
+	if rec.KeyHash != "" {
+		sum := sha256.Sum256([]byte(input))
+		return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(rec.KeyHash)) == 1
+	}
+	if rec.Legacy != "" {
+		return subtle.ConstantTimeCompare([]byte(input), []byte(rec.Legacy)) == 1
+	}
+	return false
+}
 
 // bindRate 绑定登录限频（IP 级滑动窗口，防密钥爆破；与扫码限频器同实现）。
 var bindRate = newQRStore()
 
 // bindGenerate POST /auth/bind/generate（仅 admin）：生成/重新生成绑定密钥。
-// 重新生成 = 旧密钥作废 + 旧绑定设备解绑（吊销其会话）。
+// 重新生成 = 旧密钥作废 + 旧绑定设备解绑（吊销其会话）。密钥仅生成时展示一次，
+// 服务端只存 SHA-256（B13）。
 func (s *Service) bindGenerate(c *gin.Context) {
 	if c.GetString("role") != "admin" {
 		core.Err(c, 403, "仅管理员可生成绑定密钥")
@@ -51,7 +90,9 @@ func (s *Service) bindGenerate(c *gin.Context) {
 			s.db.Table("sessions").Where("token = ?", dev.SessionToken).Delete(nil)
 		}
 	}
-	if err := core.SetSetting(s.db, kBindKey, key); err != nil {
+	sum := sha256.Sum256([]byte(key))
+	rec, _ := json.Marshal(bindKeyRec{KeyHash: hex.EncodeToString(sum[:]), CreatedAt: time.Now()})
+	if err := core.SetSetting(s.db, kBindKey, string(rec)); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
@@ -59,12 +100,23 @@ func (s *Service) bindGenerate(c *gin.Context) {
 	newDev, _ := json.Marshal(bindDevice{UID: uid, BoundAt: time.Now()})
 	core.SetSetting(s.db, kBindDevice, string(newDev))
 	slog.Info("绑定密钥已生成", "uid", uid, "ip", c.ClientIP())
-	core.OK(c, gin.H{"key": key})
+	core.OK(c, gin.H{"key": key, "expires_at": time.Now().Add(bindKeyTTL).Format("2006-01-02 15:04")})
 }
 
 // bindStatus GET /auth/bind/status（登录态）：绑定状态（Web 弹窗轮询感知绑定完成）。
 func (s *Service) bindStatus(c *gin.Context) {
 	out := gin.H{"enabled": core.GetSetting(s.db, kBindKey) != "", "bound": false}
+	if rec := parseBindKey(core.GetSetting(s.db, kBindKey)); rec != nil {
+		expired := time.Since(rec.CreatedAt) > bindKeyTTL
+		out["expired"] = expired
+		if !rec.CreatedAt.IsZero() {
+			out["created_at"] = rec.CreatedAt.Format("2006-01-02 15:04")
+			out["expires_at"] = rec.CreatedAt.Add(bindKeyTTL).Format("2006-01-02 15:04")
+		}
+		if !rec.LastUsed.IsZero() {
+			out["last_used"] = rec.LastUsed.Format("2006-01-02 15:04")
+		}
+	}
 	if raw := core.GetSetting(s.db, kBindDevice); raw != "" {
 		var dev bindDevice
 		if json.Unmarshal([]byte(raw), &dev) == nil {
@@ -119,14 +171,32 @@ func (s *Service) bindLogin(c *gin.Context) {
 		return
 	}
 	key := core.GetSetting(s.db, kBindKey)
-	if key == "" {
+	rec := parseBindKey(key)
+	if rec == nil {
 		core.Err(c, 404, "面板尚未生成绑定密钥（请在 Web 端系统设置生成）")
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(key), []byte(strings.TrimSpace(req.BindKey))) != 1 {
+	// B13：有效期校验（90 天），过期须重新生成
+	if time.Since(rec.CreatedAt) > bindKeyTTL {
+		core.Err(c, 401, "绑定密钥已过期（有效期 90 天），请在 Web 端重新生成")
+		return
+	}
+	input := strings.TrimSpace(req.BindKey)
+	if !rec.bindMatchKey(input) {
 		slog.Warn("绑定密钥校验失败", "ip", ip)
 		core.Err(c, 401, "绑定密钥错误")
 		return
+	}
+	// 旧明文记录就地升级为哈希存储
+	if rec.Legacy != "" {
+		sum := sha256.Sum256([]byte(input))
+		upgraded, _ := json.Marshal(bindKeyRec{KeyHash: hex.EncodeToString(sum[:]), CreatedAt: rec.CreatedAt, LastUsed: time.Now()})
+		core.SetSetting(s.db, kBindKey, string(upgraded))
+	} else {
+		rec.LastUsed = time.Now()
+		if updated, err := json.Marshal(rec); err == nil {
+			core.SetSetting(s.db, kBindKey, string(updated))
+		}
 	}
 	var dev bindDevice
 	if raw := core.GetSetting(s.db, kBindDevice); raw != "" {

@@ -4,9 +4,13 @@
 package node
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +23,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/sshfp"
 )
 
 const (
@@ -175,6 +180,7 @@ func (m *Module) sshInstall(c *gin.Context) {
 	}
 
 	// SSH 认证（凭据即用即弃，不落库不记日志）
+	sshfp.EnsureTable(m.db) // B3：TOFU 指纹表
 	var auths []gossh.AuthMethod
 	if req.AuthType == "key" {
 		var signer gossh.Signer
@@ -194,8 +200,9 @@ func (m *Module) sshInstall(c *gin.Context) {
 	cfg := &gossh.ClientConfig{
 		User: req.User,
 		Auth: auths,
-		// 首次接入无法预知目标机 hostkey；SSH 通道本身已加密，接受任意指纹
-		HostKeyCallback: gossh.InsecureIgnoreHostKey(),
+		// B3：TOFU——首次接入记录主机指纹（ssh_host_fps 表），之后不一致即拒绝，
+		// 防止口令/私钥在中间人面前泄露；主机重装后在节点页重置指纹
+		HostKeyCallback: sshfp.Callback(m.db, req.Host, req.Port),
 		Timeout:         15 * time.Second,
 	}
 	client, err := gossh.Dial("tcp", req.Host+":"+strconv.Itoa(req.Port), cfg)
@@ -262,14 +269,35 @@ func (m *Module) sshInstall(c *gin.Context) {
 			core.Err(c, 500, fmt.Sprintf("下载 Agent 失败(exit %d)：面板同目录未找到 hanyuxin-agent，且目标机无法从 %s 下载\n%s", code, dlURL, strings.TrimSpace(out)))
 			return
 		}
+		// E5：面板预取同一 URL 计算 SHA256，对远端落盘文件校验（防篡改/损坏）；
+		// 面板自身预取失败时跳过校验并告警（不阻断安装）
+		if want := sha256OfURL(dlURL); want != "" {
+			if out, code, err := sshRun(client, 20*time.Second, "sha256sum "+agentInstallBin); err == nil && code == 0 {
+				if f := strings.Fields(strings.TrimSpace(out)); len(f) >= 1 && !strings.EqualFold(f[0], want) {
+					core.Err(c, 500, fmt.Sprintf("Agent 下载校验失败：期望 SHA256 %s，实际 %s（来源 %s）。文件可能被篡改，请检查下载源", want, f[0], dlURL))
+					return
+				}
+			} else {
+				slog.Warn("远端 sha256sum 不可用，跳过 Agent 哈希校验", "host", req.Host)
+			}
+		} else {
+			slog.Warn("面板预取 agent 失败，跳过哈希校验", "url", dlURL)
+		}
 	}
 	if _, code, err := sshRun(client, 30*time.Second, "chmod 755 "+agentInstallBin); err != nil || code != 0 {
 		core.Err(c, 500, "chmod 失败")
 		return
 	}
 
-	// 5. 注册服务：systemd 优先，nohup 兜底
-	launch := agentInstallBin + " -s " + req.Server + " -t " + core.GetSetting(m.db, core.KNodeToken) + " -name " + req.Name
+	// 5. 注册服务：systemd 优先，nohup 兜底。
+	// token 写入 0600 文件（agent --token-file 读取），不再出现在 unit/ps 命令行
+	tokenFile := agentInstallDir + "/.token"
+	tokenB64 := base64.StdEncoding.EncodeToString([]byte(core.GetSetting(m.db, core.KNodeToken)))
+	if _, code, err := sshRun(client, 15*time.Second, "echo "+tokenB64+" | base64 -d > "+tokenFile+" && chmod 600 "+tokenFile); err != nil || code != 0 {
+		core.Err(c, 500, "写入 token 文件失败")
+		return
+	}
+	launch := agentInstallBin + " -s " + req.Server + " -token-file " + tokenFile + " -name " + req.Name
 	hasSystemd := false
 	if _, _, err := sshRun(client, 15*time.Second, "command -v systemctl"); err == nil {
 		hasSystemd = true
@@ -313,4 +341,23 @@ func (m *Module) sshInstall(c *gin.Context) {
 		return
 	}
 	core.OK(c, gin.H{"node_id": node.ID, "name": node.Name, "arch": arch, "systemd": hasSystemd})
+}
+
+// sha256OfURL 预取 URL 内容并计算 SHA256（E5：agent 下载校验）。
+// 失败返回空串，由调用方决定跳过或拒绝。
+func sha256OfURL(u string) string {
+	client := &http.Client{Timeout: 10 * time.Minute}
+	resp, err := client.Get(u)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, resp.Body); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

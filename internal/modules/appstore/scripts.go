@@ -124,7 +124,8 @@ func (m *Module) customTemplate(name string) *Template {
 	}
 }
 
-// resolveScriptContent 模板 Script 字段：http(s) URL 则拉取（仓库托管），否则视为内嵌内容。
+// resolveScriptContent 模板 Script 字段：https URL 则拉取（仓库托管），否则视为内嵌内容。
+// E3：仅允许 HTTPS——脚本内容将以 root 执行，明文 HTTP 信道可被中间人注入命令；
 // 拉取结果做 HTML 检测：部分平台 raw 形式错误时返回网页而非脚本，防止把 HTML 当 bash 执行。
 func resolveScriptContent(s string) (string, error) {
 	s = strings.TrimSpace(s)
@@ -132,6 +133,9 @@ func resolveScriptContent(s string) (string, error) {
 		return "", fmt.Errorf("脚本内容为空")
 	}
 	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		if !strings.HasPrefix(s, "https://") {
+			return "", fmt.Errorf("脚本地址必须为 HTTPS（脚本将以 root 执行，明文 HTTP 信道可被篡改）: %s", s)
+		}
 		client := &http.Client{Timeout: 60 * time.Second}
 		resp, err := client.Get(s)
 		if err != nil {
@@ -383,6 +387,8 @@ func (m *Module) runCustomScript(c *gin.Context) {
 	var req struct {
 		Instance string            `json:"instance" binding:"required"`
 		Params   map[string]string `json:"params"`
+		// G5：防火墙自动放行改为可选（与 compose 安装一致）
+		OpenFirewall bool `json:"open_firewall"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
@@ -412,9 +418,11 @@ func (m *Module) runCustomScript(c *gin.Context) {
 	}
 	row := AppInst{Name: req.Instance, AppKey: tpl.Key, Kind: "script"}
 	row.LoginURL, row.LoginUser, row.LoginPass = info["URL"], info["USER"], info["PASS"]
-	if opened, tool := autoOpenAppPorts(tpl.Key, "script", p, info, ""); len(opened) > 0 {
-		row.OpenPorts = strings.Join(opened, ",")
-		status += "；已自动放行端口 " + strings.Join(opened, ", ") + "（" + tool + "）"
+	if req.OpenFirewall {
+		if opened, tool := autoOpenAppPorts(tpl.Key, "script", p, info, ""); len(opened) > 0 {
+			row.OpenPorts = strings.Join(opened, ",")
+			status += "；已自动放行端口 " + strings.Join(opened, ", ") + "（" + tool + "）"
+		}
 	}
 	if data, jerr := json.Marshal(p); jerr == nil {
 		row.Params = string(data)

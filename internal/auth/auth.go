@@ -560,8 +560,10 @@ func (s *Service) Middleware() gin.HandlerFunc {
 					c.Next()
 					return
 				}
-				// 工具内部调用必须同时满足：本机回环 + MCP Server 专属标记（外部即使从本机发起也不带此标记）
-				if !mcpEndpoint && isLoopback(c) && c.GetHeader("X-MCP-Loopback") == "1" && !s.mcpTokenDenied(c, mrec) {
+				// 工具内部调用必须同时满足：本机回环 + 进程级随机标记（B9：外部即使从本机
+				// 经反代发起，也无法伪造该随机值）。恒定时间比较防时序侧信道
+				if !mcpEndpoint && isLoopback(c) && subtle.ConstantTimeCompare(
+					[]byte(c.GetHeader("X-MCP-Loopback")), []byte(core.LoopbackSecret())) == 1 && !s.mcpTokenDenied(c, mrec) {
 					c.Set("user", "mcp")
 					c.Set("uid", uint(0))
 					c.Set("role", string(RoleAdmin))

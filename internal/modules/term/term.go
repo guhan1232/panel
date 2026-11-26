@@ -134,7 +134,7 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 			h.Name = h.Host
 		}
 		hostName = h.Name
-		cli, err = sshDial(&h, cols, rows)
+		cli, err = sshDial(db, &h, cols, rows)
 	} else {
 		// 等待首条凭据消息
 		var m wsMsg
@@ -142,7 +142,7 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 			return
 		}
 		hostName = m.Host
-		cli, err = dialQuick(m, cols, rows)
+		cli, err = dialQuick(db, m, cols, rows)
 	}
 	if err != nil {
 		_ = w.writeJSON(wsMsg{Type: "exit", Data: "SSH 连接失败: " + err.Error()})
@@ -232,7 +232,8 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 }
 
 // dialQuick 临时快速连接（凭据仅在内存中短暂使用，不落库）。
-func dialQuick(m wsMsg, cols, rows uint16) (*SSHSession, error) {
+// B3：快速连接同样走 TOFU 指纹校验（按 host:port 维度持久化，重连陌生主机即告警）。
+func dialQuick(db *gorm.DB, m wsMsg, cols, rows uint16) (*SSHSession, error) {
 	h := &SSHHost{
 		Host: m.Host, Port: m.Port, Username: m.Username,
 		AuthType: m.AuthType, Password: encrypt(m.Password),
@@ -241,7 +242,7 @@ func dialQuick(m wsMsg, cols, rows uint16) (*SSHSession, error) {
 	if h.Port <= 0 {
 		h.Port = 22
 	}
-	return sshDial(h, cols, rows)
+	return sshDial(db, h, cols, rows)
 }
 
 // lineRecorder 逐行记录终端输入（回车触发落库，剥离 ANSI 转义）。

@@ -587,8 +587,9 @@ func (m *Module) loop(auth, cookie, method, path string, body any) (int, string,
 		return 0, "", err
 	}
 	req.Header.Set("Authorization", auth)
-	// 标记 MCP 工具内部调用：鉴权中间件仅对本机回环 + 此标记放行 MCP Token 直调面板 API
-	req.Header.Set("X-MCP-Loopback", "1")
+	// 标记 MCP 工具内部调用：鉴权中间件仅对本机回环 + 进程级随机标记放行
+	// MCP Token 直调面板 API（B9：固定值会被同机反代后的外部请求伪造）
+	req.Header.Set("X-MCP-Loopback", core.LoopbackSecret())
 	if cookie != "" {
 		req.Header.Set("Cookie", cookie)
 	}

@@ -74,19 +74,46 @@ if [[ -n "$BIN_ARG" ]]; then
   cp -f "$BIN_ARG" "$INSTALL_DIR/hanyuxin.tmp"
 else
   log "从仓库获取面板二进制（$ARTIFACT）..."
+  # E4：清单解析改用 python3/jq（grep/sed 解析脆弱且易受恶意清单内容影响）；
+  # 解析失败降级为仓库直链。清单 sha256 为空时强制改走本地校验（ELF 头 + 体积下限）并告警。
   MANIFEST="$(curl -fsSL "$REPO/-/raw/main/upgrade.json" 2>/dev/null || true)"
-  BIN_URL="$(echo "$MANIFEST" | tr ',' '\n' | grep '"binary_url"' | head -1 | sed 's/.*: *"\(.*\)".*/\1/' || true)"
-  BIN_SHA="$(echo "$MANIFEST" | tr ',' '\n' | grep '"sha256"' | head -1 | sed 's/.*: *"\(.*\)".*/\1/' || true)"
-  if [[ -z "$BIN_URL" ]]; then
+  BIN_URL="" ; BIN_SHA=""
+  if [[ -n "$MANIFEST" ]]; then
+    if command -v python3 >/dev/null 2>&1; then
+      BIN_URL="$(printf '%s' "$MANIFEST" | python3 -c 'import json,sys
+try:
+  m=json.load(sys.stdin)
+  print(str(m.get("binary_url") or ""))
+except Exception: print("")' 2>/dev/null || true)"
+      BIN_SHA="$(printf '%s' "$MANIFEST" | python3 -c 'import json,sys
+try:
+  m=json.load(sys.stdin)
+  print(str(m.get("sha256") or ""))
+except Exception: print("")' 2>/dev/null || true)"
+    elif command -v jq >/dev/null 2>&1; then
+      BIN_URL="$(printf '%s' "$MANIFEST" | jq -r '.binary_url // ""' 2>/dev/null || true)"
+      BIN_SHA="$(printf '%s' "$MANIFEST" | jq -r '.sha256 // ""' 2>/dev/null || true)"
+    else
+      log "未检测到 python3/jq，跳过清单解析（改用仓库直链）"
+    fi
+  fi
+  # 清单地址不匹配当前架构时回退直链（清单默认 amd64）
+  if [[ -z "$BIN_URL" || "$BIN_URL" != *"$ARTIFACT" ]]; then
     BIN_URL="$REPO/-/raw/main/release/$ARTIFACT"
   fi
   curl -fL --retry 3 --retry-delay 2 -o "$INSTALL_DIR/hanyuxin.tmp" "$BIN_URL" || die "二进制下载失败: $BIN_URL"
   # 校验是 ELF 而非 HTML 错误页
   head -c 4 "$INSTALL_DIR/hanyuxin.tmp" | grep -q "ELF" || die "下载内容不是有效的 ELF 二进制（检查仓库 release 是否已上传）"
-  # 清单带 sha256 时校验完整性
+  # E4：SHA256 校验强制——清单有哈希则比对；清单缺哈希（sha256 为空）时明确告警，
+  # 降级为体积下限检查（<10MB 判定无效），不再静默通过
   if [[ -n "$BIN_SHA" ]] && command -v sha256sum >/dev/null; then
     echo "$BIN_SHA  $INSTALL_DIR/hanyuxin.tmp" | sha256sum -c - >/dev/null 2>&1 || die "SHA256 校验失败（下载不完整或被篡改）"
     ok "SHA256 校验通过"
+  elif [[ -z "$BIN_SHA" ]]; then
+    log "警告：升级清单未提供 sha256，完整性校验降级（仅 ELF 头与体积检查）——建议在清单中补充 sha256"
+    MINSIZE=10485760
+    ACTUAL=$(stat -c%s "$INSTALL_DIR/hanyuxin.tmp" 2>/dev/null || wc -c < "$INSTALL_DIR/hanyuxin.tmp")
+    [[ "$ACTUAL" -ge "$MINSIZE" ]] || die "下载体积 ${ACTUAL}B 低于有效二进制下限（${MINSIZE}B），疑似错误内容"
   fi
   # 升级模式：备份旧二进制（失败可一键回滚）
   if [[ "$UPGRADE" == "1" && -f "$INSTALL_DIR/hanyuxin" ]]; then

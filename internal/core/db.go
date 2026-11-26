@@ -1,8 +1,11 @@
 package core
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -49,6 +52,24 @@ func GetSetting(db *gorm.DB, key string) string {
 		return ""
 	}
 	return s.Value
+}
+
+// loopbackSecret MCP 工具内部回环调用的进程级随机标记（B9）。
+// 固定值 "1" 会被同机反向代理后的外部请求伪造（所有请求来源都是 127.0.0.1）；
+// 改为每次启动随机生成，仅进程内可见，外部无法猜出。
+var (
+	loopbackOnce   sync.Once
+	loopbackSecret string
+)
+
+// LoopbackSecret 返回进程级随机回环标记（首次调用时生成，生命周期内不变）。
+func LoopbackSecret() string {
+	loopbackOnce.Do(func() {
+		b := make([]byte, 32)
+		_, _ = rand.Read(b)
+		loopbackSecret = hex.EncodeToString(b)
+	})
+	return loopbackSecret
 }
 
 // SetSetting 写入一个 KV 配置。

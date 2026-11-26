@@ -11,6 +11,17 @@ export default defineConfig({
     proxy: { '/api': { target: panelTarget, changeOrigin: true, secure: false, ws: true } }
   },
   build: {
-    chunkSizeWarningLimit: 2000
+    // D6：公共依赖拆分——组件库/框架/图表/终端各自成 chunk，
+    // 登录页无需下载 echarts/xterm；告警阈值恢复默认 500
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-vue': ['vue', 'vue-router', 'pinia'],
+          'vendor-antd': ['ant-design-vue'],
+          'vendor-echarts': ['echarts'],
+          'vendor-xterm': ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-clipboard']
+        }
+      }
+    }
   }
 })

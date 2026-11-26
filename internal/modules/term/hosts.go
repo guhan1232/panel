@@ -20,6 +20,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/config"
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/sshfp"
 )
 
 // SSHHost SSH 主机收藏（云端记忆）。凭据 AES-GCM 加密落库。
@@ -126,7 +127,30 @@ func RegisterHosts(api gin.IRouter, db *gorm.DB, cfg *config.Config) {
 	if err := db.AutoMigrate(&SSHHost{}); err != nil {
 		slog.Warn("SSH 主机表迁移失败", "err", err)
 	}
+	sshfp.EnsureTable(db) // B3：TOFU 指纹表
 	g := api.Group("/term/hosts")
+	// 指纹查询与重置（主机重装/换钥后手动重新信任）
+	g.GET("/:id/fingerprint", func(c *gin.Context) {
+		var h SSHHost
+		if err := db.First(&h, c.Param("id")).Error; err != nil {
+			core.Err(c, 404, "主机不存在")
+			return
+		}
+		core.OK(c, gin.H{"host": h.Host, "port": h.Port, "fingerprint": sshfp.Get(db, h.Host, h.Port)})
+	})
+	g.DELETE("/:id/fingerprint", func(c *gin.Context) {
+		var h SSHHost
+		if err := db.First(&h, c.Param("id")).Error; err != nil {
+			core.Err(c, 404, "主机不存在")
+			return
+		}
+		if err := sshfp.Reset(db, h.Host, h.Port); err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
+		slog.Info("SSH 主机指纹已重置", "host", h.Host, "port", h.Port, "by", c.GetString("user"))
+		core.OK(c, gin.H{"ok": true})
+	})
 	g.GET("", func(c *gin.Context) {
 		var list []SSHHost
 		db.Order("sort ASC, id ASC").Find(&list)
@@ -256,7 +280,8 @@ func (s *SSHSession) Resize(cols, rows uint16) error {
 }
 
 // sshDial 建立 SSH 连接并申请 PTY，管道接好输出/输入。
-func sshDial(h *SSHHost, cols, rows uint16) (*SSHSession, error) {
+// B3：hostkey 采用 TOFU 校验（首次连接记录指纹，之后不一致拒绝）。
+func sshDial(db *gorm.DB, h *SSHHost, cols, rows uint16) (*SSHSession, error) {
 	var auth ssh.AuthMethod
 	switch h.AuthType {
 	case "key":
@@ -276,7 +301,7 @@ func sshDial(h *SSHHost, cols, rows uint16) (*SSHSession, error) {
 	cfg := &ssh.ClientConfig{
 		User:            h.Username,
 		Auth:            []ssh.AuthMethod{auth},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // TODO: known_hosts 校验
+		HostKeyCallback: sshfp.Callback(db, h.Host, h.Port),
 		Timeout:         12 * time.Second,
 	}
 	cli, err := ssh.Dial("tcp", fmt.Sprintf("%s:%d", h.Host, h.Port), cfg)

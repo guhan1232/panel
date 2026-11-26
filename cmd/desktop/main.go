@@ -18,6 +18,8 @@
 package main
 
 import (
+	crand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -45,18 +47,22 @@ func main() {
 	autotest := hasFlag("--autotest")
 	st := store.Load(dataDir)
 
-	// 本地服务：仅监听 127.0.0.1 随机端口
+	// 本地服务：仅监听 127.0.0.1 随机端口；启动生成随机令牌（B8：/fs/*、/ws/ssh/*
+	// 要求携带，配合 Host/Origin 校验防恶意网页跨站借用本地服务）
+	localToken := randomToken32()
 	srv := &local.Server{
 		Store:       st,
 		Autotest:    autotest,
 		AutologPath: filepath.Join(dataDir, "autotest.log"),
+		Token:       localToken,
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		log.Fatal(err)
 	}
+	srv.Port = ln.Addr().(*net.TCPAddr).Port
 	go func() { _ = http.Serve(ln, srv.Handler()) }()
-	mgrOrigin := fmt.Sprintf("http://127.0.0.1:%d", ln.Addr().(*net.TCPAddr).Port)
+	mgrOrigin := fmt.Sprintf("http://127.0.0.1:%d", srv.Port)
 
 	// WebView2：独立用户数据目录（登录会话持久化）
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
@@ -105,12 +111,22 @@ func main() {
 }
 
 func hasFlag(name string) bool {
-	for _, a := range os.Args[1:] {
+	for i, a := range os.Args[1:] {
 		if a == name {
 			return true
 		}
+		_ = i
 	}
 	return false
+}
+
+// randomToken32 生成 64 位 hex 随机令牌（本地服务鉴权用）。
+func randomToken32() string {
+	b := make([]byte, 32)
+	if _, err := crand.Read(b); err != nil {
+		log.Fatal("生成本地令牌失败: ", err)
+	}
+	return hex.EncodeToString(b)
 }
 
 // flagValue 取 "--name value" 形式的旗标值（无则空串）。
