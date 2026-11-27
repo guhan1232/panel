@@ -1,6 +1,9 @@
 # 构建产物
 bin/
 *.exe
+# 发布二进制：走 CNB Release 附件分发（N8/#8：不再入库 git，停止历史膨胀；
+# 本地文件保留，upgrade-manifest.json 仍随仓库提交供 install.sh/面板升级用）
+release/hanyuxin-linux-*
 
 # 前端依赖（web/dist 为嵌入产物，随仓库提交）
 web/node_modules/
