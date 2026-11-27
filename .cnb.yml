@@ -107,20 +107,26 @@ azapp:
           script: |
             VER=$(cat /workspace/dist/VERSION)
             APK=/workspace/dist/hanyuxin-panel-$VER.apk
-            REL=$(curl -sf -H "Authorization: Bearer $PANEL_API_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/tags/app-release")
+            # eclipse-temurin 精简镜像默认无 curl：缺则安装（历史上上传静默失败、阶段仍绿即此根因）
+            command -v curl >/dev/null 2>&1 || { apt-get update -qq >/dev/null; apt-get install -y -qq curl >/dev/null; }
+            command -v curl >/dev/null 2>&1 || { echo "❌ curl 安装失败"; exit 1; }
+            ls -lh "$APK" /workspace/dist/VERSION.json
+            REL=$(curl -sf -H "Authorization: Bearer $PANEL_API_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/tags/app-release") || { echo "❌ 获取 Release 信息失败"; exit 1; }
             REL_ID=$(echo "$REL" | grep -o '"id":"[0-9]*"' | head -1 | grep -o '[0-9]*')
             echo "release id: $REL_ID"
+            [ -n "$REL_ID" ] || { echo "❌ 未解析到 Release id"; exit 1; }
             # APK + VERSION.json（含 sha256）两个附件都随 Release 分发
             for F in "$APK" /workspace/dist/VERSION.json; do
               NAME=$(basename "$F")
               SIZE=$(stat -c%s "$F")
               UP=$(curl -sf -X POST -H "Authorization: Bearer $PANEL_API_TOKEN" -H "Accept: application/json" -H "Content-Type: application/json" \
                 -d "{\"asset_name\":\"$NAME\",\"size\":$SIZE,\"overwrite\":true}" \
-                "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/$REL_ID/asset-upload-url")
+                "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/$REL_ID/asset-upload-url") || { echo "❌ 获取上传直链失败: $NAME"; exit 1; }
               UPLOAD_URL=$(echo "$UP" | grep -o '"upload_url":"[^"]*"' | cut -d'"' -f4)
               VERIFY_URL=$(echo "$UP" | grep -o '"verify_url":"[^"]*"' | cut -d'"' -f4)
+              [ -n "$UPLOAD_URL" ] && [ -n "$VERIFY_URL" ] || { echo "❌ 上传直链解析失败: $NAME"; exit 1; }
               echo "upload url acquired: $NAME"
-              curl -sf -X PUT -T "$F" "$UPLOAD_URL"
-              curl -sf -X POST -H "Authorization: Bearer $PANEL_API_TOKEN" -H "Accept: application/json" "$VERIFY_URL"
+              curl -sf -X PUT -T "$F" "$UPLOAD_URL" || { echo "❌ 附件上传失败: $NAME"; exit 1; }
+              curl -sf -X POST -H "Authorization: Bearer $PANEL_API_TOKEN" -H "Accept: application/json" "$VERIFY_URL" || { echo "❌ 附件确认失败: $NAME"; exit 1; }
               echo "附件已上传并确认：$NAME"
-            done
+            done            done
