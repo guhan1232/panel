@@ -451,7 +451,7 @@ import {
   ToolOutlined,
   UserOutlined
 } from '@ant-design/icons-vue'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from '../antd-compat'
 import AppBindDialog from '../components/AppBindDialog.vue'
 import api from '../api'
