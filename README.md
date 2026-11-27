@@ -104,7 +104,7 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/raw/main/scripts/install.sh | bash
 - 安全：生物识别锁、自签证书 TOFU 指纹锁定、401 统一处理
 - **升级继承数据**：正式签名覆盖安装自动继承服务器列表/令牌/绑定关系；APP 内置检查更新（版本元数据由面板下发）
 
-构建：`app-android/` 目录（Gradle 8.10 + AGP 8.7 + Compose BOM 2024.10），`assembleRelease` 需根目录 `keystore.properties` 指向签名密钥。设计文档见 [docs/APP.md](docs/APP.md)。
+构建：**azapp 分支**（仓库根布局，Gradle 8.10 + AGP 8.7 + Compose BOM 2024.10），CNB 推送即出正式签名 APK（Release tag `app-release`）。设计文档见 [docs/APP.md](docs/APP.md)。
 
 ## 安全设计
 
@@ -139,7 +139,7 @@ make vet             # go vet 全量检查
 | internal/desktop | 客户端实现：store 数据层 / remote SSH-SFTP-FTP / local 本地服务 / ui 壳页面 |
 | internal/modules | 后端业务模块（网站/域名/数据库/运行时/商店/Docker/终端/计划任务/告警/文件/进程/节点/防火墙/证书/漏洞扫描/通知/审计/用户…） |
 | web/ | Vue3 前端（go:embed 嵌入） |
-| app-android/ | Android APP（Kotlin + Compose） |
+| azapp 分支 | Android APP（Kotlin + Compose，APP 主线，不在 main） |
 | scripts/ | install.sh（一键安装+轻量化）/ uninstall.sh / smoke.sh（冒烟） |
 | docs/ | 开发文档（API / MCP / SCRIPT-REPO / APP / DESKTOP） |
 | release/ | 发布产物与升级清单（CNB Release 附件） |
