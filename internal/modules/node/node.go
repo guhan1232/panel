@@ -414,6 +414,8 @@ func (m *Module) remove(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	m.db.Delete(&Node{}, id)
 	m.db.Where("node_id = ?", id).Delete(&NodeMetric{})
+	// D5 后续：删除节点时同时清理小时聚合指标（旧逻辑只清 NodeMetric，残留孤儿数据）
+	m.db.Where("node_id = ?", id).Delete(&NodeMetricHourly{})
 	core.OK(c, nil)
 }
 

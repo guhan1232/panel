@@ -703,6 +703,8 @@ async function checkUpgrade() {
 }
 
 const upgrading = ref(false)
+let settingAlive = true // N23：升级等待轮询不随卸载停止的修复
+onBeforeUnmount(() => { settingAlive = false })
 
 async function applyUpgrade() {
   try {
@@ -716,14 +718,15 @@ async function applyUpgrade() {
       sha256: upInfo.value.sha256 || '',
       encoding: upInfo.value.encoding || ''
     }, { timeout: 900000 })
-    // 面板正在替换重启：轮询恢复后自动刷新
+    // 面板正在替换重启：轮询恢复后自动刷新（silent：重启期间的失败不逐次弹窗）
     upApplying.value = false
     upgrading.value = true
     ElMessage.info('面板正在重启，恢复后自动刷新页面…')
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 40 && settingAlive; i++) {
       await new Promise(r => setTimeout(r, 3000))
+      if (!settingAlive) return
       try {
-        await api.get('/setting/brand')
+        await api.get('/setting/brand', { silent: true } as any)
         ElMessage.success('面板已升级至 v' + (upInfo.value.remote || '') + ' 并重启完成')
         setTimeout(() => location.reload(), 1200)
         return

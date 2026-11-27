@@ -1512,6 +1512,7 @@ func orStr(p map[string]string, key, def string) string {
 type Module struct {
 	db      *gorm.DB
 	dataDir string
+	srcMu   sync.Mutex // N27：源清单读-改-写串行化（后台刷新与增删改并发时后写覆盖先写）
 }
 
 func New(db *gorm.DB, dataDir string) *Module {
@@ -1537,7 +1538,7 @@ func (m *Module) Start() error {
 	return nil
 }
 
-func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
+func (m *Module) Register(api gin.IRouter, rw gin.IRouter, admin gin.IRouter) {
 	g := api.Group("/apps")
 	g.GET("/templates", m.listTemplates)
 	g.GET("/versions", m.listVersions)
@@ -1557,18 +1558,18 @@ func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	g.POST("/docker/containers/:name/reverse-proxy", m.containerReverseProxy)
 	g.GET("/docker/images", m.dockerImages)
 	g.POST("/docker/images/prune", m.dockerImagesPrune)
-	g.GET("/docker/compose", m.dockerComposeGet)
+	rw.GET("/apps/docker/compose", m.dockerComposeGet)
 	g.POST("/docker/compose", m.dockerComposeSave)
 	g.POST("/docker/compose-deploy", m.dockerComposeDeploy)
 	g.POST("/docker/compose/:name/upgrade", m.dockerComposeUpgrade)
 	g.GET("/docker/compose/:name/history", m.dockerUpgradeHistory)
 	g.POST("/docker/compose/:name/backup", m.appBackup)
 	g.GET("/docker/backups", m.appBackupList)
-	g.GET("/docker/backups/:file/download", m.appBackupDownload)
+	rw.GET("/apps/docker/backups/:file/download", m.appBackupDownload)
 	g.POST("/docker/backups/:file/upload", m.appBackupUpload)
 	g.POST("/docker/backups/:file/restore", m.appBackupRestore)
 	g.DELETE("/docker/backups/:file", m.appBackupDelete)
-	g.GET("/docker/credentials", m.dockerCredentials)
+	rw.GET("/apps/docker/credentials", m.dockerCredentials)
 	g.PUT("/docker/credentials", m.dockerCredentialUpdate)
 	g.GET("/docker/stats", dockerStats)
 	g.GET("/docker/mirrors", m.getMirrors)
@@ -1586,6 +1587,7 @@ func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	g.POST("/docker/pull", dockerPull)
 	g.POST("/docker/login", dockerLogin)
 	g.GET("", m.list)
+	rw.GET("/apps/:id/login", m.loginInfo)
 	g.POST("", m.install)
 	g.POST("/:id/start", m.start)
 	g.POST("/:id/stop", m.stop)
@@ -1599,7 +1601,7 @@ func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	g.POST("/sys-source/restore", sysSourceRestore)
 	m.registerSourceRoutes(g, admin)
 	admin.PUT("/apps/github-accel", m.setGithubAccel)
-	m.registerTunnelRoutes(g)
+	m.registerTunnelRoutes(g, rw)
 }
 
 // ---- Docker 镜像源（daemon.json）管理 ----
@@ -2027,9 +2029,32 @@ func (m *Module) list(c *gin.Context) {
 	items := make([]gin.H, 0, len(rows))
 	for _, r := range rows {
 		status := m.statusText(&r)
-		items = append(items, gin.H{"app": r, "status": status})
+		items = append(items, gin.H{"app": appView(&r), "status": status})
 	}
 	core.OK(c, items)
+}
+
+// appView N4：对外输出的应用实例视图——剔除 params（含安装参数与 preset 明文密码段）
+// 与 login_pass（脚本应用登录密码）；凭据经 GET /apps/:id/login（仅 operator/admin）按需取。
+func appView(r *AppInst) gin.H {
+	return gin.H{
+		"id": r.ID, "name": r.Name, "app_key": r.AppKey, "kind": r.Kind,
+		"tool": r.Tool, "binary": r.Binary, "pkgs": r.Pkgs,
+		"version": r.Version, "login_url": r.LoginURL, "login_user": r.LoginUser,
+		"open_ports": r.OpenPorts, "created_at": r.CreatedAt,
+	}
+}
+
+// loginInfo N4：按需返回应用登录信息（含明文密码）；路由挂在 operator/admin 组。
+func (m *Module) loginInfo(c *gin.Context) {
+	r, ok := m.loadInst(c)
+	if !ok {
+		return
+	}
+	core.OK(c, gin.H{
+		"id": r.ID, "name": r.Name,
+		"login_url": r.LoginURL, "login_user": r.LoginUser, "login_pass": r.LoginPass,
+	})
 }
 
 func (m *Module) statusText(r *AppInst) string {
@@ -2221,7 +2246,7 @@ func (m *Module) install(c *gin.Context) {
 		return
 	}
 	slog.Info("应用已部署", "app", req.AppKey, "name", req.Name, "kind", tpl.Kind)
-	core.OK(c, gin.H{"app": row, "status": status})
+	core.OK(c, gin.H{"app": appView(&row), "status": status})
 }
 
 // ---- compose 安装 ----
@@ -2309,9 +2334,19 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 		}
 	}
 	dir, _ := filepath.Abs(m.nativeDir(name))
+	// N6：目录已存在（升级/重装路径）时失败不得整目录 RemoveAll——否则下载失败或服务
+	// 未进 active 就会抹掉正在运行的二进制与数据，单元文件仍指向已删路径。
+	nativeExisted := false
+	if fi, serr := os.Stat(dir); serr == nil && fi.IsDir() {
+		nativeExisted = true
+	}
 	_ = os.MkdirAll(dir, 0o755)
 	fail := func(err error) error {
-		_ = os.RemoveAll(dir)
+		if !nativeExisted {
+			_ = os.RemoveAll(dir)
+		} else {
+			_ = os.Remove(filepath.Join(dir, "download.tmp"))
+		}
 		return err
 	}
 

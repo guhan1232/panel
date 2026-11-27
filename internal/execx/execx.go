@@ -7,9 +7,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -51,12 +53,29 @@ func (w *limitedWriter) String() string {
 }
 
 // cmdSecretRe 命令行中的口令/密钥参数（日志落盘前掩码，复用 B1 的脱敏思路）。
+// N11：补充 -p 值（mysql/docker login）与 --data 形态；并修复旧替换式 $1*** 把值
+// 保留在 $1 内（命令行里口令仍然明文落盘）的问题。
 var cmdSecretRe = regexp.MustCompile(
-	`(?i)((?:--?(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key)[= ]|MYSQL_PWD=|PGPASSWORD=|REDISPASSWORD=)\S*)`)
+	`(?i)--?(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|data(?:-raw|-binary|-urlencode)?|form)(?:[= ][^\s]*)?|MYSQL_PWD=[^\s]*|PGPASSWORD=[^\s]*|REDIS_PASSWORD=[^\s]*|-p(?:[ ]?[^\s:]+)(?:\s|$)`)
 
-// maskCmdline 命令行与输出日志脱敏：口令/密钥参数打码。
+// maskCmdline 命令行与输出日志脱敏：口令/密钥参数打码（仅保留 flag，值不落盘）。
 func maskCmdline(s string) string {
-	return cmdSecretRe.ReplaceAllString(s, "$1***")
+	return cmdSecretRe.ReplaceAllStringFunc(s, maskSecretToken)
+}
+
+func maskSecretToken(m string) string {
+	// 空格分隔形态优先判定（--flag value）：值内也可能含 '='，先找空格才能把整段值隐藏
+	if i := strings.IndexByte(m, ' '); i >= 0 && i+1 < len(m) {
+		return m[:i+1] + "***"
+	}
+	// --flag=value / MYSQL_PWD=v：保留 flag，值打码
+	if i := strings.IndexByte(m, '='); i >= 0 && i+1 < len(m) {
+		return m[:i+1] + "***"
+	}
+	if strings.HasPrefix(m, "-p") && len(m) > 2 {
+		return "-p***"
+	}
+	return m // 仅 flag 自身（无值）原样保留
 }
 
 // RunContext 执行单个命令，返回合并输出、退出码与错误；ctx 控制超时/取消。
@@ -87,6 +106,36 @@ func RunContext(ctx context.Context, caller string, name string, args ...string)
 		slog.Info("命令执行", "caller", caller, "cmd", cmdline)
 	}
 	return out, code, err
+}
+
+// RunToFile 带超时的命令执行，stdout/stderr 直接写入文件（不经 64KB 内存上限，
+// N10：全量日志导出/软件清单等大输出场景）。返回退出码与错误；命令行日志仍脱敏。
+func RunToFile(caller string, timeout time.Duration, path, name string, args ...string) (int, error) {
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	setPgid(cmd) // 平台相关：unix 以独立进程组启动，超时时整组终止
+	cmd.WaitDelay = 5 * time.Second
+	f, err := os.Create(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	cmd.Stdout = f
+	cmd.Stderr = f
+	err = cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	}
+	slog.Info("命令执行（输出落盘）", "caller", caller, "cmd", maskCmdline(name+" "+fmt.Sprint(args)), "out", path)
+	if ctx.Err() != nil {
+		return code, ctx.Err()
+	}
+	return code, err
 }
 
 // Run 带超时的命令执行。

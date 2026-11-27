@@ -58,6 +58,15 @@ func addTarEntry(ctx context.Context, tw *tar.Writer, base, path string) error {
 		if info.IsDir() {
 			hdr.Name += "/"
 		}
+		// N5：符号链接记录真实目标，保证含软链的目录（如实例数据）可完整回包并安全还原
+		if info.Mode()&os.ModeSymlink != 0 {
+			link, lerr := os.Readlink(p)
+			if lerr != nil {
+				return lerr
+			}
+			hdr.Typeflag = tar.TypeSymlink
+			hdr.Linkname = filepath.ToSlash(link)
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}
@@ -159,6 +168,25 @@ func safeTarget(dest, name string) (string, error) {
 
 // UnTarGz 解压 tar.gz 到 dest 目录（拒绝符号链接/硬链接条目；总量与条目数受限）。
 func UnTarGz(src, dest string) error {
+	return extractTarGz(src, dest, linkPolicyReject)
+}
+
+// UnTarGzSafeLinks 解压 tar.gz 到 dest：与 UnTarGz 相同的边界校验（总量/条目数/路径复核），
+// 但对链接条目做安全还原（N5）——符号链接仅当目标为相对路径且解析后仍落在 dest 内时重建，
+// 否则跳过；硬链接仅当指向包内已解出的普通文件时按复制还原，否则跳过。
+// 用于备份恢复：含软链的实例目录不再必然解包失败。
+func UnTarGzSafeLinks(src, dest string) error {
+	return extractTarGz(src, dest, linkPolicySafe)
+}
+
+type linkPolicy int
+
+const (
+	linkPolicyReject linkPolicy = iota
+	linkPolicySafe
+)
+
+func extractTarGz(src, dest string, policy linkPolicy) error {
 	f, err := os.Open(src)
 	if err != nil {
 		return err
@@ -184,14 +212,19 @@ func UnTarGz(src, dest string) error {
 		if entries > maxExtractFiles {
 			return fmt.Errorf("条目数超过上限 %d，疑似压缩炸弹", maxExtractFiles)
 		}
-		// 拒绝链接条目：链接目标未校验，可指向 dest 之外形成穿越
-		switch hdr.Typeflag {
-		case tar.TypeSymlink, tar.TypeLink:
-			return fmt.Errorf("压缩包含符号链接/硬链接条目 %q，拒绝解压", hdr.Name)
-		}
 		target, err := safeTarget(dest, hdr.Name)
 		if err != nil {
 			return err
+		}
+		switch hdr.Typeflag {
+		case tar.TypeSymlink, tar.TypeLink:
+			if policy == linkPolicyReject {
+				return fmt.Errorf("压缩包含符号链接/硬链接条目 %q，拒绝解压", hdr.Name)
+			}
+			if err := restoreLinkEntry(dest, target, hdr); err != nil {
+				return err
+			}
+			continue
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
@@ -220,6 +253,58 @@ func UnTarGz(src, dest string) error {
 		}
 	}
 	return nil
+}
+
+// restoreLinkEntry 安全还原单个链接条目（仅 linkPolicySafe 路径调用）。
+func restoreLinkEntry(dest, target string, hdr *tar.Header) error {
+	if hdr.Typeflag == tar.TypeSymlink {
+		link := hdr.Linkname
+		if link == "" || filepath.IsAbs(link) || strings.HasPrefix(link, "\\") || filepath.VolumeName(link) != "" {
+			return nil // 绝对/空目标：跳过，不跟随
+		}
+		resolved := filepath.Clean(filepath.Join(filepath.Dir(target), link))
+		absDest, err := filepath.Abs(dest)
+		if err != nil {
+			return err
+		}
+		absResolved, err := filepath.Abs(resolved)
+		if err != nil {
+			return err
+		}
+		if absResolved != absDest && !strings.HasPrefix(absResolved, absDest+string(filepath.Separator)) {
+			return nil // 解析后越界：跳过
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		_ = os.Remove(target)
+		_ = os.Symlink(filepath.ToSlash(link), target) // 平台不支持或权限不足时跳过
+		return nil
+	}
+	// 硬链接：目标必须在包内且已解出为普通文件，按复制还原
+	linkTarget, err := safeTarget(dest, hdr.Linkname)
+	if err != nil {
+		return nil // 目标名越界：跳过
+	}
+	fi, err := os.Lstat(linkTarget)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(linkTarget)
+	if err != nil {
+		return nil
+	}
+	defer in.Close()
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, fi.Mode().Perm()|0o600)
+	if err != nil {
+		return nil
+	}
+	defer out.Close()
+	_, err = io.Copy(out, in)
+	return err
 }
 
 // UnZip 解压 zip 到 dest 目录（总量与条目数受限；写前复核路径边界）。

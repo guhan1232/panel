@@ -160,7 +160,7 @@ func main() {
 
 	// P1 模块
 	auditMod.Start()
-	auditMod.Register(protected)
+	auditMod.Register(protected, protectedAdmin)
 	notify.New(db).Register(protected)
 	objectstore.New(db).Register(protected)
 	firewall.Register(protected, cfg.Server.Listen, db)
@@ -200,7 +200,7 @@ func main() {
 	if err := appstoreMod.Start(); err != nil {
 		slog.Error("应用商店模块启动失败", "err", err)
 	}
-	appstoreMod.Register(protected, protectedAdmin)
+	appstoreMod.Register(protected, protectedRW, protectedAdmin)
 
 	// 安全中心：设备组件漏洞扫描（OSV 确定性匹配 + AI 分析补全）
 	vulnMod := vulnscan.New(db, cfg.DataDir)

@@ -62,6 +62,9 @@ import (
 
 var domainRe = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
+// domainDirRe 证书存储目录名（取自 DNSNames[0]）安全字符集（N28：拒绝 "/" 等路径字符）。
+var domainDirRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
+
 type certMeta struct {
 	Domains      []string  `json:"domains"`
 	Source       string    `json:"source"` // upload | acme
@@ -80,13 +83,14 @@ type certMeta struct {
 
 // Info 对外展示的证书信息。
 type Info struct {
-	Domain   string    `json:"domain"`
-	Domains  []string  `json:"domains"`
-	NotAfter time.Time `json:"not_after"`
-	DaysLeft int       `json:"days_left"`
-	Source   string    `json:"source"`
-	CertPath string    `json:"cert_path"` // 绝对路径（nginx 反代引用）
-	KeyPath  string    `json:"key_path"`
+	Domain    string    `json:"domain"`
+	Domains   []string  `json:"domains"`
+	NotBefore time.Time `json:"not_before"`
+	NotAfter  time.Time `json:"not_after"`
+	DaysLeft  int       `json:"days_left"`
+	Source    string    `json:"source"`
+	CertPath  string    `json:"cert_path"` // 绝对路径（nginx 反代引用）
+	KeyPath   string    `json:"key_path"`
 }
 
 type Module struct {
@@ -163,7 +167,7 @@ func (m *Module) scan() ([]Info, []certMeta) {
 		days := int(time.Until(leaf.NotAfter).Hours() / 24)
 		items = append(items, Info{
 			Domain: e.Name(), Domains: leaf.DNSNames,
-			NotAfter: leaf.NotAfter, DaysLeft: days, Source: meta.Source,
+			NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, DaysLeft: days, Source: meta.Source,
 			CertPath: absPath(filepath.Join(m.certsDir(), e.Name(), "fullchain.pem")),
 			KeyPath:  absPath(filepath.Join(m.certsDir(), e.Name(), "privkey.pem")),
 		})
@@ -565,16 +569,20 @@ func (m *Module) upload(c *gin.Context) {
 		return
 	}
 	var priv crypto.PrivateKey
-	switch {
-	case strings.Contains(keyBlock.Type, "EC PRIVATE KEY"):
-		priv, err = x509.ParseECPrivateKey(keyBlock.Bytes)
-	case strings.Contains(keyBlock.Type, "PRIVATE KEY"):
-		priv, err = x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
-		if err == nil {
-			priv, err = x509.ParsePKCS1PrivateKey(keyBlock.Bytes)
-		}
-	default: // RSA PRIVATE KEY
+	// N2：按 PEM 类型精确分派（旧逻辑用 Contains 且分支顺序反了："RSA PRIVATE KEY"
+	// 同样命中第二个 case，PKCS#8 失败后直接报错，default 永远不可达；PKCS#8 成功后
+	// 又被 PKCS#1 覆盖成错误，导致 RSA/PKCS#8 等主流格式全部解析失败）。
+	switch keyBlock.Type {
+	case "RSA PRIVATE KEY":
 		priv, err = x509.ParsePKCS1PrivateKey(keyBlock.Bytes)
+	case "EC PRIVATE KEY":
+		priv, err = x509.ParseECPrivateKey(keyBlock.Bytes)
+	default:
+		if strings.Contains(keyBlock.Type, "PRIVATE KEY") {
+			priv, err = x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
+		} else {
+			err = fmt.Errorf("不支持的私钥类型: %s", keyBlock.Type)
+		}
 	}
 	if err != nil {
 		core.Err(c, 400, "私钥解析失败: "+err.Error())
@@ -612,6 +620,12 @@ func (m *Module) upload(c *gin.Context) {
 		return
 	}
 	domain := leaf.DNSNames[0]
+	// N28：目录名取自 leaf.DNSNames[0]，x509 的 dNSName 可含 "/" 等字符，
+	// 未校验可在任意目录创建文件；限定为安全域名字符集。
+	if len(domain) > 253 || domainDirRe.FindStringSubmatch(domain) == nil {
+		core.Err(c, 400, "证书域名含非法字符，无法作为存储目录: "+domain)
+		return
+	}
 	dir, err := m.saveCert(domain, []byte(req.CertPEM), []byte(req.KeyPEM), certMeta{Domains: leaf.DNSNames, Source: "upload"})
 	if err != nil {
 		core.Err(c, 500, err.Error())
@@ -884,12 +898,32 @@ func (m *Module) issue(c *gin.Context) {
 
 // ---- 到期监控与自动续期 ----
 
+// renewThresholdDays N13：续期阈值随有效期缩放——普通证书剩余 <30 天续期；短有效期
+// 证书（如 IP 证书 ≈6 天）按有效期的 2/3（至少 1 天）触发，避免签完即处于"待续期"状态。
+func renewThresholdDays(info Info) int {
+	const fixed = 30
+	if info.NotBefore.IsZero() || !info.NotAfter.After(info.NotBefore) {
+		return fixed
+	}
+	lifetime := info.NotAfter.Sub(info.NotBefore)
+	if d := int(lifetime.Hours() * 2 / 3 / 24); d > 0 && d < fixed {
+		return d
+	}
+	return fixed
+}
+
 func (m *Module) checkExpiry() {
 	infos, metas := m.scan()
 	for i, info := range infos {
 		meta := metas[i]
 		switch {
-		case meta.Source == "acme" && info.DaysLeft < 30 && info.DaysLeft > -30:
+		case meta.Source == "acme" && info.DaysLeft < renewThresholdDays(info) && info.DaysLeft > -30:
+			// N13：续期尝试 24h 去重——短有效期证书（如 IP 证书 ≈6 天）签完即满足旧阈值 30 天，
+			// 不去重时每次扫描（每 6 小时）都重签一次，既浪费也易触发 ACME 速率限制。
+			if last, ok := m.alerted["renew:"+info.Domain]; ok && time.Since(last) < 24*time.Hour {
+				continue
+			}
+			m.alerted["renew:"+info.Domain] = time.Now()
 			slog.Info("证书即将到期，尝试自动续期", "domain", info.Domain, "days_left", info.DaysLeft)
 			// 续期沿用签发时的 DNS 凭据（若签发时保存于 meta）
 			var dns *dnsCfg
@@ -898,6 +932,11 @@ func (m *Module) checkExpiry() {
 			}
 			if _, err := m.issueDomains(meta.CA, meta.Domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge); err != nil {
 				slog.Warn("证书自动续期失败", "domain", info.Domain, "err", err)
+				// N13：失败通知同样 24h 去重，避免每轮扫描重复推送
+				if last, ok := m.alerted["fail:"+info.Domain]; ok && time.Since(last) < 24*time.Hour {
+					continue
+				}
+				m.alerted["fail:"+info.Domain] = time.Now()
 				notify.Send(m.db, "证书续期失败: "+info.Domain,
 					fmt.Sprintf("域名 %s 证书剩余 %d 天，自动续期失败: %v", info.Domain, info.DaysLeft, err))
 			}

@@ -183,17 +183,29 @@ func firstLine(s string) string {
 
 // collectDpkg dpkg 系统包清单（过滤出已安装状态的行；原始版本号含发行版修订号）。
 func (m *Module) collectDpkg(comps *[]component) {
-	// Status-Abbrev 形如 "ii "（ii = 已安装已配置）；\t \n 为 dpkg 格式转义，须原样传递
-	out, _, err := execx.Run("vulnscan", 60*time.Second, "dpkg-query",
-		"-W", "-f=${db:Status-Abbrev}\\t${Package}\\t${Version}\\n")
+	// Status-Abbrev 形如 "ii "（ii = 已安装已配置）；\t \n 为 dpkg 格式转义，须原样传递。
+	// N10：清单输出可达数 MB，走 RunToFile 落盘解析，不经执行层 64KB 截断。
+	tmp, err := os.CreateTemp("", "hyx-dpkg-*.txt")
 	if err != nil {
 		return
 	}
+	tmpPath := tmp.Name()
+	tmp.Close()
+	defer os.Remove(tmpPath)
+	if _, err := execx.RunToFile("vulnscan", 120*time.Second, tmpPath, "dpkg-query",
+		"-W", "-f=${db:Status-Abbrev}\\t${Package}\\t${Version}\\n"); err != nil {
+		return
+	}
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		return
+	}
+	defer f.Close()
 	eco := ""
 	if info := parseOsRelease(); info != nil {
 		eco = info.Ecosystem
 	}
-	sc := bufio.NewScanner(strings.NewReader(out))
+	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		line := sc.Text()
@@ -208,18 +220,29 @@ func (m *Module) collectDpkg(comps *[]component) {
 	}
 }
 
-// collectRpm rpm 系统包清单（VERSION-RELEASE 原始串）。
+// collectRpm rpm 系统包清单（VERSION-RELEASE 原始串；N10：输出落盘解析，不经 64KB 截断）。
 func (m *Module) collectRpm(comps *[]component) {
-	out, _, err := execx.Run("vulnscan", 60*time.Second, "rpm", "-qa",
-		"--qf", "%{NAME}\\t%{VERSION}-%{RELEASE}\\n")
+	tmp, err := os.CreateTemp("", "hyx-rpm-*.txt")
 	if err != nil {
 		return
 	}
+	tmpPath := tmp.Name()
+	tmp.Close()
+	defer os.Remove(tmpPath)
+	if _, err := execx.RunToFile("vulnscan", 120*time.Second, tmpPath, "rpm", "-qa",
+		"--qf", "%{NAME}\\t%{VERSION}-%{RELEASE}\\n"); err != nil {
+		return
+	}
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		return
+	}
+	defer f.Close()
 	eco := ""
 	if info := parseOsRelease(); info != nil {
 		eco = info.Ecosystem
 	}
-	sc := bufio.NewScanner(strings.NewReader(out))
+	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		parts := strings.SplitN(sc.Text(), "\t", 2)

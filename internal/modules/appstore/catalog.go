@@ -399,6 +399,19 @@ func (m *Module) listSources(c *gin.Context) {
 	core.OK(c, out)
 }
 
+// withSources N27：源清单「读-改-写」串行化入口。mutate 返回 (新列表, 是否保存)；
+// 网络拉取请在锁外完成后，再进来应用结果，避免长时间持锁阻塞其他写操作。
+func (m *Module) withSources(mutate func(list []AppSource) ([]AppSource, bool)) []AppSource {
+	m.srcMu.Lock()
+	defer m.srcMu.Unlock()
+	list := m.loadSources()
+	list2, save := mutate(list)
+	if save {
+		m.saveSources(list2)
+	}
+	return list2
+}
+
 // addSource 添加仓库源：立即拉取校验，成功才入库。
 func (m *Module) addSource(c *gin.Context) {
 	var req struct {
@@ -414,19 +427,23 @@ func (m *Module) addSource(c *gin.Context) {
 		core.Err(c, 400, "仓库源地址需以 http(s):// 开头")
 		return
 	}
-	list := m.loadSources()
-	if len(list) >= maxSources {
-		core.Err(c, 400, "仓库源数量已达上限")
-		return
-	}
 	defs, finalURL, err := resolveCatalog(url)
 	if err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	src := AppSource{ID: newSourceID(), Name: strings.TrimSpace(req.Name), URL: finalURL, Enabled: true, Cache: defs, Updated: time.Now().Format("2006-01-02 15:04")}
-	list = append(list, src)
-	m.saveSources(list)
+	var src AppSource
+	m.withSources(func(list []AppSource) ([]AppSource, bool) {
+		if len(list) >= maxSources {
+			return list, false
+		}
+		src = AppSource{ID: newSourceID(), Name: strings.TrimSpace(req.Name), URL: finalURL, Enabled: true, Cache: defs, Updated: time.Now().Format("2006-01-02 15:04")}
+		return append(list, src), true
+	})
+	if src.ID == "" {
+		core.Err(c, 400, "仓库源数量已达上限")
+		return
+	}
 	slog.Info("仓库源已添加", "name", src.Name, "url", url, "apps", len(defs), "by", c.GetString("user"))
 	core.OK(c, sourceDTO(src))
 }
@@ -443,54 +460,77 @@ func (m *Module) updateSource(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
-	list := m.loadSources()
-	for i := range list {
-		if list[i].ID != id {
-			continue
+	var newURL string
+	var newDefs []remoteApp
+	if req.URL != nil {
+		input := strings.TrimSpace(*req.URL)
+		if !strings.HasPrefix(input, "http://") && !strings.HasPrefix(input, "https://") {
+			core.Err(c, 400, "仓库源地址需以 http(s):// 开头")
+			return
 		}
-		if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
-			list[i].Name = strings.TrimSpace(*req.Name)
+		defs, finalURL, err := resolveCatalog(input)
+		if err != nil {
+			core.Err(c, 500, err.Error())
+			return
 		}
-		if req.Enabled != nil {
-			list[i].Enabled = *req.Enabled
-		}
-		if req.URL != nil {
-			input := strings.TrimSpace(*req.URL)
-			if !strings.HasPrefix(input, "http://") && !strings.HasPrefix(input, "https://") {
-				core.Err(c, 400, "仓库源地址需以 http(s):// 开头")
-				return
+		newURL, newDefs = finalURL, defs
+	}
+	found := false
+	var out AppSource
+	m.withSources(func(list []AppSource) ([]AppSource, bool) {
+		for i := range list {
+			if list[i].ID != id {
+				continue
 			}
-			defs, finalURL, err := resolveCatalog(input)
-			if err != nil {
-				core.Err(c, 500, err.Error())
-				return
+			found = true
+			if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+				list[i].Name = strings.TrimSpace(*req.Name)
 			}
-			list[i].URL = finalURL
-			list[i].Cache = defs
-			list[i].Updated = time.Now().Format("2006-01-02 15:04")
-			list[i].Err = ""
+			if req.Enabled != nil {
+				list[i].Enabled = *req.Enabled
+			}
+			if req.URL != nil {
+				list[i].URL = newURL
+				list[i].Cache = newDefs
+				list[i].Updated = time.Now().Format("2006-01-02 15:04")
+				list[i].Err = ""
+			}
+			out = list[i]
+			return list, true
 		}
-		m.saveSources(list)
-		core.OK(c, sourceDTO(list[i]))
+		return list, false
+	})
+	if !found {
+		core.Err(c, 404, "仓库源不存在")
 		return
 	}
-	core.Err(c, 404, "仓库源不存在")
+	core.OK(c, sourceDTO(out))
 }
 
 // deleteSource 删除仓库源（内置源拒绝）。
 func (m *Module) deleteSource(c *gin.Context) {
 	id := c.Param("id")
-	list := m.loadSources()
-	for i := range list {
-		if list[i].ID != id {
-			continue
+	deleted, builtinDenied := false, false
+	m.withSources(func(list []AppSource) ([]AppSource, bool) {
+		for i := range list {
+			if list[i].ID != id {
+				continue
+			}
+			if list[i].Builtin {
+				builtinDenied = true
+				return list, false
+			}
+			list = append(list[:i], list[i+1:]...)
+			deleted = true
+			return list, true
 		}
-		if list[i].Builtin {
-			core.Err(c, 400, "内置源不可删除，可停用")
-			return
-		}
-		list = append(list[:i], list[i+1:]...)
-		m.saveSources(list)
+		return list, false
+	})
+	if builtinDenied {
+		core.Err(c, 400, "内置源不可删除，可停用")
+		return
+	}
+	if deleted {
 		slog.Info("仓库源已删除", "id", id, "by", c.GetString("user"))
 		core.OK(c, nil)
 		return
@@ -501,27 +541,49 @@ func (m *Module) deleteSource(c *gin.Context) {
 // refreshSource 手动刷新源清单。
 func (m *Module) refreshSource(c *gin.Context) {
 	id := c.Param("id")
-	list := m.loadSources()
-	for i := range list {
-		if list[i].ID != id {
-			continue
+	var srcURL, name string
+	var enabled bool
+	m.withSources(func(list []AppSource) ([]AppSource, bool) {
+		for _, s := range list {
+			if s.ID == id {
+				srcURL, name, enabled = s.URL, s.Name, s.Enabled
+			}
 		}
-		defs, err := fetchCatalog(list[i].URL)
-		if err != nil {
-			list[i].Err = err.Error()
-			m.saveSources(list)
-			core.Err(c, 500, "刷新失败: "+err.Error())
-			return
-		}
-		list[i].Cache = defs
-		list[i].Updated = time.Now().Format("2006-01-02 15:04")
-		list[i].Err = ""
-		m.saveSources(list)
-		slog.Info("仓库源已刷新", "name", list[i].Name, "apps", len(defs), "by", c.GetString("user"))
-		core.OK(c, sourceDTO(list[i]))
+		return nil, false // 只读快照，不保存
+	})
+	if srcURL == "" {
+		core.Err(c, 404, "仓库源不存在")
 		return
 	}
-	core.Err(c, 404, "仓库源不存在")
+	defs, err := fetchCatalog(srcURL) // 网络拉取在锁外
+	applied := false
+	m.withSources(func(list []AppSource) ([]AppSource, bool) {
+		for i := range list {
+			if list[i].ID != id {
+				continue
+			}
+			applied = true
+			if err != nil {
+				list[i].Err = err.Error()
+			} else {
+				list[i].Cache = defs
+				list[i].Updated = time.Now().Format("2006-01-02 15:04")
+				list[i].Err = ""
+			}
+			return list, true
+		}
+		return list, false
+	})
+	if !applied {
+		core.Err(c, 404, "仓库源不存在")
+		return
+	}
+	if err != nil {
+		core.Err(c, 500, "刷新失败: "+err.Error())
+		return
+	}
+	slog.Info("仓库源已刷新", "name", name, "apps", len(defs), "by", c.GetString("user"))
+	core.OK(c, sourceDTO(AppSource{ID: id, Name: name, URL: srcURL, Enabled: enabled, Cache: defs, Updated: time.Now().Format("2006-01-02 15:04")}))
 }
 // EnsureDefaultSource 启动时加载/初始化源列表（含旧单源迁移），失败静默。
 func (m *Module) EnsureDefaultSource() {
@@ -549,26 +611,46 @@ func (m *Module) autoRefreshSources() {
 }
 
 // refreshEnabledSources 拉取全部启用源清单并写回缓存；失败记录到源 Err，不影响其他源。
+// N27：拉取在锁外批量完成后一次性持锁写回，避免与增删改并发时后写覆盖先写。
 func (m *Module) refreshEnabledSources(via string) {
-	list := m.loadSources()
-	for i := range list {
-		if !list[i].Enabled {
-			continue
-		}
-		defs, err := fetchCatalog(list[i].URL)
-		if err != nil {
-			slog.Warn("应用源自动刷新失败", "via", via, "name", list[i].Name, "err", err.Error())
-			list[i].Err = err.Error()
-			continue
-		}
-		if !sameCatalog(list[i].Cache, defs) {
-			slog.Info("应用源清单有更新", "via", via, "name", list[i].Name, "apps", len(defs))
-		}
-		list[i].Cache = defs
-		list[i].Updated = time.Now().Format("2006-01-02 15:04")
-		list[i].Err = ""
+	type fetchResult struct {
+		defs []remoteApp
+		err  error
 	}
-	m.saveSources(list)
+	snapshot := map[string]string{}
+	m.withSources(func(list []AppSource) ([]AppSource, bool) {
+		for _, s := range list {
+			if s.Enabled {
+				snapshot[s.ID] = s.URL
+			}
+		}
+		return nil, false // 只读快照
+	})
+	results := map[string]fetchResult{}
+	for id, url := range snapshot {
+		defs, err := fetchCatalog(url)
+		results[id] = fetchResult{defs: defs, err: err}
+	}
+	m.withSources(func(list []AppSource) ([]AppSource, bool) {
+		for i := range list {
+			r, active := results[list[i].ID]
+			if !active {
+				continue
+			}
+			if r.err != nil {
+				slog.Warn("应用源自动刷新失败", "via", via, "name", list[i].Name, "err", r.err.Error())
+				list[i].Err = r.err.Error()
+				continue
+			}
+			if !sameCatalog(list[i].Cache, r.defs) {
+				slog.Info("应用源清单有更新", "via", via, "name", list[i].Name, "apps", len(r.defs))
+			}
+			list[i].Cache = r.defs
+			list[i].Updated = time.Now().Format("2006-01-02 15:04")
+			list[i].Err = ""
+		}
+		return list, true
+	})
 }
 
 // sameCatalog 比较两份清单内容是否一致（SourceID/SourceName 不序列化，不影响比较）。

@@ -13,11 +13,13 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -44,6 +46,8 @@ object Router {
     sealed class Route {
         data class AddServer(val onDone: () -> Unit) : Route()
         data class Scanner(val onQr: (QrData) -> Unit, val onClose: () -> Unit) : Route()
+        // N21：危险动作确认（深链/二维码新增服务器并免密绑定前）
+        data class Confirm(val title: String, val message: String, val onOk: () -> Unit, val onCancel: () -> Unit) : Route()
         data class Login(val server: ServerInfo, val qrKey: String, val onLoggedIn: (ServerInfo) -> Unit, val onClose: () -> Unit) : Route()
         data class BindLogin(val server: ServerInfo, val bindKey: String, val onClose: () -> Unit) : Route()
         data class QrApprove(val server: ServerInfo, val key: String, val onDone: () -> Unit) : Route()
@@ -106,7 +110,26 @@ suspend fun <T> apiGuard(onError: (Exception) -> Unit = {}, block: suspend () ->
 fun handleScan(qr: QrData) {
     // 绑定码（Web 生成的绑定密钥）：保存服务器+持久化密钥 → 免密 bind-login → 自动进入主界面。
     // 密钥落库（bindKey）：此后令牌失效（过期/面板侧吊销）点卡片即免密重连，无需账号密码。
+    // N21：带绑定密钥的二维码/深链等同于免密登录凭据——任意网页可借 hanyuxin://bind?host=<攻击者>
+    // 让 APP 新增并切到钓鱼面板，因此新增/改绑前必须用户确认。
     if (qr.bindKey.isNotBlank()) {
+        val known = ServerStore.byHost(qr.host)
+        if (known == null || known.bindKey != qr.bindKey) {
+            Router.push(Router.Route.Confirm(
+                title = "绑定服务器",
+                message = "来自二维码/网页链接：\n${qr.host}\n\n将保存该服务器并使用绑定密钥免密登录。仅在确认来源可信时继续。",
+                onOk = {
+                    ServerStore.upsert(qr.host, qr.entrance, bindKey = qr.bindKey)
+                    val s = ServerStore.byHost(qr.host)
+                    if (s != null) {
+                        Router.pop() // 关闭扫码页（若在栈上）
+                        Router.push(Router.Route.BindLogin(s, qr.bindKey, onClose = { Router.pop() }))
+                    }
+                },
+                onCancel = { },
+            ))
+            return
+        }
         ServerStore.upsert(qr.host, qr.entrance, bindKey = qr.bindKey)
         val s = ServerStore.byHost(qr.host) ?: return
         Router.pop() // 关闭扫码页
@@ -150,6 +173,7 @@ fun RootApp() {
     when (val o = overlay) {
         is Router.Route.AddServer -> AddServerScreen { Router.pop() }
         is Router.Route.Scanner -> ScannerScreen(o.onQr, o.onClose)
+        is Router.Route.Confirm -> ConfirmDialog(o)
         is Router.Route.Login -> LoginScreen(o.server, o.qrKey, o.onLoggedIn, o.onClose)
         is Router.Route.BindLogin -> BindLoginScreen(o.server, o.bindKey, o.onClose)
         is Router.Route.QrApprove -> QrApproveScreen(o.server, o.key, o.onDone)
@@ -173,7 +197,7 @@ fun RootApp() {
             current != null -> MainScaffold()
             else -> ServersScreen(
                 onEnter = { s ->
-                    android.util.Log.d("AZAPP", "card click token="+(ServerStore.token(s.host)!=null)+" host="+s.host)
+                    if (cn.hanyuxin.panel.BuildConfig.DEBUG) { android.util.Log.d("AZAPP", "card click token=" + (ServerStore.token(s.host) ?: "null") + " host=" + s.host) }
                     if (ServerStore.token(s.host) != null) {
                         Session.enter(s)
                     } else if (s.bindKey.isNotBlank()) {
@@ -227,4 +251,22 @@ fun MainScaffold() {
             }
         }
     }
+}
+
+/**
+ * N21：危险动作确认对话框（深链/二维码新增服务器并免密绑定前拦截）。
+ */
+@Composable
+fun ConfirmDialog(r: Router.Route.Confirm) {
+    AlertDialog(
+        onDismissRequest = { Router.pop(); r.onCancel() },
+        title = { Text(r.title, fontWeight = FontWeight.SemiBold) },
+        text = { Text(r.message) },
+        confirmButton = {
+            TextButton(onClick = { Router.pop(); r.onOk() }) { Text("确认") }
+        },
+        dismissButton = {
+            TextButton(onClick = { Router.pop(); r.onCancel() }) { Text("取消") }
+        },
+    )
 }

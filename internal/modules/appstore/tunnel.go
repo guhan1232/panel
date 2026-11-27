@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -27,6 +28,11 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/execx"
 )
+
+// unitNameRe N7：systemd unit 名白名单——拒绝路径分隔符，杜绝
+// id=system:frpc/../../systemd/system/hanyuxin.service 之类的路径穿越
+// 删掉面板自身或任意 unit 文件。
+var unitNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@-]*\.service$`)
 
 // ---- 工具注册表 ----
 
@@ -199,14 +205,15 @@ func (t tunnelInst) MarshalJSON() ([]byte, error) {
 
 // ---- 路由 ----
 
-func (m *Module) registerTunnelRoutes(g gin.IRouter) {
+func (m *Module) registerTunnelRoutes(g gin.IRouter, rw gin.IRouter) {
 	t := g.Group("/tunnel")
 	t.GET("/scan", m.tunnelScan)
 	t.GET("/instance", m.tunnelInstance)
-	t.GET("/config", m.tunnelConfigGet)
+	// N4：配置内容含 token/密钥，viewer 不可读
+	rw.GET("/apps/tunnel/config", m.tunnelConfigGet)
 	t.POST("/config", m.tunnelConfigSave)
 	t.POST("/restart", m.tunnelRestart)
-	m.registerRetunnelRoutes(g)
+	m.registerRetunnelRoutes(g, rw)
 }
 
 // ---- 扫描 ----
@@ -759,6 +766,10 @@ func (m *Module) resolveTunnelInst(id string) (*tunnelInst, bool) {
 		inst.Status = m.statusText(&r)
 		return inst, true
 	case "system":
+		// N7：ident 拼进 unit 文件路径前严格校验（白名单字符 + .service 后缀）
+		if !unitNameRe.MatchString(ident) {
+			return nil, false
+		}
 		tl := matchTunnelTool(ident)
 		if tl == nil {
 			return nil, false

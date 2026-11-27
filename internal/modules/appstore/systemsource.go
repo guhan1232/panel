@@ -167,6 +167,44 @@ func rewriteAPT(content, target, osID string) (string, string) {
 	return strings.Join(lines, "\n"), name
 }
 
+// rewriteAPTSources N16：DEB822 格式（*.sources，URIs: 字段）重写——旧逻辑只认 "deb " 行，
+// Ubuntu 24.04 / Debian 12 默认是 .sources 文件，换源在这些系统上是空操作却报成功。
+func rewriteAPTSources(content, target, osID string) string {
+	ubRoot, debRoot, ok := mirrorRoot(target)
+	if !ok {
+		return content
+	}
+	secRoot := debRoot + "-security" // Debian security 独立根
+	lines := strings.Split(content, "\n")
+	for i, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if !strings.HasPrefix(t, "URIs:") {
+			continue
+		}
+		f := strings.Fields(strings.TrimPrefix(t, "URIs:"))
+		if len(f) == 0 {
+			continue
+		}
+		root := ubRoot
+		if osID == "debian" {
+			root = debRoot
+			if strings.Contains(strings.Join(f, " "), "-security") {
+				root = secRoot
+			}
+		}
+		// 保留原 URI 的结尾斜杠习惯
+		if strings.HasSuffix(f[0], "/") && !strings.HasSuffix(root, "/") {
+			root += "/"
+		}
+		prefix := ""
+		if idx := strings.Index(ln, "URIs:"); idx > 0 {
+			prefix = ln[:idx]
+		}
+		lines[i] = prefix + "URIs: " + root
+	}
+	return strings.Join(lines, "\n")
+}
+
 // ---- 路由 ----
 
 // sysSourceGet GET /api/apps/sys-source：系统源现状。
@@ -274,7 +312,13 @@ func sysSourceSet(c *gin.Context) {
 			if err != nil {
 				continue
 			}
-			rewritten, _ := rewriteAPT(string(data), target, osID)
+			// N16：DEB822（*.sources）与传统 sources.list 分流重写
+			var rewritten string
+			if strings.HasSuffix(f, ".sources") {
+				rewritten = rewriteAPTSources(string(data), target, osID)
+			} else {
+				rewritten, _ = rewriteAPT(string(data), target, osID)
+			}
 			if err := os.WriteFile(f, []byte(rewritten), 0o644); err != nil {
 				core.Err(c, 500, "写入源文件失败: "+err.Error())
 				return

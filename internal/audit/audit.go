@@ -330,9 +330,10 @@ func (m *Module) readAll() []auditEntry {
 }
 
 // Register 审计查询 API（挂载于鉴权组；Web 前台已移除展示，接口保留供 APP 审计页与导出使用）。
-func (m *Module) Register(api gin.IRouter) {
+// N18/REVIEW 附录 A：导出全量审计日志含敏感操作明细，仅 admin；list/终端记录保持原组。
+func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	api.GET("/audit/list", m.list)
-	api.GET("/audit/export", m.exportCSV)
+	admin.GET("/audit/export", m.exportCSV)
 	api.GET("/terminal-logs", m.terminalLogs)
 }
 

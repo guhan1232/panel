@@ -430,6 +430,8 @@ function onKey(e: KeyboardEvent) {
   }
 }
 
+let mounted = true // N20：onMounted 是 async，loadHosts 返回前卸载则不再建连
+
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
   loadKeys()
@@ -442,11 +444,13 @@ onMounted(async () => {
   }
   // 默认连接：有收藏主机时自动连第一台（SSH）；否则默认连本机 Shell
   const list = await loadHosts()
+  if (!mounted) return
   if (list.length) openHostTab(list[0])
   else openLocalTab()
 })
 
 onBeforeUnmount(() => {
+  mounted = false
   window.removeEventListener('keydown', onKey)
   for (const t of tabs.value) t.destroy()
 })

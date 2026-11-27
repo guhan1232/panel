@@ -1,11 +1,22 @@
 #!/bin/bash
-# 寒语馨面板卸载脚本（可选保留数据）
-# 用法: sudo bash uninstall.sh [--keep-data]
+# 寒语馨面板卸载脚本
+# 用法: sudo bash uninstall.sh [--keep-data|--purge-data]
+#   默认:    停止并移除面板服务，保留全部数据（应用数据、数据库、证书、配置）
+#   --keep-data: 同默认（兼容旧用法）
+#   --purge-data: 连同 $INSTALL_DIR 下全部数据（含 data/apps 应用数据）一并删除
+# N17：旧脚本默认 rm -rf 整个安装目录，应用数据（data/apps/）一并被删——
+# 改为默认保留数据，彻底清除需显式携带 --purge-data。
 set -e
 
 INSTALL_DIR=/opt/hanyuxin
-KEEP=0
-[ "${1:-}" = "--keep-data" ] && KEEP=1
+PURGE=0
+for arg in "$@"; do
+  case "$arg" in
+    --keep-data)  ;;          # 兼容旧用法：等价默认行为
+    --purge-data) PURGE=1 ;;
+    *) echo "未知参数: $arg（可用: --keep-data, --purge-data）" >&2; exit 1 ;;
+  esac
+done
 
 [ "$(id -u)" -ne 0 ] && { echo "请使用 root 运行"; exit 1; }
 
@@ -13,9 +24,21 @@ systemctl disable --now hanyuxin 2>/dev/null || true
 rm -f /etc/systemd/system/hanyuxin.service
 systemctl daemon-reload
 
-if [ "$KEEP" -eq 1 ]; then
-  echo "已停止并移除服务，数据保留在 $INSTALL_DIR"
-else
+# 附带清理：卸载安装方式遗留的容器化运行时软链与面板应用单元（仅面板自管单元）
+rm -f /usr/local/bin/node /usr/local/bin/npm /usr/local/bin/java 2>/dev/null || true
+for u in /etc/systemd/system/hanyuxin-app-*.service; do
+  [ -e "$u" ] || break
+  unit=$(basename "$u")
+  systemctl disable --now "$unit" 2>/dev/null || true
+  rm -f "$u"
+done
+systemctl daemon-reload 2>/dev/null || true
+
+if [ "$PURGE" -eq 1 ]; then
   rm -rf "$INSTALL_DIR"
-  echo "已完全卸载"
+  echo "已完全卸载（含 $INSTALL_DIR 下全部应用数据与配置）"
+  echo "注意: 容器与 named volume 未删除，可用 docker ps / docker volume ls 检查清理"
+else
+  echo "面板服务已移除，数据保留在 $INSTALL_DIR（应用数据: $INSTALL_DIR/data/apps/）"
+  echo "彻底删除请执行: sudo bash uninstall.sh --purge-data"
 fi

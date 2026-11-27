@@ -115,9 +115,13 @@ object Http {
                     b.header("Cookie", "wm_entrance=${server.entrance}")
                 }
                 b.header("Accept", "application/json")
+                if (cn.hanyuxin.panel.BuildConfig.DEBUG) {
                 android.util.Log.d("AZHTTP", "REQ " + chain.request().method + " " + chain.request().url + " token=" + (token?.take(10) ?: "null") + " entrance=" + server.entrance)
+                }
                 val resp = chain.proceed(b.build())
+                if (cn.hanyuxin.panel.BuildConfig.DEBUG) {
                 android.util.Log.d("AZHTTP", "RESP " + resp.code + " " + chain.request().url)
+                }
                 resp
             }
         val c = builder.build()

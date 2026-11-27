@@ -368,6 +368,9 @@ async function del(row: any) {
 onBeforeUnmount(() => {
   cpuChart?.dispose()
   netChart?.dispose()
+  // N19：终端抽屉开着时经浏览器后退离开，节点 root shell 通道需主动关闭，
+  // 否则残留在服务端直到空闲超时（15 分钟）
+  closeNodeTerm()
 })
 
 onMounted(load)

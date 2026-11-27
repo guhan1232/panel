@@ -431,7 +431,7 @@ func (m *Module) runCustomScript(c *gin.Context) {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	core.OK(c, gin.H{"app": row, "status": status})
+	core.OK(c, gin.H{"app": appView(&row), "status": status})
 }
 
 // scriptLog 查看脚本运行日志。

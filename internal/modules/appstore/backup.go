@@ -257,25 +257,11 @@ func (m *Module) appBackupRestore(c *gin.Context) {
 	if _, err := os.Stat(m.composeFile(name)); err == nil {
 		_, _, _ = execx.Run("appstore", 5*time.Minute, "docker", composeArgs(m.composeFile(name), "down")...)
 	}
-	// 2) 回滚点：当前数据留存（失败不阻断）
-	rollback := appBackupDir(m.dataDir) + "/" + name + "-rollback-" + time.Now().Format("20060102-150405") + ".tar.gz"
-	if _, err := os.Stat(dir); err == nil {
-		absDir, _ := filepath.Abs(dir)
-		if err := archive.TarGzAt(ctx, "/", []string{absDir}, rollback); err != nil {
-			slog.Warn("恢复前回滚点留存失败（继续恢复）", "app", name, "err", err)
-			rollback = ""
-		}
-	}
-	// 3) 清空实例目录并解包（包内为绝对路径形态 <opt/hanyuxin/...>/，
-	//    先解到临时目录再把实例子目录内容搬回，兼容包结构）
-	if err := os.RemoveAll(dir); err != nil {
-		core.Err(c, 500, "清空实例目录失败: "+err.Error())
-		return
-	}
+	// 2) 先解包到临时目录并校验（N5：旧流程先删在线数据再解包，解包失败数据已丢）
 	tmpUnpack := filepath.Join(os.TempDir(), "hanyuxin-restore-"+name+"-"+fmt.Sprint(time.Now().Unix()))
 	defer os.RemoveAll(tmpUnpack)
-	if err := archive.UnTarGz(src, tmpUnpack); err != nil {
-		core.Err(c, 500, "解包失败: "+err.Error())
+	if err := archive.UnTarGzSafeLinks(src, tmpUnpack); err != nil {
+		core.Err(c, 500, "解包失败（在线数据未动）: "+err.Error())
 		return
 	}
 	// 包内实例目录 = <tmp>/opt/.../<dataDir 相对...>/apps/<name> 或直接 <tmp>/apps/<name>（base 相对形态）
@@ -284,12 +270,27 @@ func (m *Module) appBackupRestore(c *gin.Context) {
 		core.Err(c, 500, "备份包内未找到实例数据（解包目录: "+tmpUnpack+"）")
 		return
 	}
+	// 3) 回滚点：当前数据留存；留存失败则中止恢复（N5：不再带伤继续，避免无备份可回）
+	rollback := appBackupDir(m.dataDir) + "/" + name + "-rollback-" + time.Now().Format("20060102-150405") + ".tar.gz"
+	if _, err := os.Stat(dir); err == nil {
+		absDir, _ := filepath.Abs(dir)
+		if err := archive.TarGzAt(ctx, "/", []string{absDir}, rollback); err != nil {
+			core.Err(c, 500, "恢复前回滚点留存失败，已中止恢复（在线数据未动）: "+err.Error())
+			return
+		}
+	}
+	// 4) 清空实例目录后搬回（数据已解出并校验，回滚点已就绪）
+	if err := os.RemoveAll(dir); err != nil {
+		core.Err(c, 500, "清空实例目录失败: "+err.Error())
+		return
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	if out, code, err := execx.Run("appstore", 10*time.Minute, "sh", "-c",
-		"cp -a \""+unpacked+"/.\" \""+func() string { d, _ := filepath.Abs(dir); return d }()+"/\""); err != nil {
+	// N12：cp 不经 shell——包内目录名/实例名含引号或空格也不再构成注入面
+	if out, code, err := execx.Run("appstore", 10*time.Minute, "cp", "-a",
+		unpacked+"/.", func() string { d, _ := filepath.Abs(dir); return d }()+"/"); err != nil {
 		core.Err(c, 500, fmt.Sprintf("数据搬回失败(exit %d): %s", code, tailOf(out)))
 		return
 	}
@@ -335,6 +336,9 @@ func findUnpackedDir(tmp, name string) string {
 
 // restoreNamedVolumes 备份包内 volumes/<name>/volume.tar.gz 灌回对应 docker 卷（不存在则创建）。
 func (m *Module) restoreNamedVolumes(name, dir string) error {
+	// N12：卷名取自包内容，严格白名单后才拼进 docker run -v <name>:/target，
+	// 防止形如 x:/etc 的挂载注入（恶意备份包需先落进备份目录才可触发）。
+	volNameRe := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	volRoot := filepath.Join(dir, "volumes")
 	entries, err := os.ReadDir(volRoot)
 	if err != nil {
@@ -345,6 +349,10 @@ func (m *Module) restoreNamedVolumes(name, dir string) error {
 			continue
 		}
 		v := e.Name()
+		if !volNameRe.MatchString(v) {
+			slog.Warn("备份包内卷名非法，跳过还原", "app", name, "volume", v)
+			continue
+		}
 		tarFile := filepath.Join(volRoot, v, "volume.tar.gz")
 		if _, err := os.Stat(tarFile); err != nil {
 			continue

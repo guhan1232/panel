@@ -160,13 +160,29 @@ func (m *Module) dockerContainerLogsDownload(c *gin.Context) {
 		core.Err(c, 400, "容器名非法")
 		return
 	}
-	out, _, err := execx.Run("appstore", 60*time.Second, "docker", "logs", "--timestamps", name)
-	if err != nil && out == "" {
-		core.Err(c, 500, "日志获取失败: "+err.Error())
+	// N10：全量日志不经 64KB 内存上限——输出直接落临时文件后流式下载
+	tmp, terr := os.CreateTemp("", "hyx-logs-"+name+"-*.txt")
+	if terr != nil {
+		core.Err(c, 500, "创建临时文件失败: "+terr.Error())
 		return
 	}
+	tmpPath := tmp.Name()
+	tmp.Close()
+	defer os.Remove(tmpPath)
+	_, derr := execx.RunToFile("appstore", 60*time.Second, tmpPath, "docker", "logs", "--timestamps", name)
+	fi, serr := os.Stat(tmpPath)
+	if (derr != nil || serr != nil || fi == nil) && (serr != nil || fi.Size() == 0) {
+		core.Err(c, 500, "日志获取失败: "+fmt.Sprint(derr))
+		return
+	}
+	f, ferr := os.Open(tmpPath)
+	if ferr != nil {
+		core.Err(c, 500, ferr.Error())
+		return
+	}
+	defer f.Close()
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name+"-logs.txt"))
-	c.Data(200, "text/plain; charset=utf-8", []byte(out))
+	http.ServeContent(c.Writer, c.Request, name+"-logs.txt", fi.ModTime(), f)
 }
 
 // dockerComposeUpgrade 一键检查更新：pull 最新镜像 + up -d（有变化才重建，无更新为空操作）。
@@ -289,7 +305,7 @@ func (m *Module) dockerComposeDeploy(c *gin.Context) {
 		return
 	}
 	slog.Info("自定义 Compose 应用已部署", "name", req.Name)
-	core.OK(c, gin.H{"app": row, "status": "容器已启动"})
+	core.OK(c, gin.H{"app": appView(&row), "status": "容器已启动"})
 }
 
 // dockerStats 容器资源统计（一次性快照）。

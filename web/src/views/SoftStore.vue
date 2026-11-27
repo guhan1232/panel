@@ -718,9 +718,12 @@ const ghSaving = ref(false)
 const loginDlg = ref(false)
 const loginRow = ref<any>(null)
 
-function showLogin(row: any) {
-  loginRow.value = row.app
-  loginDlg.value = true
+async function showLogin(row: any) {
+  // N4：列表不再内联 login_pass，凭据按需从 /apps/:id/login 拉取
+  try {
+    loginRow.value = await api.get(`/apps/${row.app.id}/login`)
+    loginDlg.value = true
+  } catch { /* 错误已由拦截器提示 */ }
 }
 
 async function copyLogin(v: string, label: string) {
@@ -890,9 +893,13 @@ async function deploy() {
     const d: any = await api.post('/apps', payload, { timeout: 1900000 })
     ElMessage.success(d?.status || '安装完成')
     dlg.value = false
-    // 脚本回显了登录信息 → 安装完成即弹出展示
+    // 脚本回显了登录信息 → 安装完成即弹出展示（N4：凭据按需拉取）
     if (d?.app?.login_url) {
-      loginRow.value = d.app
+      try {
+        loginRow.value = await api.get(`/apps/${d.app.id}/login`)
+      } catch {
+        loginRow.value = d.app
+      }
       loginDlg.value = true
     }
     loadAll()

@@ -208,7 +208,15 @@ fun ScannerScreen(onQr: (QrData) -> Unit, onClose: () -> Unit) {
     val previewView = remember { PreviewView(ctx) }
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
     var result by remember { mutableStateOf<QrData?>(null) }
-    DisposableEffect(Unit) { onDispose { analyzerExecutor.shutdown() } }
+    // N22：记录已绑定的 provider，离开扫码页时解绑相机（旧实现仅关闭分析线程，
+    // 相机绑定在 Activity 生命周期上持续打开）
+    val cameraProviderRef = remember { mutableStateOf<androidx.camera.lifecycle.ProcessCameraProvider?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            analyzerExecutor.shutdown()
+            cameraProviderRef.value?.unbindAll()
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (hasPermission) {
@@ -218,6 +226,7 @@ fun ScannerScreen(onQr: (QrData) -> Unit, onClose: () -> Unit) {
                     val fut = ProcessCameraProvider.getInstance(ctx)
                     fut.addListener({ cont.resume(fut.get()) }, ContextCompat.getMainExecutor(ctx))
                 }
+                cameraProviderRef.value = provider
                 val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
                 val reader = MultiFormatReader().apply {
                     setHints(

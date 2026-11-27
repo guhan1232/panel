@@ -74,21 +74,33 @@ func applyHostNetwork(content string) string {
 	lines := strings.Split(content, "\n")
 	var out []string
 	inServices := false
-	svcDepth := 0 // 0=顶层 1=服务内 2=服务子键内
+	svcDepth := 0  // 0=顶层 1=服务内 2=服务子键内
+	portsBlock := false // N9：仅 ports 段内的列表项需要注释（host 模式下端口映射无意义）
 	for _, l := range lines {
 		t := strings.TrimSpace(l)
 		if t != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
 			inServices = t == "services:"
 			svcDepth = 0
+			portsBlock = false
 			out = append(out, l)
 			continue
 		}
 		if inServices && svcDepth <= 1 && isServiceHead(l) {
 			svcDepth = 1
+			portsBlock = false
 			out = append(out, l, "    network_mode: host")
 			continue
 		}
-		if inServices && svcDepth == 1 && (strings.HasPrefix(t, "ports:") || strings.HasPrefix(t, "- ")) {
+		if inServices && svcDepth == 1 && t != "" {
+			// 服务子键（volumes:/environment:/ports: 等与 ports: 同级）切换列表项归属；
+			// N9：旧逻辑把服务下所有 "- " 行都注释，volumes/environment 子项被误注释，
+			// 数据落进匿名卷，容器重建后丢失
+			indent := len(l) - len(strings.TrimLeft(l, " \t"))
+			if indent <= 4 {
+				portsBlock = strings.HasPrefix(t, "ports:")
+			}
+		}
+		if inServices && svcDepth == 1 && (strings.HasPrefix(t, "ports:") || (portsBlock && strings.HasPrefix(t, "- "))) {
 			out = append(out, "# " + l + " # host 模式下端口映射已忽略")
 			continue
 		}

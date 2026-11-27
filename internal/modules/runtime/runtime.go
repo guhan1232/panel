@@ -642,6 +642,14 @@ func (m *Module) versions(c *gin.Context) {
 
 var dirSanitizer = regexp.MustCompile(`[^A-Za-z0-9.+_-]+`)
 
+// versionSafeRe N3：运行时版本号白名单——拒绝 shell 元字符、路径分隔符与空白，
+// 防止版本号经 InstallOverride 直拼进 apt/dnf 命令（仅授予 runtimes 范围的
+// API Token 也无法借版本号注入）。
+var versionSafeRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_~-]{0,63}$`)
+
+// phpVerRe PHP 分支号（dnf remi 模块名 / apt 包名后缀）：主.次两段数字。
+var phpVerRe = regexp.MustCompile(`^[0-9]{1,2}\.[0-9]{1,2}$`)
+
 func (m *Module) install(c *gin.Context) {
 	lang := c.Param("lang")
 	if _, ok := langs[lang]; !ok {
@@ -658,6 +666,10 @@ func (m *Module) install(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
+		return
+	}
+	if !versionSafeRe.MatchString(req.Version) {
+		core.Err(c, 400, "版本号非法")
 		return
 	}
 	links, err := m.installRuntime(lang, req.Version, req.Source)
@@ -726,8 +738,12 @@ func (m *Module) remove(c *gin.Context) {
 	}
 	if l != nil {
 		vendor := vendorArchOf(inst.Lang, goruntime.GOARCH)
-		for _, b := range binsFor(inst.Lang, inst.Version, vendor) {
-			_ = os.Remove(filepath.Join("/usr/local/bin", b.Link))
+		// N15：软链名与版本无关（node/java...），仅默认版本持有它——卸载非默认版本
+		// 不能把默认软链一并删掉。
+		if inst.IsDefault {
+			for _, b := range binsFor(inst.Lang, inst.Version, vendor) {
+				_ = os.Remove(filepath.Join("/usr/local/bin", b.Link))
+			}
 		}
 	}
 	_ = os.RemoveAll(inst.Dir)
@@ -797,7 +813,9 @@ func (m *Module) installRuntime(lang, version, source string) ([]string, error) 
 		return nil, err
 	}
 	dirName := dirSanitizer.ReplaceAllString(dirNameFor(lang, version), "_")
-	if dirName == "" || dirName == "." {
+	// N14：".." 通过 sanitize 后原样保留，dir 会指向 runtimes 上级，失败回滚时
+	// RemoveAll 将删掉整个 runtimes 目录；显式拒绝点路径。
+	if dirName == "" || dirName == "." || dirName == ".." {
 		return nil, fmt.Errorf("版本目录名非法")
 	}
 	dir, _ := filepath.Abs(filepath.Join(m.dataDir, "runtimes", lang, dirName))
@@ -1222,6 +1240,10 @@ func parsePHPJson(data []byte) map[string]string {
 
 // installPHP 经发行版仓库安装指定分支的 PHP-FPM（多版本共存，各自独立 systemd 服务）。
 func (m *Module) installPHP(version string) ([]string, error) {
+	// N3：版本号拼包名/dnf 模块名前强校验（入口 InstallOverride 直接放行，不能只靠入口 binding）
+	if !phpVerRe.MatchString(version) {
+		return nil, fmt.Errorf("PHP 版本号非法: %s", version)
+	}
 	if goruntime.GOOS != "linux" {
 		return nil, fmt.Errorf("PHP 安装仅支持在 Linux 服务器上执行")
 	}
@@ -1269,10 +1291,17 @@ func (m *Module) installPHP(version string) ([]string, error) {
 	default:
 		return nil, fmt.Errorf("暂不支持发行版 %s 的 PHP 仓库安装", osID)
 	}
-	installCmd := "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=1800 install -y " + strings.Join(pkgs, " ")
-	if osID != "ubuntu" && osID != "debian" {
-		installCmd = "dnf install -y " + strings.Join(pkgs, " ")
+	// N3：包安装不经 shell——版本号校验后包名仍是受控串，但参数数组执行彻底消除拼接面
+	var installName string
+	var installArgs []string
+	if osID == "ubuntu" || osID == "debian" {
+		installName = "env"
+		installArgs = []string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=1800", "install", "-y"}
+	} else {
+		installName = "dnf"
+		installArgs = []string{"install", "-y"}
 	}
+	installArgs = append(installArgs, pkgs...)
 	// 逐条执行仓库配置命令（PPA/sury/Remi + 更新索引），失败即中止并带回显输出
 	for _, cmd := range cmds {
 		out, code, err := execx.RunShell("runtime:php", 15*time.Minute, cmd)
@@ -1280,7 +1309,7 @@ func (m *Module) installPHP(version string) ([]string, error) {
 			return nil, fmt.Errorf("仓库配置失败(exit %d): %s\n%s", code, cmd, tailOf(out))
 		}
 	}
-	if out, code, err := execx.RunShell("runtime:php", 30*time.Minute, installCmd); err != nil {
+	if out, code, err := execx.Run("runtime:php", 30*time.Minute, installName, installArgs...); err != nil {
 		return nil, fmt.Errorf("php%s-fpm 安装失败(exit %d): %s", version, code, tailOf(out))
 	}
 	if _, code, err := execx.Run("runtime", 60*time.Second, "systemctl", "enable", "--now", unit); err != nil {
@@ -1306,6 +1335,10 @@ func (m *Module) installPHP(version string) ([]string, error) {
 
 // uninstallPHP 卸载指定分支的 PHP（停服 + 移除包）。
 func (m *Module) uninstallPHP(version string) ([]string, error) {
+	// N3：版本号入库后会在卸载时再次拼命令，这里同样强校验
+	if !phpVerRe.MatchString(version) {
+		return nil, fmt.Errorf("PHP 版本号非法: %s", version)
+	}
 	osID, _, _ := osRelease()
 	unit := "php" + version + "-fpm"
 	_, _, _ = execx.Run("runtime", 60*time.Second, "systemctl", "disable", "--now", unit)

@@ -77,28 +77,34 @@ fun TerminalScreen(server: ServerInfo) {
             .readTimeout(java.time.Duration.ofSeconds(0)) // WS 常连不超时
             .build()
         var closed = false
+        // N25：输出列表上限——长会话不再无限增长（超 4000 块裁掉最旧 1000 块）
+        val appendOut: (String) -> Unit = { s ->
+            output.add(s)
+            if (output.size > 4000) output.removeRange(0, 1000)
+        }
         val socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 status = "已连接（本机）"
                 ws = webSocket
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
-                // JSON 帧（connected/exit）或 PTY 原始输出
-                val t = runCatching {
+                // JSON 帧（connected/exit）或 PTY 原始输出；N25：PTY 帧不以 { 开头时
+                // 直接走输出分支，免去每帧一次 JSON 解析异常
+                val t = if (text.startsWith("{")) runCatching {
                     val e = Http.json.parseToJsonElement(text).takeIf { it is kotlinx.serialization.json.JsonObject }
                     ((e as? kotlinx.serialization.json.JsonObject)?.get("type") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                }.getOrNull()
+                }.getOrNull() else null
                 when (t) {
                     "exit" -> {
                         val msg = (runCatching { Http.json.parseToJsonElement(text).jsonObject["data"] }.getOrNull() as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "连接已断开"
                         status = "已断开：$msg"
                     }
                     "connected", "idle" -> {}
-                    else -> output.add(cleanAnsi(text))
+                    else -> appendOut(cleanAnsi(text))
                 }
             }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                output.add(cleanAnsi(bytes.utf8()))
+                appendOut(cleanAnsi(bytes.utf8()))
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (!closed) status = "连接失败：${t.message ?: "未知错误"}"

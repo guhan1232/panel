@@ -9,7 +9,8 @@ api.interceptors.response.use(
     const d = resp.data
     if (d && typeof d === 'object' && 'code' in d) {
       if (d.code !== 0) {
-        ElMessage.error(d.msg || '操作失败')
+        // N23：调用方可传 silent 静默本次错误弹窗（如升级等待轮询）
+        if (!(resp.config as any)?.silent) ElMessage.error(d.msg || '操作失败')
         // 统一包装为 Error：裸对象 rejection 会在 Vue 全局 errorHandler 里打印成 "Object" 难以排查
         return Promise.reject(new Error(d.msg || '操作失败'))
       }
@@ -20,7 +21,7 @@ api.interceptors.response.use(
   (err) => {
     if (err.response?.status === 401) {
       router.push('/login')
-    } else {
+    } else if (!(err.config as any)?.silent) {
       ElMessage.error(err.response?.data?.msg || err.message || '网络错误')
     }
     return Promise.reject(err)

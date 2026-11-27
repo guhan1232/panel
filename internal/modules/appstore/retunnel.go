@@ -35,9 +35,10 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/execx"
 )
 
-func (m *Module) registerRetunnelRoutes(g gin.IRouter) {
+func (m *Module) registerRetunnelRoutes(g gin.IRouter, rw gin.IRouter) {
 	r := g.Group("/tunnel/retunnel")
-	r.GET("/overview", m.rtOverview)
+	// N4：overview 在改密前返回 admin_one_time_password，viewer 不可读
+	rw.GET("/apps/tunnel/retunnel/overview", m.rtOverview)
 	r.POST("/issue", m.rtIssue)
 	r.GET("/pairing", m.rtPairingDownload)
 	r.POST("/console", m.rtConsole)
@@ -73,9 +74,14 @@ func rtSafePurgeDir(dir string) bool {
 	if !allowed {
 		return false
 	}
-	// 面板自身根与数据根不可整目录清除
-	for _, banned := range []string{"/opt/hanyuxin", "/opt/hanyuxin/data"} {
-		if abs == banned {
+	// N8：面板自身整棵树不可清除（旧逻辑只拒两个精确值，/opt/hanyuxin/data/certs-managed
+	// 等子目录都能通过并在"卸载并清理"时被 RemoveAll）。
+	if abs == "/opt/hanyuxin" || strings.HasPrefix(abs, "/opt/hanyuxin/") {
+		return false
+	}
+	// 容器运行时存储根同样不可整目录清除
+	for _, banned := range []string{"/var/lib/docker", "/var/lib/containerd", "/var/lib/kubelet"} {
+		if abs == banned || strings.HasPrefix(abs, banned+"/") {
 			return false
 		}
 	}
@@ -101,7 +107,8 @@ func (m *Module) tunnelUninstall(c *gin.Context) {
 	switch inst.Source {
 	case "system":
 		unit := inst.Service
-		if !strings.HasSuffix(unit, ".service") || strings.HasPrefix(unit, "hanyuxin") {
+		// N7：双重校验（白名单字符 + .service 后缀，拒绝路径分隔符）
+		if !unitNameRe.MatchString(unit) || strings.HasPrefix(unit, "hanyuxin") {
 			core.Err(c, 400, "非法服务单元: "+unit)
 			return
 		}
@@ -573,8 +580,9 @@ type rtConsoleSession struct {
 }
 
 var (
-	rtConsoleMu       sync.Mutex
-	rtConsoleSessions = map[string]*rtConsoleSession{} // key: inst.ID + "|" + password
+	rtConsoleMu           sync.Mutex
+	rtConsoleSessions     = map[string]*rtConsoleSession{} // key: inst.ID + "|" + password
+	rtConsoleMaxSessions             = 64                  // N27：缓存上限，超出淘汰最久未用的会话
 )
 
 // rtConsoleCall 代理一次控制台 API 调用；401 自动重登一次。
@@ -599,6 +607,22 @@ func (m *Module) rtConsoleCall(inst *tunnelInst, webAddr string, webTLS bool, pa
 			},
 		}
 		rtConsoleSessions[key] = sess
+		// N27：缓存无上限且 key 含口令——超过上限时按最近使用时间淘汰，防止长驻增长
+		if len(rtConsoleSessions) > rtConsoleMaxSessions {
+			oldestKey, oldestAt := "", time.Now()
+			for k, s := range rtConsoleSessions {
+				if oldestKey == "" || s.at.Before(oldestAt) {
+					oldestKey, oldestAt = k, s.at
+				}
+			}
+			if oldestKey != "" {
+				delete(rtConsoleSessions, oldestKey)
+			}
+		}
+	} else {
+		sess.mu.Lock()
+		sess.at = time.Now()
+		sess.mu.Unlock()
 	}
 	rtConsoleMu.Unlock()
 
