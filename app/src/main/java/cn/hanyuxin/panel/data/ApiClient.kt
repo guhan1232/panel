@@ -90,7 +90,8 @@ object Http {
     }
 
     fun clientFor(server: ServerInfo, token: String?): OkHttpClient {
-        val key = "${server.host}|${token ?: ""}|${ServerStore.pin(server.host) ?: ""}"
+        // 缓存键不再拼明文 token，改用其哈希（token 变化时键随之变化，且不泄露原文）
+        val key = "${server.host}|${ServerStore.pin(server.host) ?: ""}|${(token ?: "").hashCode()}"
         clients[key]?.let { return it }
         val tm = TofuTrustManager(
             pinProvider = { ServerStore.pin(server.host) },
@@ -115,9 +116,13 @@ object Http {
                     b.header("Cookie", "wm_entrance=${server.entrance}")
                 }
                 b.header("Accept", "application/json")
-                android.util.Log.d("AZHTTP", "REQ " + chain.request().method + " " + chain.request().url + " token=" + (token?.take(10) ?: "null") + " entrance=" + server.entrance)
+                if (cn.hanyuxin.panel.BuildConfig.DEBUG) {
+                    android.util.Log.d("AZHTTP", "REQ " + chain.request().method + " " + chain.request().url + " token?=" + (!token.isNullOrBlank()))
+                }
                 val resp = chain.proceed(b.build())
-                android.util.Log.d("AZHTTP", "RESP " + resp.code + " " + chain.request().url)
+                if (cn.hanyuxin.panel.BuildConfig.DEBUG) {
+                    android.util.Log.d("AZHTTP", "RESP " + resp.code + " " + chain.request().url)
+                }
                 resp
             }
         val c = builder.build()

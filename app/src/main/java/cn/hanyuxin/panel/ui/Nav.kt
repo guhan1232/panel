@@ -130,22 +130,26 @@ suspend fun <T> apiGuard(onError: (Exception) -> Unit = {}, block: suspend () ->
 
 /** 扫码分发：已有该服务器的有效会话 → 直接授权；否则先落库再走登录（登录后自动继续授权）。 */
 fun handleScan(qr: QrData) {
+    // 仅当栈顶是扫码页时弹出：深链唤起时栈上没有扫码页，无条件 pop 会误关用户当前页面
+    fun popIfScanner() {
+        if (Router.stack.value.lastOrNull() is Router.Route.Scanner) Router.pop()
+    }
     // 绑定码（Web 生成的绑定密钥）：保存服务器+持久化密钥 → 免密 bind-login → 自动进入主界面。
     // 密钥落库（bindKey）：此后令牌失效（过期/面板侧吊销）点卡片即免密重连，无需账号密码。
     if (qr.bindKey.isNotBlank()) {
         ServerStore.upsert(qr.host, qr.entrance, bindKey = qr.bindKey)
         val s = ServerStore.byHost(qr.host) ?: return
-        Router.pop() // 关闭扫码页
+        popIfScanner() // 关闭扫码页
         Router.push(Router.Route.BindLogin(s, qr.bindKey, onClose = { Router.pop() }))
         return
     }
     val existing = ServerStore.byHost(qr.host)
     if (existing != null && ServerStore.token(qr.host) != null) {
-        Router.push(Router.Route.QrApprove(existing, qr.key, onDone = { Router.pop(); Router.pop() }))
+        Router.push(Router.Route.QrApprove(existing, qr.key, onDone = { Router.pop(); popIfScanner() }))
     } else {
         ServerStore.upsert(qr.host, qr.entrance)
         val s = ServerStore.byHost(qr.host) ?: return
-        Router.pop() // 关闭扫码页
+        popIfScanner() // 关闭扫码页
         Router.push(Router.Route.Login(s, qr.key, onLoggedIn = { Session.enter(it) }, onClose = { Router.pop() }))
     }
 }
@@ -200,7 +204,6 @@ fun RootApp() {
             current != null -> MainScaffold()
             else -> ServersScreen(
                 onEnter = { s ->
-                    android.util.Log.d("AZAPP", "card click token="+(ServerStore.token(s.host)!=null)+" host="+s.host)
                     if (ServerStore.token(s.host) != null) {
                         Session.enter(s)
                     } else if (s.bindKey.isNotBlank()) {

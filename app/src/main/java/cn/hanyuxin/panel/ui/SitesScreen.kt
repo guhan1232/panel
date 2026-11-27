@@ -92,6 +92,7 @@ fun SitesScreen(server: ServerInfo) {
                                                     scope.launch {
                                                         apiGuard(onError = { err = it.message }) { Api.toggleSite(clientFor(server), s.id) }?.let {
                                                             reload++
+                                                            err = null // 启停成功：清残留错误
                                                         }
                                                         toggling = null
                                                     }

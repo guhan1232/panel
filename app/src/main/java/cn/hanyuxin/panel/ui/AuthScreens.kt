@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Add
@@ -70,6 +71,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
@@ -89,6 +92,7 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.Executors
@@ -301,15 +305,23 @@ fun AddServerScreen(onDone: () -> Unit) {
     var err by remember { mutableStateOf<String?>(null) }
 
     BankAuthPage("手动添加服务器", "面板地址形如 https://IP:端口；入口码见安装完成提示或 Web 登录页地址 /s/<入口码>") {
-        OutlinedTextField(host, { host = it }, label = { Text("面板地址") }, placeholder = { Text("https://IP:端口，如 https://1.2.3.4:27958") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(host, { host = it }, label = { Text("面板地址") }, placeholder = { Text("https://IP:端口，如 https://1.2.3.4:27958") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            // L7：明文 HTTP 提示加密风险
+            supportingText = {
+                if (host.trim().startsWith("http://")) {
+                    Text("明文 HTTP：登录凭据不加密，建议 HTTPS", fontSize = 12.sp, color = WarnAmber)
+                }
+            })
         OutlinedTextField(entrance, { entrance = it }, label = { Text("安全入口码") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(name, { name = it }, label = { Text("备注名（可选）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         ErrorBanner(err)
         Button(
             onClick = {
                 val h = host.trim()
-                if (!h.startsWith("http://") && !h.startsWith("https://")) {
-                    err = "面板地址需以 http(s):// 开头"
+                // L7：host 形态校验（http/https + 域名或 IP + 可选端口 + 可选结尾斜杠，
+                //      ServerStore.upsert 会统一去尾斜杠）
+                if (!Regex("^https?://[A-Za-z0-9.\\-]+(:\\d{1,5})?/?$").matches(h)) {
+                    err = "面板地址格式不正确，需形如 https://IP:端口"
                     return@Button
                 }
                 if (entrance.isBlank()) {
@@ -340,8 +352,16 @@ fun ScannerScreen(onQr: (QrData) -> Unit, onClose: () -> Unit, onText: ((String)
 
     val previewView = remember { PreviewView(ctx) }
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
-    var result by remember { mutableStateOf<QrData?>(null) }
-    DisposableEffect(Unit) { onDispose { analyzerExecutor.shutdown() } }
+    // N22：记录已绑定的 provider，离开扫码页时解绑相机（旧实现仅关闭分析线程，
+    // 相机绑定在 Activity 生命周期上持续打开）
+    val cameraProviderRef = remember { mutableStateOf<androidx.camera.lifecycle.ProcessCameraProvider?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            // L2：先解绑相机（停止投递分析帧）再关线程池，避免向已 shutdown 的 executor 投递任务
+            cameraProviderRef.value?.unbindAll()
+            analyzerExecutor.shutdown()
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (hasPermission) {
@@ -351,6 +371,9 @@ fun ScannerScreen(onQr: (QrData) -> Unit, onClose: () -> Unit, onText: ((String)
                     val fut = ProcessCameraProvider.getInstance(ctx)
                     fut.addListener({ cont.resume(fut.get()) }, ContextCompat.getMainExecutor(ctx))
                 }
+                // L4：provider 就绪前页面可能已退出（协程已取消）——取消则不再绑定相机
+                ensureActive()
+                cameraProviderRef.value = provider
                 val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
                 val reader = MultiFormatReader().apply {
                     setHints(
@@ -364,6 +387,9 @@ fun ScannerScreen(onQr: (QrData) -> Unit, onClose: () -> Unit, onText: ((String)
                     .setTargetResolution(android.util.Size(1280, 720))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
+                // L1：扫码结果改为分析闭包内局部 var（单线程 executor 独占访问），
+                // 不在分析线程读写 Compose snapshot 状态；onQr 仍切回主线程回调
+                var result: QrData? = null
                 analysis.setAnalyzer(analyzerExecutor) { proxy ->
                     if (result == null) {
                         decodeFrame(reader, proxy)?.let { text ->
@@ -473,7 +499,9 @@ fun LoginScreen(server: ServerInfo, qrKey: String, onLoggedIn: (ServerInfo) -> U
             visualTransformation = PasswordVisualTransformation(),
         )
         if (need2fa) {
-            OutlinedTextField(code, { code = it }, label = { Text("两因素验证码（6 位）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(code, { code = it }, label = { Text("两因素验证码（6 位）") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                // 2FA 为纯数字：数字密码键盘 + 完成键
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done))
         }
         ErrorBanner(err)
         status?.let { Text(it, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) }
@@ -499,10 +527,19 @@ fun LoginScreen(server: ServerInfo, qrKey: String, onLoggedIn: (ServerInfo) -> U
                             if (qrKey.isNotBlank()) {
                                 status = "登录成功，正在为浏览器授权…"
                                 val c = clientFor(ServerStore.byHost(server.host) ?: server)
-                                runCatching { Api.qrConfirm(c, qrKey) }
-                                runCatching { Api.qrApprove(c, qrKey) }
-                                status = "已确认，浏览器将自动登录"
-                                kotlinx.coroutines.delay(800)
+                                // M2：自动授权失败不再静默吞掉——apiGuard 包裹，失败原因透出给用户
+                                var authErr: String? = null
+                                val confirmed =
+                                    apiGuard(onError = { e -> authErr = e.message ?: "授权失败" }) { Api.qrConfirm(c, qrKey) } != null &&
+                                    apiGuard(onError = { e -> authErr = e.message ?: "授权失败" }) { Api.qrApprove(c, qrKey) } != null
+                                if (confirmed) {
+                                    status = "已确认，浏览器将自动登录"
+                                    kotlinx.coroutines.delay(800)
+                                } else {
+                                    status = "登录成功，但为浏览器授权失败：${authErr ?: "会话已失效"}；请在 Web 端重新扫码"
+                                    // 仅登录不授权：停留片刻让用户读到提示，再正常进入面板
+                                    kotlinx.coroutines.delay(3000)
+                                }
                             }
                             onLoggedIn(ServerStore.byHost(server.host) ?: server)
                             onClose()

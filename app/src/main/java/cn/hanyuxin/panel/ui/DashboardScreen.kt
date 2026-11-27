@@ -46,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,10 +62,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import cn.hanyuxin.panel.data.Api
 import cn.hanyuxin.panel.data.DashboardSummary
 import cn.hanyuxin.panel.data.ServerInfo
@@ -193,12 +197,29 @@ private fun MetricRow(title: String, progress: Float, value: String, sub: String
 fun DashboardScreen(server: ServerInfo) {
     var data by remember(server.host) { mutableStateOf<DashboardSummary?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
+    var retry by remember { mutableStateOf(0) }
 
-    LaunchedEffect(server.host) {
+    // 生命周期门控：ON_STOP 暂停轮询、ON_START 恢复，避免后台页面持续打接口。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var polling by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> polling = true
+                Lifecycle.Event.ON_STOP -> polling = false
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(server.host, retry) {
         while (true) {
-            runCatching { Api.dashboard(clientFor(server)) }
-                .onSuccess { data = it; err = null }
-                .onFailure { err = (it::class.simpleName ?: "Error") + ": " + (it.message ?: "无详情") }
+            if (!polling) { delay(500); continue } // 后台挂起：循环顶短等待空转，回前台自动续跑
+            apiGuard(onError = { err = (it::class.simpleName ?: "Error") + ": " + (it.message ?: "无详情") }) {
+                Api.dashboard(clientFor(server))
+            }?.let { data = it; err = null }
             delay(3000)
         }
     }
@@ -206,7 +227,6 @@ fun DashboardScreen(server: ServerInfo) {
     val d = data
     val cur = d?.current
     val loadPct = ((cur?.load1 ?: 0.0) / 4.0).coerceIn(0.0, 1.0).toFloat()
-    val disk = d?.disks?.firstOrNull()
     val uptimeDays = (d?.host?.uptime ?: 0) / 86400
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -215,8 +235,14 @@ fun DashboardScreen(server: ServerInfo) {
                 item {
                     Column(Modifier.padding(16.dp)) {
                         Spacer(Modifier.height(10.dp))
-                        LoadingView()
-                        ErrorBanner(err)
+                        if (err == null) {
+                            LoadingView()
+                        } else {
+                            // 首屏加载失败：不再恒显加载，展示错误并支持手动重试（retry 变化重启加载协程）
+                            ErrorBanner(err)
+                            Spacer(Modifier.height(10.dp))
+                            ActionChip("重试", false) { retry++ }
+                        }
                     }
                 }
                 return@LazyColumn
@@ -423,13 +449,16 @@ fun DashboardScreen(server: ServerInfo) {
                             pct(cur?.mem_pct ?: 0.0),
                             "${humanSize(cur?.mem_used ?: 0)} / ${humanSize(cur?.mem_total ?: 0)}",
                         )
-                        Box(Modifier.fillMaxWidth().height(0.7.dp).background(Hairline))
-                        MetricRow(
-                            "磁盘 ${disk?.mount ?: "/"}",
-                            ((disk?.used_pct ?: 0.0) / 100.0).toFloat(),
-                            pct(disk?.used_pct ?: 0.0),
-                            "${humanSize(disk?.used ?: 0)} / ${humanSize(disk?.total ?: 0)} · ${disk?.fs ?: "-"}",
-                        )
+                        // 磁盘：渲染全部挂载点（此前仅显示 firstOrNull，多盘机器漏显其余磁盘）
+                        d.disks.forEach { disk ->
+                            Box(Modifier.fillMaxWidth().height(0.7.dp).background(Hairline))
+                            MetricRow(
+                                "磁盘 ${disk.mount}",
+                                (disk.used_pct / 100.0).toFloat(),
+                                pct(disk.used_pct),
+                                "${humanSize(disk.used)} / ${humanSize(disk.total)} · ${disk.fs}",
+                            )
+                        }
                         Box(Modifier.fillMaxWidth().height(0.7.dp).background(Hairline))
                         MetricRow(
                             "系统负载",

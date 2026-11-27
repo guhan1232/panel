@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,12 +67,15 @@ fun FirewallScreen(server: ServerInfo) {
     var action by remember { mutableStateOf("accept") }
     var source by remember { mutableStateOf("") }
     var remark by remember { mutableStateOf("") }
+    var syncConfirm by remember { mutableStateOf(false) }
 
     fun act(block: suspend () -> Unit) {
         if (busy) return
         busy = true
         scope.launch {
-            try { block(); reload++ } catch (e: Exception) { err = e.message ?: "操作失败" } finally { busy = false }
+            // apiGuard：会话过期自动退登录；其余错误写 err 横幅，成功才刷新并清横幅
+            apiGuard(onError = { err = it.message ?: "操作失败" }) { block() }?.let { reload++; err = null }
+            busy = false
         }
     }
 
@@ -103,7 +108,7 @@ fun FirewallScreen(server: ServerInfo) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
             ActionChip("添加规则", busy) { addOpen = true; ports = ""; source = ""; remark = "" }
-            ActionChip("同步到系统", busy) { act { Api.fwSync(clientFor(server)) } }
+            ActionChip("同步到系统", busy) { syncConfirm = true }
         }
         Column(Modifier.padding(horizontal = 14.dp)) { ErrorBanner(err) }
         val list = rules
@@ -170,6 +175,17 @@ fun FirewallScreen(server: ServerInfo) {
             dismissButton = { TextButton(onClick = { confirmDel = null }) { Text("取消") } },
         )
     }
+    if (syncConfirm) {
+        AlertDialog(
+            onDismissRequest = { syncConfirm = false },
+            title = { Text("同步到系统") },
+            text = { Text("将把面板内规则同步写入系统防火墙（${status?.tool ?: "系统工具"}），同步后以系统实际生效规则为准。规则误配可能导致 SSH 等服务不可达，请先核对规则再执行。") },
+            confirmButton = {
+                TextButton(onClick = { syncConfirm = false; act { Api.fwSync(clientFor(server)) } }) { Text("同步", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { syncConfirm = false }) { Text("取消") } },
+        )
+    }
 }
 
 /** 双态选择小胶囊（FilterChip 简化封装）。 */
@@ -178,11 +194,19 @@ private fun FilterSel(selected: Boolean, onClick: () -> Unit, label: @Composable
     androidx.compose.material3.FilterChip(selected = selected, onClick = onClick, label = label)
 }
 
+/** 证书剩余天数阈值着色：≤15 红 / ≤30 琥珀 / 其余绿。 */
+private fun daysLeftColor(days: Int): Color = when {
+    days <= 15 -> DangerRed
+    days <= 30 -> WarnAmber
+    else -> OkGreen
+}
+
 // ============ SSL 证书 ============
 
 @Composable
 fun CertsScreen(server: ServerInfo) {
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
     var certs by remember { mutableStateOf<List<CertInfo>?>(null) }
     var reload by remember { mutableStateOf(0) }
     var err by remember { mutableStateOf<String?>(null) }
@@ -192,12 +216,17 @@ fun CertsScreen(server: ServerInfo) {
     var email by remember { mutableStateOf("") }
     var issueOut by remember { mutableStateOf<String?>(null) }
     var confirmDel by remember { mutableStateOf<CertInfo?>(null) }
+    var uploadOpen by remember { mutableStateOf(false) }
+    var upCert by remember { mutableStateOf("") }
+    var upKey by remember { mutableStateOf("") }
 
     fun act(block: suspend () -> Unit) {
         if (busy) return
         busy = true
         scope.launch {
-            try { block(); reload++ } catch (e: Exception) { err = e.message ?: "操作失败" } finally { busy = false }
+            // apiGuard：会话过期自动退登录；其余错误写 err 横幅，成功才刷新并清横幅
+            apiGuard(onError = { err = it.message ?: "操作失败" }) { block() }?.let { reload++; err = null }
+            busy = false
         }
     }
 
@@ -212,6 +241,7 @@ fun CertsScreen(server: ServerInfo) {
         Column(Modifier.padding(horizontal = 14.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
                 ActionChip("申请证书", busy) { issueOpen = true; issueOut = null }
+                ActionChip("上传证书", busy) { uploadOpen = true }
             }
             ErrorBanner(err)
         }
@@ -227,7 +257,12 @@ fun CertsScreen(server: ServerInfo) {
                                 Icons.Outlined.VpnKey, BrandGold,
                                 c.domain,
                                 "到期 ${c.not_after.take(10)} · 剩 ${c.days_left} 天 · ${if (c.source == "acme") "ACME" else "上传"}",
-                                trailing = { ActionChip("删除", busy, danger = true) { confirmDel = c } },
+                                trailing = {
+                                    // 剩余天数阈值着色：≤15 红 / ≤30 琥珀 / 其余绿
+                                    BankTagChip("剩 ${c.days_left} 天", daysLeftColor(c.days_left))
+                                    Spacer(Modifier.width(6.dp))
+                                    ActionChip("删除", busy, danger = true) { confirmDel = c }
+                                },
                             )
                         }
                     }
@@ -261,6 +296,31 @@ fun CertsScreen(server: ServerInfo) {
                 }) { Text("申请") }
             },
             dismissButton = { TextButton(onClick = { issueOpen = false }) { Text("关闭") } },
+        )
+    }
+    if (uploadOpen) {
+        AlertDialog(
+            onDismissRequest = { uploadOpen = false },
+            title = { Text("上传证书") },
+            text = {
+                Column {
+                    OutlinedTextField(value = upCert, onValueChange = { upCert = it }, label = { Text("证书 PEM（-----BEGIN CERTIFICATE 开头）") }, modifier = Modifier.fillMaxWidth(), minLines = 4)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(value = upKey, onValueChange = { upKey = it }, label = { Text("私钥 PEM（-----BEGIN 开头）") }, modifier = Modifier.fillMaxWidth(), minLines = 4)
+                    Spacer(Modifier.height(6.dp))
+                    Text("分别粘贴证书与私钥的 PEM 原文，上传后立即生效", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = upCert.isNotBlank() && upKey.isNotBlank() && !busy, onClick = {
+                    act {
+                        Api.certUpload(clientFor(server), upCert.trim(), upKey.trim())
+                        uploadOpen = false; upCert = ""; upKey = ""
+                        android.widget.Toast.makeText(ctx, "证书上传成功", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("上传") }
+            },
+            dismissButton = { TextButton(onClick = { uploadOpen = false }) { Text("取消") } },
         )
     }
     confirmDel?.let { c ->

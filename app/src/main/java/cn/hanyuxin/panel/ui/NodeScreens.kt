@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.hanyuxin.panel.data.Api
 import cn.hanyuxin.panel.data.NodeItem
+import cn.hanyuxin.panel.data.UnauthorizedException
 import cn.hanyuxin.panel.data.ServerInfo
 import cn.hanyuxin.panel.data.clientFor
 import kotlinx.coroutines.launch
@@ -86,6 +87,12 @@ private fun isNodeOnline(n: NodeItem): Boolean {
 
 private fun seenLabel(n: NodeItem): String =
     if (n.last_seen.isBlank()) "从未上报" else "最近上报 " + n.last_seen.trim().take(19)
+
+/** 执行失败文案：连接超时（网关读超时）单独提示——脚本可能仍在节点上执行，防止盲目重试破坏性脚本。 */
+private fun execFailText(e: Exception): String =
+    if (e is java.net.SocketTimeoutException)
+        "连接超时：脚本可能仍在节点上执行，请稍后在节点上核对结果，勿盲目重试破坏性脚本"
+    else "执行失败: ${e.message}"
 
 // ============ 多机管理（总览） ============
 
@@ -226,6 +233,7 @@ private fun BatchExecDialog(server: ServerInfo, targets: List<NodeItem>, onDismi
     val scope = rememberCoroutineScope()
     var script by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
+    var confirmRun by remember { mutableStateOf(false) }
     var output by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -257,30 +265,48 @@ private fun BatchExecDialog(server: ServerInfo, targets: List<NodeItem>, onDismi
             }
         },
         confirmButton = {
+            // 点「执行」先二次确认（回显节点数与脚本），确认后才逐节点下发
             TextButton(
                 enabled = script.isNotBlank() && !running,
-                onClick = {
-                    running = true
-                    scope.launch {
-                        val sb = StringBuilder()
-                        targets.forEach { n ->
-                            sb.appendLine("━━ ${n.name.ifBlank { n.hostname }} ━━")
-                            sb.appendLine(
-                                try {
-                                    Api.nodeExec(clientFor(server), n.id, script).ifBlank { "(无输出)" }
-                                } catch (e: Exception) {
-                                    "执行失败: ${e.message}"
-                                },
-                            )
-                            output = sb.toString()
-                        }
-                        running = false
-                    }
-                },
+                onClick = { confirmRun = true },
             ) { Text(if (running) "执行中…" else "执行") }
         },
         dismissButton = { TextButton(enabled = !running, onClick = onDismiss) { Text("关闭") } },
     )
+
+    // 批量下发二次确认：回显节点数与脚本摘要，确认钮危险红
+    if (confirmRun) {
+        AlertDialog(
+            onDismissRequest = { if (!running) confirmRun = false },
+            title = { Text("确认批量执行") },
+            text = { Text("将向 ${targets.size} 台在线节点依次下发以下脚本：\n${script.take(400)}${if (script.length > 400) "…" else ""}\n\n脚本将逐台执行并聚合输出，请确认内容无误。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRun = false
+                    running = true
+                    scope.launch {
+                        val sb = StringBuilder()
+                        // 会话过期（apiGuard 内已退登录）后停止下发剩余节点
+                        var sessionLost = false
+                        targets.forEach { n ->
+                            if (sessionLost) return@forEach
+                            sb.appendLine("━━ ${n.name.ifBlank { n.hostname }} ━━")
+                            val out = apiGuard(onError = { e ->
+                                sb.appendLine(execFailText(e))
+                                if (e is UnauthorizedException) sessionLost = true
+                            }) { Api.nodeExec(clientFor(server), n.id, script) }
+                            if (out != null) sb.appendLine(out.ifBlank { "(无输出)" })
+                            output = sb.toString()
+                        }
+                        if (sessionLost) sb.appendLine("会话已过期，已停止下发剩余节点。")
+                        output = sb.toString()
+                        running = false
+                    }
+                }) { Text("全部执行", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRun = false }) { Text("取消") } },
+        )
+    }
 }
 
 // ============ 单机管理 ============
@@ -296,6 +322,7 @@ fun NodeDetailScreen(server: ServerInfo, node: NodeItem) {
     var err by remember { mutableStateOf<String?>(null) }
     val history = remember { mutableStateListOf<String>() }
     var rebootConfirm by remember { mutableStateOf(false) }
+    var execConfirm by remember { mutableStateOf<String?>(null) }
 
     val quick = listOf(
         QuickCmd("系统信息", Icons.Outlined.Info, "uname -a && uptime && hostname"),
@@ -310,14 +337,14 @@ fun NodeDetailScreen(server: ServerInfo, node: NodeItem) {
         if (busy || cmd.isBlank()) return
         busy = true; err = null
         scope.launch {
-            try {
+            // apiGuard：会话过期自动退登录；连接超时单独文案（脚本可能仍在执行，勿盲目重试）
+            apiGuard(onError = { err = execFailText(it) }) {
                 val out = Api.nodeExec(clientFor(server), node.id, cmd)
                 output = "$ $cmd\n" + out.ifBlank { "(无输出)" }
                 if (history.firstOrNull() != cmd) history.add(0, cmd)
                 if (history.size > 8) history.removeAt(history.lastIndex)
-            } catch (e: Exception) {
-                err = "执行失败: ${e.message}"
-            } finally { busy = false }
+            }
+            busy = false
         }
     }
 
@@ -401,7 +428,7 @@ fun NodeDetailScreen(server: ServerInfo, node: NodeItem) {
                         }
                         Spacer(Modifier.height(10.dp))
                         androidx.compose.material3.Button(
-                            onClick = { run(script) },
+                            onClick = { execConfirm = script },
                             enabled = script.isNotBlank() && !busy,
                             modifier = Modifier.fillMaxWidth().height(42.dp),
                             shape = RoundedCornerShape(21.dp),
@@ -439,6 +466,19 @@ fun NodeDetailScreen(server: ServerInfo, node: NodeItem) {
                 }) { Text("重启", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { rebootConfirm = false }) { Text("取消") } },
+        )
+    }
+
+    // 自由 shell 执行确认：回显节点名与脚本摘要，确认钮危险红
+    execConfirm?.let { cmd ->
+        AlertDialog(
+            onDismissRequest = { execConfirm = null },
+            title = { Text("执行脚本") },
+            text = { Text("将向节点「${node.name.ifBlank { node.hostname }}」执行以下脚本：\n${cmd.take(400)}${if (cmd.length > 400) "…" else ""}\n\n请确认脚本内容，误操作可能影响节点服务。") },
+            confirmButton = {
+                TextButton(onClick = { execConfirm = null; run(cmd) }) { Text("执行", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { execConfirm = null }) { Text("取消") } },
         )
     }
 }

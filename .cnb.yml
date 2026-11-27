@@ -69,9 +69,14 @@ azapp:
             mkdir -p /workspace/dist
             cp app/build/outputs/apk/release/app-release.apk /workspace/dist/hanyuxin-panel-$VER.apk
             echo "version: $VER (code $CODE)"
-            sha256sum /workspace/dist/hanyuxin-panel-$VER.apk
+            SHA=$(sha256sum /workspace/dist/hanyuxin-panel-$VER.apk | awk '{print $1}')
+            echo "sha256: $SHA"
             ls -lh /workspace/dist/
             echo "$VER" > /workspace/dist/VERSION
+            # 生成带 sha256 的 VERSION.json：随 Release 附件分发，供 APP 免登录更新源做完整性校验
+            NOTES=$(sed -n 's/.*"release_notes"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' VERSION.json)
+            printf '{\n  "latest_version": "%s",\n  "release_notes": "%s",\n  "sha256": "%s"\n}\n' "$VER" "$NOTES" "$SHA" > /workspace/dist/VERSION.json
+            cat /workspace/dist/VERSION.json
         - name: 发布到面板（在线更新源注册）
           script: |
             VER=$(cat /workspace/dist/VERSION)
@@ -82,7 +87,8 @@ azapp:
               echo "未配置 PANEL_URL / PANEL_API_TOKEN（密钥仓库 env.yml），跳过面板发布（不影响构建）"
               exit 0
             fi
-            NOTES="CNB 云端构建正式签名 v$VER"
+            NOTES=$(sed -n 's/.*"release_notes"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' VERSION.json)
+            [ -z "$NOTES" ] && NOTES="CNB 云端构建正式签名 v$VER"
             CODE=$(curl -sf -X POST "$PANEL_URL/api/setting/app-config" \
               -H "Authorization: Bearer $PANEL_API_TOKEN" -H "Content-Type: application/json" \
               -d "{\"latest_version\":\"$VER\",\"apk_url\":\"$DLURL\",\"public_url\":\"$PANEL_URL\",\"release_notes\":\"$NOTES\",\"sha256\":\"$SHA\"}" \
@@ -101,17 +107,20 @@ azapp:
           script: |
             VER=$(cat /workspace/dist/VERSION)
             APK=/workspace/dist/hanyuxin-panel-$VER.apk
-            NAME=hanyuxin-panel-$VER.apk
-            SIZE=$(stat -c%s "$APK")
-            REL=$(curl -sf -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/tags/app-release")
+            REL=$(curl -sf -H "Authorization: Bearer $PANEL_API_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/tags/app-release")
             REL_ID=$(echo "$REL" | grep -o '"id":"[0-9]*"' | head -1 | grep -o '[0-9]*')
             echo "release id: $REL_ID"
-            UP=$(curl -sf -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" -H "Content-Type: application/json" \
-              -d "{\"asset_name\":\"$NAME\",\"size\":$SIZE,\"overwrite\":true}" \
-              "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/$REL_ID/asset-upload-url")
-            UPLOAD_URL=$(echo "$UP" | grep -o '"upload_url":"[^"]*"' | cut -d'"' -f4)
-            VERIFY_URL=$(echo "$UP" | grep -o '"verify_url":"[^"]*"' | cut -d'"' -f4)
-            echo "upload url acquired"
-            curl -sf -X PUT -T "$APK" "$UPLOAD_URL"
-            curl -sf -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$VERIFY_URL"
-            echo "附件已上传并确认：$NAME"
+            # APK + VERSION.json（含 sha256）两个附件都随 Release 分发
+            for F in "$APK" /workspace/dist/VERSION.json; do
+              NAME=$(basename "$F")
+              SIZE=$(stat -c%s "$F")
+              UP=$(curl -sf -X POST -H "Authorization: Bearer $PANEL_API_TOKEN" -H "Accept: application/json" -H "Content-Type: application/json" \
+                -d "{\"asset_name\":\"$NAME\",\"size\":$SIZE,\"overwrite\":true}" \
+                "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/$REL_ID/asset-upload-url")
+              UPLOAD_URL=$(echo "$UP" | grep -o '"upload_url":"[^"]*"' | cut -d'"' -f4)
+              VERIFY_URL=$(echo "$UP" | grep -o '"verify_url":"[^"]*"' | cut -d'"' -f4)
+              echo "upload url acquired: $NAME"
+              curl -sf -X PUT -T "$F" "$UPLOAD_URL"
+              curl -sf -X POST -H "Authorization: Bearer $PANEL_API_TOKEN" -H "Accept: application/json" "$VERIFY_URL"
+              echo "附件已上传并确认：$NAME"
+            done

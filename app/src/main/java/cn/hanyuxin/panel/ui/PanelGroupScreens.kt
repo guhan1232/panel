@@ -89,36 +89,47 @@ internal fun StatusPill(text: String, tint: Color) {
 fun AuditScreen(server: ServerInfo) {
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
-    var items by remember { mutableStateOf<List<Any>>(emptyList()) }
+    // AU-1：按 tab 各持类型化列表，消除 List<Any> 强转崩溃链（响应错位写入不再可能）
+    var opsItems by remember { mutableStateOf<List<AuditItem>?>(null) }
+    var ttyItems by remember { mutableStateOf<List<TermLogItem>?>(null) }
     var total by remember { mutableIntStateOf(0) }
     var page by remember { mutableIntStateOf(1) }
     var loading by remember { mutableStateOf(true) }
     var err by remember { mutableStateOf<String?>(null) }
+    // A1：筛选输入本地态 + applied 快照态（查询时拷贝；翻页/换 tab 只用 applied）
     var fMethod by remember { mutableStateOf("") }
     var fPath by remember { mutableStateOf("") }
     var fUser by remember { mutableStateOf("") }
+    var apMethod by remember { mutableStateOf("") }
+    var apPath by remember { mutableStateOf("") }
+    var apUser by remember { mutableStateOf("") }
 
     val client = clientFor(server)
+    var reqId by remember { mutableIntStateOf(0) } // A2：请求序号守卫，旧响应不回写
     fun load() {
         loading = true; err = null
+        val req = ++reqId
+        val t = tab; val pg = page
+        val m = apMethod; val p = apPath; val u = apUser
         scope.launch {
-            apiGuard(onError = { err = it.message }) {
-                if (tab == 0) {
-                    val d = Api.auditOps(client, page, 20, fMethod, fPath, fUser)
-                    items = d.items; total = d.total.toInt()
-                } else {
-                    val d = Api.auditTty(client, page, 20, fUser)
-                    items = d.items; total = d.total.toInt()
-                }
+            if (t == 0) {
+                val d = apiGuard(onError = { if (req == reqId) err = it.message }) { Api.auditOps(client, pg, 20, m, p, u) }
+                if (req != reqId) return@launch // 旧响应：丢弃
+                if (d != null) { opsItems = d.items; total = d.total.toInt(); err = null }
+            } else {
+                val d = apiGuard(onError = { if (req == reqId) err = it.message }) { Api.auditTty(client, pg, 20, u) }
+                if (req != reqId) return@launch // 旧响应：丢弃
+                if (d != null) { ttyItems = d.items; total = d.total.toInt(); err = null }
             }
-            loading = false
+            if (req == reqId) loading = false
         }
     }
     LaunchedEffect(tab, page) { load() }
 
     PageScaffold("审计日志") {
         Column(Modifier.padding(horizontal = 16.dp)) {
-            Segmented(listOf("操作日志", "终端命令"), tab, onSelect = { tab = it; page = 1; items = emptyList() })
+            // A3：换 tab 清两列表 + total 并立即置 loading，避免旧 total/空态闪烁
+            Segmented(listOf("操作日志", "终端命令"), tab, onSelect = { if (tab != it) { tab = it; page = 1; opsItems = null; ttyItems = null; total = 0; loading = true } })
         }
         ErrorBanner(err)
         if (tab == 0) {
@@ -144,7 +155,11 @@ fun AuditScreen(server: ServerInfo) {
                     fUser, { fUser = it }, label = { Text("操作人") },
                     modifier = Modifier.weight(1f), singleLine = true, textStyle = MaterialTheme.typography.bodySmall,
                 )
-                ActionChip("查询", busy = false) { page = 1; load() }
+                ActionChip("查询", busy = loading) {
+                    apMethod = fMethod; apPath = fPath; apUser = fUser
+                    // A2：page!=1 时只翻页，由 LaunchedEffect 统一触发，消除双请求
+                    if (page == 1) load() else page = 1
+                }
             }
         } else {
             Row(
@@ -156,7 +171,10 @@ fun AuditScreen(server: ServerInfo) {
                     fUser, { fUser = it }, label = { Text("操作人") },
                     modifier = Modifier.weight(1f), singleLine = true, textStyle = MaterialTheme.typography.bodySmall,
                 )
-                ActionChip("查询", busy = false) { page = 1; load() }
+                ActionChip("查询", busy = loading) {
+                    apMethod = fMethod; apPath = fPath; apUser = fUser
+                    if (page == 1) load() else page = 1
+                }
             }
         }
         if (loading) {
@@ -173,45 +191,48 @@ fun AuditScreen(server: ServerInfo) {
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (items.isEmpty()) item { EmptyView("暂无记录") }
                 if (tab == 0) {
-                    items(items, key = { (it as AuditItem).id }) { raw ->
-                        val it = raw as AuditItem
-                        PanelCard {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                    val ops = opsItems
+                    if (!ops.isNullOrEmpty()) {
+                        items(ops, key = { it.id }) { it ->
+                            PanelCard {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "${it.method} ${it.status}",
+                                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                        color = if (it.method == "DELETE") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(it.created_at?.take(19)?.replace('T', ' ') ?: "", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text(it.path, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
                                 Text(
-                                    "${it.method} ${it.status}",
-                                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                                    color = if (it.method == "DELETE") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.weight(1f),
+                                    listOfNotNull(
+                                        it.action?.takeIf { a -> a.isNotBlank() && a != it.method + " " + it.path },
+                                        it.username, it.ip,
+                                        it.cost_ms.takeIf { c -> c > 0 }?.let { c -> "${c}ms" },
+                                    ).joinToString(" · "),
+                                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                Text(it.created_at?.take(19)?.replace('T', ' ') ?: "", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text(it.path, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
-                            Text(
-                                listOfNotNull(
-                                    it.action?.takeIf { a -> a.isNotBlank() && a != it.method + " " + it.path },
-                                    it.username, it.ip,
-                                    it.cost_ms.takeIf { c -> c > 0 }?.let { c -> "${c}ms" },
-                                ).joinToString(" · "),
-                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
-                    }
+                    } else item { EmptyView("暂无记录") }
                 } else {
-                    items(items, key = { (it as TermLogItem).id }) { raw ->
-                        val it = raw as TermLogItem
-                        PanelCard {
-                            Text(
-                                it.line, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurface, maxLines = 3,
-                            )
-                            Text(
-                                listOfNotNull(it.username, it.created_at?.take(19)?.replace('T', ' ')).joinToString(" · "),
-                                fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    val tty = ttyItems
+                    if (!tty.isNullOrEmpty()) {
+                        items(tty, key = { it.id }) { it ->
+                            PanelCard {
+                                Text(
+                                    it.line, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurface, maxLines = 3,
+                                )
+                                Text(
+                                    listOfNotNull(it.username, it.created_at?.take(19)?.replace('T', ' ')).joinToString(" · "),
+                                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                    }
+                    } else item { EmptyView("暂无记录") }
                 }
                 if (total > 20) {
                     item {
@@ -241,12 +262,17 @@ fun NotifyScreen(server: ServerInfo) {
     var hook by remember { mutableStateOf(NotifyWebhookCfg()) }
     var s3 by remember { mutableStateOf(S3Cfg()) }
     var loading by remember { mutableStateOf(true) }
-    var toast by remember { mutableStateOf<String?>(null) }
+    // N1：任一配置加载失败 → 提示 + 重试；三卡保存/测试禁用，防默认空配置覆盖服务器
+    var loadErr by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableIntStateOf(0) }
+    // 伪 Snackbar：Pair(是否失败, 文案)，成功绿 / 失败红
+    var toast by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     val client = clientFor(server)
-    fun toast(s: String) { toast = s }
-    LaunchedEffect(Unit) {
-        apiGuard(onError = { toast = it.message }) {
+    LaunchedEffect(reload) {
+        loading = true
+        loadErr = null
+        apiGuard(onError = { loadErr = it.message ?: "加载失败" }) {
             val cfg = Api.notifyConfig(client)
             email = cfg.email
             toStr = cfg.email.to.joinToString(",")
@@ -266,7 +292,17 @@ fun NotifyScreen(server: ServerInfo) {
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            toast?.let { item { Text(it, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp) } }
+            toast?.let { (isErr, msg) -> item { Text(msg, color = if (isErr) MaterialTheme.colorScheme.error else OkGreen, fontSize = 12.sp) } }
+            // N1：加载失败给重试入口，禁用期间不落默认配置
+            loadErr?.let {
+                item {
+                    Column {
+                        ErrorBanner(it)
+                        Spacer(Modifier.height(6.dp))
+                        ActionChip("重试", busy = false) { reload++ }
+                    }
+                }
+            }
 
             // ---- SMTP ----
             item {
@@ -280,7 +316,8 @@ fun NotifyScreen(server: ServerInfo) {
                     }
                     LabeledField("SMTP 服务器", email.host) { email = email.copy(host = it) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LabeledField("端口", email.port.toString(), modifier = Modifier.weight(1f)) { email.port = it.toIntOrNull() ?: 465 }
+                        // 端口走 copy()：只改 State 持有对象内部字段不触发重组
+                        LabeledField("端口", email.port.toString(), modifier = Modifier.weight(1f)) { email = email.copy(port = it.toIntOrNull() ?: 465) }
                         Column {
                             Text("SSL", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Switch(email.ssl, { email = email.copy(ssl = it) })
@@ -291,14 +328,15 @@ fun NotifyScreen(server: ServerInfo) {
                     LabeledField("发件人", email.from) { email = email.copy(from = it) }
                     LabeledField("收件人（逗号分隔）", toStr) { toStr = it }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionChip("发送测试邮件", busy = false) {
+                        // 文案披露保存副作用；busy 兼作加载失败禁用（N1）
+                        ActionChip("保存并发送测试", busy = loadErr != null) {
                             scope.launch {
                                 var ok = false
-                                apiGuard(onError = { toast = it.message }) { Api.emailSave(client, email, toStr.split(",").map { x -> x.trim() }.filter { x -> x.isNotEmpty() }); Api.notifyTest(client, "email"); ok = true }
-                                if (ok) toast = "已发送，请查收"
+                                apiGuard(onError = { toast = Pair(false, it.message ?: "操作失败") }) { Api.emailSave(client, email, toStr.split(",").map { x -> x.trim() }.filter { x -> x.isNotEmpty() }); Api.notifyTest(client, "email"); ok = true }
+                                if (ok) toast = Pair(true, "已发送，请查收")
                             }
                         }
-                        ActionChip("保存", busy = false) { scope.launch { var ok = false; apiGuard(onError = { toast = it.message }) { Api.emailSave(client, email, toStr.split(",").map { x -> x.trim() }.filter { x -> x.isNotEmpty() }); ok = true }; if (ok) toast = "已保存" } }
+                        ActionChip("保存", busy = loadErr != null) { scope.launch { var ok = false; apiGuard(onError = { toast = Pair(false, it.message ?: "操作失败") }) { Api.emailSave(client, email, toStr.split(",").map { x -> x.trim() }.filter { x -> x.isNotEmpty() }); ok = true }; if (ok) toast = Pair(true, "已保存") } }
                     }
                 }
             }
@@ -317,14 +355,14 @@ fun NotifyScreen(server: ServerInfo) {
                     LabeledField("Webhook URL", hook.url) { hook = hook.copy(url = it) }
                     if (hook.type == "telegram") LabeledField("Chat ID", hook.chat_id ?: "") { hook = hook.copy(chat_id = it) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionChip("发送测试消息", busy = false) {
+                        ActionChip("保存并发送测试", busy = loadErr != null) {
                             scope.launch {
                                 var ok = false
-                                apiGuard(onError = { toast = it.message }) { Api.webhookSave(client, hook); Api.notifyTest(client, "webhook"); ok = true }
-                                if (ok) toast = "已发送"
+                                apiGuard(onError = { toast = Pair(false, it.message ?: "操作失败") }) { Api.webhookSave(client, hook); Api.notifyTest(client, "webhook"); ok = true }
+                                if (ok) toast = Pair(true, "已发送")
                             }
                         }
-                        ActionChip("保存", busy = false) { scope.launch { var ok = false; apiGuard(onError = { toast = it.message }) { Api.webhookSave(client, hook); ok = true }; if (ok) toast = "已保存" } }
+                        ActionChip("保存", busy = loadErr != null) { scope.launch { var ok = false; apiGuard(onError = { toast = Pair(false, it.message ?: "操作失败") }) { Api.webhookSave(client, hook); ok = true }; if (ok) toast = Pair(true, "已保存") } }
                     }
                 }
             }
@@ -350,14 +388,14 @@ fun NotifyScreen(server: ServerInfo) {
                     }
                     LabeledField("前缀", s3.prefix) { s3 = s3.copy(prefix = it) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionChip("测试连通性", busy = false) {
+                        ActionChip("保存并测试连通性", busy = loadErr != null) {
                             scope.launch {
                                 var ok = false
-                                apiGuard(onError = { toast = it.message }) { Api.s3Save(client, s3); Api.s3Test(client); ok = true }
-                                if (ok) toast = "桶连接正常"
+                                apiGuard(onError = { toast = Pair(false, it.message ?: "操作失败") }) { Api.s3Save(client, s3); Api.s3Test(client); ok = true }
+                                if (ok) toast = Pair(true, "桶连接正常")
                             }
                         }
-                        ActionChip("保存", busy = false) { scope.launch { var ok = false; apiGuard(onError = { toast = it.message }) { Api.s3Save(client, s3); ok = true }; if (ok) toast = "已保存" } }
+                        ActionChip("保存", busy = loadErr != null) { scope.launch { var ok = false; apiGuard(onError = { toast = Pair(false, it.message ?: "操作失败") }) { Api.s3Save(client, s3); ok = true }; if (ok) toast = Pair(true, "已保存") } }
                     }
                 }
             }
@@ -394,7 +432,9 @@ fun UsersScreen(server: ServerInfo) {
     val scope = rememberCoroutineScope()
     var users by remember { mutableStateOf<List<UserItem>?>(null) }
     var busyId by remember { mutableStateOf<Long?>(null) }
-    var toast by remember { mutableStateOf<String?>(null) }
+    var toast by remember { mutableStateOf<String?>(null) } // 失败（红色 ErrorBanner）
+    // US-1：成功提示走绿色文本，不再混入红色 ErrorBanner
+    var notice by remember { mutableStateOf<String?>(null) }
     var createOpen by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<UserItem?>(null) }
     var delTarget by remember { mutableStateOf<UserItem?>(null) }
@@ -414,9 +454,11 @@ fun UsersScreen(server: ServerInfo) {
                 "三角角色 RBAC · 禁止修改自身角色/删除自身",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = { createOpen = true }) { Icon(Icons.Outlined.Add, "新建用户", tint = MaterialTheme.colorScheme.primary) }
+            // 新建/编辑互斥：打开新建时清掉编辑目标
+            IconButton(onClick = { editTarget = null; createOpen = true }) { Icon(Icons.Outlined.Add, "新建用户", tint = MaterialTheme.colorScheme.primary) }
         }
         ErrorBanner(toast)
+        notice?.let { Text(it, color = OkGreen, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp)) }
         val list = users
         if (list == null) {
             Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -438,7 +480,8 @@ fun UsersScreen(server: ServerInfo) {
                             }
                             if (u.disabled) StatusPill("已禁用", IdleGray) else StatusPill("正常", OkGreen)
                             Spacer(Modifier.width(6.dp))
-                            IconButton(onClick = { editTarget = u }) { Icon(Icons.Outlined.Edit, "编辑", tint = MaterialTheme.colorScheme.primary) }
+                            // 新建/编辑互斥：打开编辑时清掉新建态
+                            IconButton(onClick = { createOpen = false; editTarget = u }) { Icon(Icons.Outlined.Edit, "编辑", tint = MaterialTheme.colorScheme.primary) }
                             IconButton(onClick = { delTarget = u }) { Icon(Icons.Outlined.Delete, "删除", tint = MaterialTheme.colorScheme.error) }
                         }
                     }
@@ -455,11 +498,13 @@ fun UsersScreen(server: ServerInfo) {
         var password by remember { mutableStateOf("") }
         var role by remember { mutableStateOf(editing?.role ?: "operator") }
         var disabled by remember { mutableStateOf(editing?.disabled ?: false) }
+        var dialogErr by remember { mutableStateOf<String?>(null) } // M3：提交失败错误显示在对话框内
         AlertDialog(
             onDismissRequest = { createOpen = false; editTarget = null },
             title = { Text(if (editing != null) "编辑 ${editing.username}" else "新建用户") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErrorBanner(dialogErr)
                     if (editing == null) OutlinedTextField(username, { username = it }, label = { Text("用户名") }, singleLine = true)
                     OutlinedTextField(
                         password, { password = it },
@@ -483,47 +528,60 @@ fun UsersScreen(server: ServerInfo) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        var ok = false
-                        apiGuard(onError = { toast = it.message }) {
-                            if (editing != null) {
-                                Api.userUpdate(client, editing.id, role.takeIf { it != editing.role }, password.takeIf { it.isNotBlank() }, disabled.takeIf { it != editing.disabled })
-                            } else {
-                                Api.userCreate(client, username.trim(), password, role)
+                // US-3：新建用户名/密码非空才可提交（本地校验 + 按钮禁用双保险）
+                TextButton(
+                    enabled = editing != null || (username.isNotBlank() && password.isNotBlank()),
+                    onClick = {
+                        if (editing == null && (username.isBlank() || password.isBlank())) {
+                            dialogErr = "用户名与密码不能为空"
+                            return@TextButton
+                        }
+                        scope.launch {
+                            var ok = false
+                            apiGuard(onError = { dialogErr = it.message ?: "保存失败" }) {
+                                if (editing != null) {
+                                    Api.userUpdate(client, editing.id, role.takeIf { it != editing.role }, password.takeIf { it.isNotBlank() }, disabled.takeIf { it != editing.disabled })
+                                } else {
+                                    Api.userCreate(client, username.trim(), password, role)
+                                }
+                                ok = true
                             }
-                            ok = true
+                            if (ok) {
+                                notice = if (editing != null) "已保存" else "已创建"
+                                createOpen = false; editTarget = null
+                                load()
+                            }
                         }
-                        if (ok) {
-                            toast = if (editing != null) "已保存" else "已创建"
-                            createOpen = false; editTarget = null
-                            load()
-                        }
-                    }
-                }) { Text(if (editing != null) "保存" else "创建") }
+                    },
+                ) { Text(if (editing != null) "保存" else "创建") }
             },
             dismissButton = { TextButton(onClick = { createOpen = false; editTarget = null }) { Text("取消") } },
         )
     }
 
-    // 删除确认
+    // 删除确认（busyId 接入确认按钮 enabled，删除期间对话框保持、防连点）
     delTarget?.let { u ->
         AlertDialog(
-            onDismissRequest = { delTarget = null },
+            onDismissRequest = { if (busyId == null) delTarget = null },
             title = { Text("删除用户 ${u.username}") },
             text = { Text("确认删除该用户？该操作不可恢复。") },
             confirmButton = {
-                TextButton(onClick = {
-                    busyId = u.id; delTarget = null
-                    scope.launch {
-                        var ok = false
-                        apiGuard(onError = { toast = it.message }) { Api.userDelete(client, u.id); ok = true }
-                        if (ok) toast = "已删除"
-                        busyId = null; load()
-                    }
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                TextButton(
+                    enabled = busyId == null,
+                    onClick = {
+                        busyId = u.id
+                        scope.launch {
+                            var ok = false
+                            apiGuard(onError = { toast = it.message }) { Api.userDelete(client, u.id); ok = true }
+                            busyId = null
+                            delTarget = null
+                            if (ok) notice = "已删除"
+                            load()
+                        }
+                    },
+                ) { Text(if (busyId == u.id) "删除中…" else "删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { delTarget = null }) { Text("取消") } },
+            dismissButton = { TextButton(enabled = busyId == null, onClick = { delTarget = null }) { Text("取消") } },
         )
     }
 }

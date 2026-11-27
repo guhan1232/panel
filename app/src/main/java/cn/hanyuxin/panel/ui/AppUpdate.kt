@@ -49,7 +49,7 @@ private const val REPO_RAW_BASE = "https://cnb.cool/hanyuxin/panel/-/raw"
 private const val REPO_ASSET_BASE = "https://cnb.cool/hanyuxin/panel/-/releases/download/app-release"
 
 @Serializable
-private data class RemoteVer(val latest_version: String = "", val release_notes: String = "")
+private data class RemoteVer(val latest_version: String = "", val release_notes: String = "", val sha256: String = "")
 
 /** 版本比较：a > b 返回 1，a < b 返回 -1，相等返回 0。按数值段逐段比较（1.10.0 > 1.9.9）。 */
 fun compareVersions(a: String, b: String): Int {
@@ -68,12 +68,13 @@ object AppUpdater {
 
     /**
      * 检查最新版本（无需登录）：
-     * 依次尝试 raw/app-release/VERSION.json（tag 指向最新构建 commit）→ raw/azapp/VERSION.json（分支兜底）。
-     * 任一成功即返回 UpdateInfo（latest/apk_url/notes 齐全，apk_url 为公开直链）；全部失败返回无更新占位。
+     * 依次尝试 Release 附件 VERSION.json（构建时生成，含 sha256）→ raw/app-release/VERSION.json（tag 指向最新构建 commit）
+     * → raw/azapp/VERSION.json（分支兜底）。任一成功即返回 UpdateInfo（apk_url 为公开直链）；全部失败返回无更新占位。
      */
     suspend fun checkPublic(): UpdateInfo {
         val cur = BuildVersion.CURRENT
         val sources = listOf(
+            "$REPO_ASSET_BASE/VERSION.json",
             "$REPO_RAW_BASE/app-release/VERSION.json",
             "$REPO_RAW_BASE/azapp/VERSION.json",
         )
@@ -94,6 +95,7 @@ object AppUpdater {
                         latest = latest,
                         apk_url = "$REPO_ASSET_BASE/hanyuxin-panel-$latest.apk",
                         notes = v.release_notes,
+                        sha256 = v.sha256,
                     )
                 }
             } catch (_: Exception) {

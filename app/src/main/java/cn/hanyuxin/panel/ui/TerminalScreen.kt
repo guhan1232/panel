@@ -120,13 +120,24 @@ fun TerminalScreen(server: ServerInfo) {
     }
 
     fun send(cmd: String) {
-        val w = ws ?: return
-        w.send(buildJsonObject {
+        val w = ws
+        if (w == null) {
+            status = "未连接，发送失败"
+            return
+        }
+        val sent = w.send(buildJsonObject {
             put("type", JsonPrimitive("input"))
             put("data", JsonPrimitive(cmd + "\n"))
         }.toString())
+        if (!sent) {
+            // OkHttp send 返回 false：连接已断/队列满，明示用户而非静默丢命令
+            status = "发送失败，连接可能已断开（可点击重连）"
+            return
+        }
         if (cmd.isNotBlank()) {
             history.add(cmd)
+            // history 上限 50：超出移除最旧，长会话不无限增长
+            if (history.size > 50) history.removeAt(0)
             histIdx = -1
         }
     }

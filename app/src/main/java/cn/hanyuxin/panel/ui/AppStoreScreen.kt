@@ -26,6 +26,8 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,6 +55,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -170,6 +174,8 @@ private fun InstallDialog(server: ServerInfo, tpl: AppTemplate, onDismiss: () ->
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(tpl.key) }
     var params by remember(tpl.key) { mutableStateOf(tpl.params.associate { it.key to it.def }) }
+    // 密码类参数（key 含 pass/pwd/secret/token/key 任一子串）：掩码显示，可切换明文
+    var revealed by remember(tpl.key) { mutableStateOf(setOf<String>()) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
 
@@ -181,11 +187,25 @@ private fun InstallDialog(server: ServerInfo, tpl: AppTemplate, onDismiss: () ->
                 Text(tpl.desc, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(name, { name = it }, label = { Text("实例名（小写字母数字短横线）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 tpl.params.forEach { p ->
+                    val secret = listOf("pass", "pwd", "secret", "token", "key").any { p.key.lowercase().contains(it) }
+                    val trailing: (@Composable () -> Unit)? = if (secret) {
+                        {
+                            IconButton(onClick = { revealed = if (p.key in revealed) revealed - p.key else revealed + p.key }) {
+                                Icon(
+                                    if (p.key in revealed) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    if (p.key in revealed) "隐藏" else "显示",
+                                )
+                            }
+                        }
+                    } else null
                     OutlinedTextField(
                         params[p.key] ?: "", { params = params + (p.key to it) },
                         label = { Text(p.label + if (p.required) " * " else "") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
+                        visualTransformation =
+                            if (secret && p.key !in revealed) PasswordVisualTransformation() else VisualTransformation.None,
+                        trailingIcon = trailing,
                     )
                 }
                 ErrorBanner(err)
@@ -197,13 +217,19 @@ private fun InstallDialog(server: ServerInfo, tpl: AppTemplate, onDismiss: () ->
             else Button(onClick = {
                 val missing = tpl.params.firstOrNull { it.required && (params[it.key] ?: "").isBlank() }
                 if (missing != null) { err = "请填写 ${missing.label}"; return@Button }
+                // 实例名提交前本地校验：小写字母/数字开头，仅含小写字母、数字与短横线
+                val finalName = name.trim().lowercase()
+                if (!INSTANCE_NAME_RE.matches(finalName)) {
+                    err = "实例名仅限小写字母、数字与短横线，且以字母或数字开头"; return@Button
+                }
                 busy = true; err = null
                 scope.launch {
-                    try {
-                        Api.installApp(clientFor(server), tpl.key, name.trim().lowercase(), tpl.default_version, params)
+                    apiGuard(onError = { err = it.message ?: "安装请求失败" }) {
+                        Api.installApp(clientFor(server), tpl.key, finalName, tpl.default_version, params)
+                        err = null
                         onDismiss()
-                    } catch (e: ApiException) { err = e.message } catch (e: Exception) { err = e.message ?: "安装请求失败" }
-                    finally { busy = false }
+                    }
+                    busy = false
                 }
             }) { Text("开始安装") }
         },
@@ -214,13 +240,17 @@ private fun InstallDialog(server: ServerInfo, tpl: AppTemplate, onDismiss: () ->
 /** 应用显示名：name/app_key 均空的存量记录兜底。 */
 private fun dispName(a: AppInst): String = a.name.ifBlank { a.app_key.ifBlank { "应用 #${a.id}" } }
 
+/** 实例名约束：小写字母/数字开头，仅含小写字母、数字与短横线。 */
+private val INSTANCE_NAME_RE = Regex("^[a-z0-9][a-z0-9-]*$")
+
 @Composable
 private fun InstalledTab(server: ServerInfo, reload: Int, onReload: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var apps by remember(server.host) { mutableStateOf<List<AppInst>?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
-    var busyId by remember { mutableStateOf<Long?>(null) }
+    // 在途操作集合（不可变快照）：多行并发操作互不覆盖、互不清除
+    var busyIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var forceTarget by remember { mutableStateOf<AppInst?>(null) }
     var strongConfirm by remember { mutableStateOf<AppInst?>(null) }
 
@@ -256,18 +286,20 @@ private fun InstalledTab(server: ServerInfo, reload: Int, onReload: () -> Unit) 
                                     a.version.takeIf { it.isNotBlank() },
                                 ).joinToString(" · ") + if (a.tool) " · 工具" else "",
                                 trailing = {
-                                    if (busyId == a.id) {
+                                    if (a.id in busyIds) {
                                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                     } else {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                             FilledTonalButton(
                                                 onClick = {
-                                                    busyId = a.id
+                                                    busyIds = busyIds + a.id
                                                     scope.launch {
-                                                        runCatching { Api.upgradeApp(clientFor(server), a.id) }
-                                                            .onSuccess { toast("升级任务已启动") }
-                                                            .onFailure { toast(it.message ?: "升级失败") }
-                                                        busyId = null; onReload()
+                                                        apiGuard(onError = { toast(it.message ?: "升级失败") }) {
+                                                            Api.upgradeApp(clientFor(server), a.id)
+                                                            toast("升级任务已启动")
+                                                            err = null
+                                                        }
+                                                        busyIds = busyIds - a.id; onReload()
                                                     }
                                                 },
                                                 shape = RoundedCornerShape(10.dp),
@@ -308,20 +340,25 @@ private fun InstalledTab(server: ServerInfo, reload: Int, onReload: () -> Unit) 
             text = { Text("将卸载应用 ${dispName(a)}（${a.app_key.ifBlank { "未知类型" }}）。涉及面板依赖的应用会要求二次强制确认。") },
             confirmButton = {
                 TextButton(onClick = {
-                    busyId = a.id; forceTarget = null
+                    busyIds = busyIds + a.id; forceTarget = null
                     scope.launch {
-                        try {
-                            Api.uninstallApp(clientFor(server), a.id, force = false, removeData = false)
-                            toast("卸载任务已启动")
-                        } catch (e: ApiException) {
-                            // 面板依赖保护（v0.40.7）：拒绝普通卸载 → 二段式强卸确认
-                            err = e.message
-                            strongConfirm = a
-                        } catch (e: Exception) {
-                            toast(e.message ?: "卸载失败")
-                        } finally {
-                            busyId = null; onReload()
+                        // apiGuard：401 回登录，其余错误进 err/toast
+                        var needStrong = false
+                        apiGuard(onError = { err = it.message; toast(it.message ?: "卸载失败") }) {
+                            try {
+                                Api.uninstallApp(clientFor(server), a.id, force = false, removeData = false)
+                                toast("卸载任务已启动")
+                                err = null
+                            } catch (e: ApiException) {
+                                // 面板依赖保护（v0.40.7）：仅 bizCode=400 且文案含 force 才进二段式强卸确认
+                                if (e.bizCode == 400 && e.message?.contains("force", ignoreCase = true) == true) {
+                                    err = e.message
+                                    needStrong = true
+                                } else throw e
+                            }
                         }
+                        if (needStrong) strongConfirm = a
+                        busyIds = busyIds - a.id; onReload()
                     }
                 }) { Text("卸载") }
             },
@@ -331,23 +368,23 @@ private fun InstalledTab(server: ServerInfo, reload: Int, onReload: () -> Unit) 
 
     strongConfirm?.let { a ->
         AlertDialog(
-            onDismissRequest = { strongConfirm = null },
+            onDismissRequest = { strongConfirm = null; err = null },
             title = { Text("强制卸载 ${dispName(a)}？") },
             text = { Text(err ?: "面板正在使用该应用，强卸可能导致面板域名与网站无法访问。确认不受影响才继续。") },
             confirmButton = {
                 TextButton(onClick = {
-                    busyId = a.id; strongConfirm = null
+                    busyIds = busyIds + a.id; strongConfirm = null; err = null
                     scope.launch {
-                        try {
+                        apiGuard(onError = { toast(it.message ?: "强卸失败") }) {
                             Api.uninstallApp(clientFor(server), a.id, force = true, removeData = false)
                             toast("强制卸载任务已启动")
-                        } catch (e: Exception) {
-                            toast(e.message ?: "强卸失败")
-                        } finally { busyId = null; onReload() }
+                            err = null
+                        }
+                        busyIds = busyIds - a.id; onReload()
                     }
                 }) { Text("强制卸载", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { strongConfirm = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { strongConfirm = null; err = null }) { Text("取消") } },
         )
     }
 }

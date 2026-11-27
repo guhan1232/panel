@@ -130,13 +130,14 @@ object Api {
         c.request<Unit>("POST", "/api/files/save", Http.json.encodeToString(mapOf("path" to path, "content" to content)))
     }
 
-    /** 上传文件（multipart，流式写入不整读内存）。 */
-    suspend fun uploadFile(c: PanelClient, dir: String, file: File, onProgress: (Long) -> Unit = {}) {
+    /** 上传文件（multipart，流式写入不整读内存）。
+     *  filename：远端落盘名（GetContent 的缓存临时名不可用时由调用方传原文件名）。 */
+    suspend fun uploadFile(c: PanelClient, dir: String, file: File, filename: String = file.name, onProgress: (Long) -> Unit = {}) {
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("path", dir)
             .addFormDataPart(
-                "file", file.name,
+                "file", filename,
                 object : okhttp3.RequestBody() {
                     override fun contentType() = "application/octet-stream".toMediaType()
                     override fun contentLength(): Long = file.length()

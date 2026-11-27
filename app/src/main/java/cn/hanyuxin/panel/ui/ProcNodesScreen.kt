@@ -68,7 +68,9 @@ fun ProcScreen(server: ServerInfo) {
         if (busy) return
         busy = true
         scope.launch {
-            try { block(); reload++ } catch (e: Exception) { err = e.message ?: "操作失败" } finally { busy = false }
+            // apiGuard：会话过期自动退登录；其余错误写 err 横幅，成功才刷新并清横幅
+            apiGuard(onError = { err = it.message ?: "操作失败" }) { block() }?.let { reload++; err = null }
+            busy = false
         }
     }
 
@@ -154,12 +156,15 @@ fun ProcScreen(server: ServerInfo) {
         )
     }
     svcTarget?.let { (s, action) ->
+        // 标题点明动作；stop/restart 属危险操作，确认钮警示红（start 保持主色）
+        val label = when (action) { "stop" -> "停止"; "restart" -> "重启"; else -> "启动" }
+        val confirmColor = if (action == "stop" || action == "restart") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
         AlertDialog(
             onDismissRequest = { svcTarget = null },
-            title = { Text("服务操作") },
-            text = { Text("对 ${s.unit} 执行 $action？") },
+            title = { Text("${label}服务") },
+            text = { Text("对 ${s.unit} 执行 $label？执行中服务会短暂中断。") },
             confirmButton = {
-                TextButton(onClick = { act { Api.procServiceAction(clientFor(server), s.unit, action); svcTarget = null } }) { Text("确定") }
+                TextButton(onClick = { act { Api.procServiceAction(clientFor(server), s.unit, action); svcTarget = null } }) { Text(label, color = confirmColor) }
             },
             dismissButton = { TextButton(onClick = { svcTarget = null }) { Text("取消") } },
         )

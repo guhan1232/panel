@@ -50,6 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,27 +84,38 @@ fun DockerScreen(server: ServerInfo) {
     var pullOpen by remember { mutableStateOf(false) }
     var pullImage by remember { mutableStateOf("") }
     var pullOut by remember { mutableStateOf<String?>(null) }
+    // 清理悬空镜像的二次确认
+    var pruneConfirm by remember { mutableStateOf(false) }
 
     fun act(block: suspend () -> Unit) {
         if (busy) return
         busy = true
         scope.launch {
-            try { block(); reload++ } catch (e: Exception) { err = e.message ?: "操作失败" } finally { busy = false }
+            // apiGuard：401 回登录，其余错误进 err；成功才清 err 并刷新列表
+            val ok = apiGuard(onError = { err = it.message ?: "操作失败" }) { block() }
+            if (ok != null) { err = null; reload++ }
+            busy = false
         }
     }
 
     fun viewLogs(name: String) {
         scope.launch {
-            apiGuard(onError = { err = it.message }) { Api.dockerLogs(clientFor(server), name) }?.let { logs = name to it }
+            apiGuard(onError = { err = it.message }) { Api.dockerLogs(clientFor(server), name, tail = 500) }?.let { logs = name to it }
         }
     }
 
+    // 概览只随 host/刷新拉取：切 tab 不再重拉 overview
+    LaunchedEffect(server.host, reload) {
+        apiGuard(onError = { err = it.message }) { Api.dockerOverview(clientFor(server)) }?.let { overview = it; err = null }
+    }
+    // 列表随 host/刷新/tab 拉取；切 tab 先清旧列表，避免重拉期间展示串页数据
     LaunchedEffect(server.host, reload, tab) {
-        apiGuard(onError = { err = it.message }) { Api.dockerOverview(clientFor(server)) }?.let { overview = it }
         if (tab == "容器") {
-            apiGuard(onError = { err = it.message }) { Api.dockerContainers(clientFor(server)) }?.let { containers = it }
+            containers = null
+            apiGuard(onError = { err = it.message }) { Api.dockerContainers(clientFor(server)) }?.let { containers = it; err = null }
         } else {
-            apiGuard(onError = { err = it.message }) { Api.dockerImages(clientFor(server)) }?.let { images = it }
+            images = null
+            apiGuard(onError = { err = it.message }) { Api.dockerImages(clientFor(server)) }?.let { images = it; err = null }
         }
     }
 
@@ -223,7 +236,7 @@ fun DockerScreen(server: ServerInfo) {
                             }
                             OutlinedButton(
                                 enabled = !busy,
-                                onClick = { act { pullOut = "清理完成\n" + Api.dockerPrune(clientFor(server)) } },
+                                onClick = { pruneConfirm = true },
                                 shape = RoundedCornerShape(11.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             ) {
@@ -251,10 +264,29 @@ fun DockerScreen(server: ServerInfo) {
     }
 
     logs?.let { (name, content) ->
+        val clipboard = LocalClipboardManager.current
+        // tail 输出本就是“最后 N 行”：超长截断时保留最新末尾 6000 字符，并提示已截断
+        val shown = content.takeLast(6000)
+        val truncated = content.length > 6000
         AlertDialog(
             onDismissRequest = { logs = null },
             title = { Text("日志 · $name") },
-            text = { CodeBlock(content.take(6000), height = 360.dp) },
+            text = {
+                Column {
+                    if (truncated) {
+                        Text(
+                            "日志过长已截断，仅显示最新 ${shown.length} 字符",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    CodeBlock(shown, height = 360.dp)
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { clipboard.setText(AnnotatedString(shown)) }) { Text("复制日志") }
+                    }
+                }
+            },
             confirmButton = { TextButton(onClick = { logs = null }) { Text("关闭") } },
         )
     }
@@ -281,6 +313,22 @@ fun DockerScreen(server: ServerInfo) {
             dismissButton = { TextButton(onClick = { pullOpen = false }) { Text("关闭") } },
         )
     }
+
+    // 清理悬空镜像确认：确认后才执行 prune（force=1，不可恢复）
+    if (pruneConfirm) {
+        AlertDialog(
+            onDismissRequest = { pruneConfirm = false },
+            title = { Text("清理悬空镜像？") },
+            text = { Text("将删除全部悬空（dangling）镜像，操作不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pruneConfirm = false
+                    act { pullOut = "清理完成\n" + Api.dockerPrune(clientFor(server)) }
+                }) { Text("清理", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pruneConfirm = false }) { Text("取消") } },
+        )
+    }
 }
 
 /** 容器卡：状态点 + 名称 + 状态胶囊 + 镜像 + 端口胶囊 + 操作行。 */
@@ -295,8 +343,15 @@ private fun ContainerCard(
     val name = jstr(m, "Names").removePrefix("/")
     val state = jstr(m, "State")
     val running = state == "running"
-    val stColor = if (running) OkGreen else IdleGray
+    // 状态三分色：运行绿 / 暂停·重启琥珀 / 其余灰
+    val stColor = when {
+        running -> OkGreen
+        state == "paused" || state == "restarting" -> WarnAmber
+        else -> IdleGray
+    }
     val ports = jstr(m, "Ports").split(',').map { it.trim() }.filter { it.isNotBlank() }
+    // 删除容器需二次确认（危险操作）
+    var confirmDel by remember { mutableStateOf(false) }
     BankCard(Modifier.clickable { onViewLogs(name) }) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -331,11 +386,25 @@ private fun ContainerCard(
                 }
                 Spacer(Modifier.weight(1f))
                 ActionChip("日志", busy) { onViewLogs(name) }
-                ActionChip("删除", busy, danger = true, icon = Icons.Outlined.Delete) {
-                    onAction { Api.dockerContainerAction(clientFor(server), name, "remove", force = true) }
-                }
+                ActionChip("删除", busy, danger = true, icon = Icons.Outlined.Delete) { confirmDel = true }
             }
         }
+    }
+
+    // 删除确认弹窗：确认后才执行强制删除（force remove）
+    if (confirmDel) {
+        AlertDialog(
+            onDismissRequest = { confirmDel = false },
+            title = { Text("删除容器 $name？") },
+            text = { Text("将强制删除容器 $name（含运行中状态），容器内未持久化的数据将一并丢失。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDel = false
+                    onAction { Api.dockerContainerAction(clientFor(server), name, "remove", force = true) }
+                }) { Text("强制删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDel = false }) { Text("取消") } },
+        )
     }
 }
 

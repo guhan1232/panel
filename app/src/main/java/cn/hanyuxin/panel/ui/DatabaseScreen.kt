@@ -17,6 +17,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -36,6 +38,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,6 +47,7 @@ import cn.hanyuxin.panel.data.Api
 import cn.hanyuxin.panel.data.DbStatus
 import cn.hanyuxin.panel.data.ServerInfo
 import cn.hanyuxin.panel.data.clientFor
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
@@ -61,6 +66,7 @@ fun DatabaseScreen(server: ServerInfo) {
     var newName by remember { mutableStateOf("") }
     var newHost by remember { mutableStateOf("%") }
     var newPass by remember { mutableStateOf("") }
+    var showPass by remember { mutableStateOf(false) }
     var grantUser by remember { mutableStateOf<String?>(null) }
     var grantDb by remember { mutableStateOf("") }
 
@@ -68,26 +74,42 @@ fun DatabaseScreen(server: ServerInfo) {
         if (busy) return
         busy = true
         scope.launch {
-            try { block(); reload++ } catch (e: Exception) { err = e.message ?: "操作失败" } finally { busy = false }
+            // apiGuard：401 → 回登录；其余错误写 err；成功刷新列表并清残留错误。
+            apiGuard(onError = { err = it.message ?: "操作失败" }) { block() }?.let {
+                reload++
+                err = null
+            }
+            busy = false
         }
     }
 
     LaunchedEffect(server.host, reload, engine) {
-        apiGuard(onError = { err = it.message }) { Api.dbStatus(clientFor(server)) }?.let { status = it }
-        apiGuard(onError = { err = it.message }) { Api.dbDatabases(clientFor(server), engine) }?.let { databases = it }
-        if (engine == "mysql") {
-            apiGuard(onError = { err = it.message }) {
-                Api.dbUsers(clientFor(server), "mysql").mapNotNull {
-                    when (it) {
-                        is cn.hanyuxin.panel.data.DbUser -> "${it.user}@${it.host}"
-                        is String -> it
-                        else -> null
-                    }
+        // 初始请求并行发出；全部结束后统一写 err（成功清残留，失败保留首个错误）。
+        var loadErr: String? = null
+        coroutineScope {
+            launch {
+                apiGuard(onError = { loadErr = it.message }) { Api.dbStatus(clientFor(server)) }?.let { status = it }
+            }
+            launch {
+                apiGuard(onError = { loadErr = it.message }) { Api.dbDatabases(clientFor(server), engine) }?.let { databases = it }
+            }
+            launch {
+                if (engine == "mysql") {
+                    apiGuard(onError = { loadErr = it.message }) {
+                        Api.dbUsers(clientFor(server), "mysql").mapNotNull {
+                            when (it) {
+                                is cn.hanyuxin.panel.data.DbUser -> "${it.user}@${it.host}"
+                                is String -> it
+                                else -> null
+                            }
+                        }
+                    }?.let { users = it }
+                } else {
+                    apiGuard(onError = { loadErr = it.message }) { Api.dbUsers(clientFor(server), "pg").map { it.toString() } }?.let { users = it }
                 }
-            }?.let { users = it }
-        } else {
-            apiGuard(onError = { err = it.message }) { Api.dbUsers(clientFor(server), "pg").map { it.toString() } }?.let { users = it }
+            }
         }
+        err = loadErr
     }
 
     val installed = if (engine == "mysql") status?.mysql?.installed else status?.pg?.installed
@@ -101,7 +123,12 @@ fun DatabaseScreen(server: ServerInfo) {
         Column(Modifier.padding(horizontal = 14.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("mysql" to "MySQL", "pg" to "PostgreSQL").forEach { (k, label) ->
-                    FilterChip(selected = engine == k, onClick = { engine = k; databases = null }, label = { Text(label) })
+                    FilterChip(
+                        selected = engine == k,
+                        // 切换引擎：清空上一引擎的库/用户/状态与错误残留，待新数据重绘。
+                        onClick = { engine = k; databases = null; users = emptyList(); status = null; err = null },
+                        label = { Text(label) },
+                    )
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -119,7 +146,7 @@ fun DatabaseScreen(server: ServerInfo) {
         when {
             dbs == null -> LoadingView()
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(dbs) { name ->
+                items(dbs, key = { it }) { name ->
                     Column(Modifier.padding(horizontal = 14.dp)) {
                         PanelCard {
                             FinListRow(
@@ -137,7 +164,7 @@ fun DatabaseScreen(server: ServerInfo) {
                             SectionBarLabel("用户")
                         }
                     }
-                    items(users) { u ->
+                    items(users, key = { it }) { u ->
                         Column(Modifier.padding(horizontal = 14.dp)) {
                             PanelCard {
                                 FinListRow(
@@ -161,22 +188,24 @@ fun DatabaseScreen(server: ServerInfo) {
 
     // 创建数据库
     if (createDb) {
+        val closeDb: () -> Unit = { createDb = false; newName = "" }
         AlertDialog(
-            onDismissRequest = { createDb = false; newName = "" },
+            onDismissRequest = closeDb,
             title = { Text("创建数据库") },
             text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("库名") }, modifier = Modifier.fillMaxWidth()) },
             confirmButton = {
                 TextButton(enabled = newName.isNotBlank() && !busy, onClick = {
-                    act { Api.dbCreateDatabase(clientFor(server), engine, newName.trim()); createDb = false; newName = "" }
+                    act { Api.dbCreateDatabase(clientFor(server), engine, newName.trim()); closeDb() }
                 }) { Text("创建") }
             },
-            dismissButton = { TextButton(onClick = { createDb = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = closeDb) { Text("取消") } },
         )
     }
     // 创建用户
     if (createUser) {
+        val closeUser: () -> Unit = { createUser = false; newName = ""; newPass = ""; showPass = false }
         AlertDialog(
-            onDismissRequest = { createUser = false; newPass = "" },
+            onDismissRequest = closeUser,
             title = { Text("创建用户") },
             text = {
                 Column {
@@ -184,24 +213,42 @@ fun DatabaseScreen(server: ServerInfo) {
                     if (engine == "mysql") {
                         OutlinedTextField(value = newHost, onValueChange = { newHost = it }, label = { Text("主机（% 为任意）") }, modifier = Modifier.fillMaxWidth())
                     }
-                    OutlinedTextField(value = newPass, onValueChange = { newPass = it }, label = { Text("密码（至少 6 位）") }, modifier = Modifier.fillMaxWidth())
+                    // 密码框：密文显示，可切换明文核对。
+                    OutlinedTextField(
+                        value = newPass,
+                        onValueChange = { newPass = it },
+                        label = { Text("密码（至少 6 位）") },
+                        singleLine = true,
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPass = !showPass }) {
+                                Icon(
+                                    if (showPass) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    if (showPass) "隐藏密码" else "显示密码",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             },
             confirmButton = {
                 TextButton(enabled = newName.isNotBlank() && newPass.length >= 6 && !busy, onClick = {
                     act {
                         Api.dbCreateUser(clientFor(server), engine, newName.trim(), newHost.trim(), newPass)
-                        createUser = false; newName = ""; newPass = ""
+                        closeUser()
                     }
                 }) { Text("创建") }
             },
-            dismissButton = { TextButton(onClick = { createUser = false; newPass = "" }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = closeUser) { Text("取消") } },
         )
     }
     // 授权对话框：给选中用户授权库
     grantUser?.let { u ->
+        val closeGrant: () -> Unit = { grantUser = null; grantDb = "" }
         AlertDialog(
-            onDismissRequest = { grantUser = null },
+            onDismissRequest = closeGrant,
             title = { Text("授权 · $u") },
             text = {
                 Column {
@@ -222,17 +269,18 @@ fun DatabaseScreen(server: ServerInfo) {
                         val user = u.substringBefore("@")
                         val host = u.substringAfter("@", "%")
                         Api.dbGrant(clientFor(server), engine, user, host, grantDb.trim())
-                        grantUser = null
+                        closeGrant()
                     }
                 }) { Text("授权") }
             },
-            dismissButton = { TextButton(onClick = { grantUser = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = closeGrant) { Text("取消") } },
         )
     }
     // 删除确认
     confirmDel?.let { (name, isDb) ->
+        val closeDel: () -> Unit = { confirmDel = null }
         AlertDialog(
-            onDismissRequest = { confirmDel = null },
+            onDismissRequest = closeDel,
             title = { Text("确认删除") },
             text = { Text(if (isDb) "将删除数据库 $name（含数据），且不可恢复。" else "将删除用户 $name。") },
             confirmButton = {
@@ -243,11 +291,11 @@ fun DatabaseScreen(server: ServerInfo) {
                             if (engine == "mysql") Api.dbDeleteUserMysql(clientFor(server), name)
                             else Api.dbDeleteUserPg(clientFor(server), name)
                         }
-                        confirmDel = null
+                        closeDel()
                     }
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmDel = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = closeDel) { Text("取消") } },
         )
     }
 }
