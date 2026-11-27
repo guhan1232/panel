@@ -1,23 +1,20 @@
 // FilesScreen.kt —— 文件管理：浏览、mkdir/重命名/删除、上传下载、文本编辑（docs/APP.md §6.5）。
 package cn.hanyuxin.panel.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -27,11 +24,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,11 +42,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.ApiException
 import cn.hanyuxin.panel.data.FileEntry
 import cn.hanyuxin.panel.data.ServerInfo
 import cn.hanyuxin.panel.data.clientFor
@@ -78,31 +69,60 @@ fun FilesScreen(server: ServerInfo) {
     var menuFor by remember { mutableStateOf<FileEntry?>(null) }
     var uploading by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf<String?>(null) }
-
-    fun toast(s: String) = android.widget.Toast.makeText(ctx, s, android.widget.Toast.LENGTH_SHORT).show()
+    var notice by remember { mutableStateOf<Notice?>(null) }
+    // 待确认覆盖的上传 (uri, 原文件名)：当前目录已含同名项时先弹确认再传
+    var uploadConfirm by remember { mutableStateOf<Pair<android.net.Uri, String>?>(null) }
 
     LaunchedEffect(server.host, path, reload) {
         apiGuard(onError = { err = it.message }) { Api.listFiles(clientFor(server), path) }?.let { listing = it; err = null }
     }
 
+    // GetContent 的 uri 常是 image:42 这类无真实文件名的地址：先用 ContentResolver 查
+    // OpenableColumns.DISPLAY_NAME（原文件名），查不到再回退 uri.lastPathSegment 截尾段。
+    fun resolveUploadName(uri: android.net.Uri): String {
+        val viaResolver = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        val raw = viaResolver ?: uri.lastPathSegment?.substringAfterLast('/')
+        return raw?.takeIf { it.isNotBlank() } ?: "file"
+    }
+
+    fun doUpload(uri: android.net.Uri, name: String) {
+        scope.launch {
+            uploading = true
+            var tmp: java.io.File? = null
+            try {
+                // 拷贝缓存 + 上传整体走 apiGuard：401 回登录，成功/失败路径都清理临时文件
+                val ok = apiGuard(onError = { notice = Notice("上传失败：${it.message}", isError = true) }) {
+                    val f = withContext(Dispatchers.IO) {
+                        // 缓存临时文件保留原文件名；目录按时间戳隔离，避免并发上传重名互踩
+                        val dir = java.io.File(ctx.cacheDir, "up-" + System.currentTimeMillis())
+                        dir.mkdirs()
+                        val out = java.io.File(dir, name)
+                        tmp = out // 先登记再拷贝：拷贝中断也能在 finally 清理
+                        ctx.contentResolver.openInputStream(uri)!!.use { input -> out.outputStream().use { input.copyTo(it) } }
+                        out
+                    }
+                    // 显式传 filename：multipart 落盘名用原文件名（签名 uploadFile(c, dir, file, filename=...)）
+                    Api.uploadFile(clientFor(server), path, f, filename = name)
+                }
+                if (ok != null) { err = null; reload++; notice = Notice("已上传 $name") }
+            } finally {
+                uploading = false
+                // 成功/失败（含 catch 等价路径）都清理缓存临时文件及其隔离目录
+                runCatching { tmp?.parentFile?.deleteRecursively() }
+            }
+        }
+    }
+
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        uploading = true
-        scope.launch {
-            try {
-                val tmp = withContext(Dispatchers.IO) {
-                    val f = java.io.File(ctx.cacheDir, "up-" + System.currentTimeMillis() + "-" + (uri.lastPathSegment?.substringAfterLast('/') ?: "file"))
-                    ctx.contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
-                    f
-                }
-                Api.uploadFile(clientFor(server), path, tmp)
-                tmp.delete()
-                toast("上传完成")
-                reload++
-            } catch (e: Exception) {
-                toast("上传失败：${e.message}")
-            } finally { uploading = false }
-        }
+        val name = resolveUploadName(uri)
+        // 上传目标目录已含同名项时先弹覆盖确认（列出文件名+大小）
+        if (listing?.items?.any { it.name == name } == true) uploadConfirm = uri to name
+        else doUpload(uri, name)
     }
 
     var downloadTarget by remember { mutableStateOf<FileEntry?>(null) }
@@ -111,17 +131,17 @@ fun FilesScreen(server: ServerInfo) {
         if (uri == null || entry == null) return@rememberLauncherForActivityResult
         downloading = entry.name
         scope.launch {
-            try {
+            // .use{}：下载流在成功/异常路径都关闭（原 let+close 在异常时泄漏）；apiGuard 统一处理 401 回登录
+            val ok = apiGuard(onError = { notice = Notice("下载失败：${it.message}", isError = true) }) {
                 withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openOutputStream(uri)!!.let { out ->
+                    ctx.contentResolver.openOutputStream(uri)!!.use { out ->
                         Api.downloadFile(clientFor(server), entry.path, out)
-                        out.close()
                     }
                 }
-                toast("下载完成")
-            } catch (e: Exception) {
-                toast("下载失败：${e.message}")
-            } finally { downloading = null; downloadTarget = null }
+            }
+            if (ok != null) { err = null; notice = Notice("已下载 ${entry.name}") }
+            downloading = null
+            downloadTarget = null
         }
     }
 
@@ -131,27 +151,23 @@ fun FilesScreen(server: ServerInfo) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, "上级")
             }
             Text(path, fontSize = 13.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), maxLines = 2)
-            if (busy || uploading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            // busy/uploading/downloading 接入工具行指示器；下载中禁用上传
+            if (busy || uploading || downloading != null) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
             IconButton(onClick = { dlgMkdir = true }) { Icon(Icons.Outlined.CreateNewFolder, "新建目录") }
-            IconButton(onClick = { uploadLauncher.launch("*/*") }, enabled = !uploading) { Icon(Icons.Outlined.CloudUpload, "上传") }
+            IconButton(onClick = { uploadLauncher.launch("*/*") }, enabled = !uploading && downloading == null) { Icon(Icons.Outlined.CloudUpload, "上传") }
         }
         Spacer(Modifier.height(8.dp))
         ErrorBanner(err)
+        NoticeBar(notice, onDismiss = { notice = null })
         val l = listing
         when {
             l == null -> LoadingView()
             l.items.isEmpty() -> EmptyView("空目录")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(l.items, key = { it.path }) { e ->
-                    Card(
-                        shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            if (e.is_dir) path = e.path else menuFor = e
-                        },
-                    ) {
-                        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ListRowCard(onClick = { if (e.is_dir) path = e.path else menuFor = e }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 if (e.is_dir) Icons.Outlined.Folder else Icons.Outlined.Description, null,
                                 tint = if (e.is_dir) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -166,8 +182,9 @@ fun FilesScreen(server: ServerInfo) {
                                 )
                             }
                             if (!e.is_dir) {
-                                Box {
-                                    Icon(Icons.Outlined.MoreVert, "操作", Modifier.clickable { menuFor = e })
+                                // IconButton：自带 ≥40dp 触控目标（原裸 clickable 触控区过小）
+                                IconButton(onClick = { menuFor = e }) {
+                                    Icon(Icons.Outlined.MoreVert, "操作")
                                 }
                             }
                         }
@@ -184,14 +201,38 @@ fun FilesScreen(server: ServerInfo) {
             title = { Text(e.name) },
             text = { Column { KeyValue("路径", e.path, mono = true); KeyValue("大小", humanSize(e.size)) } },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { menuFor = null; Router.push(Router.Route.Editor(server, e.path) { Router.pop() }) }) { Text("编辑") }
-                    TextButton(onClick = { menuFor = null; downloadTarget = e; downloadLauncher.launch(e.name) }) { Text("下载") }
-                    TextButton(onClick = { menuFor = null; dlgRename = e }) { Text("重命名") }
-                    TextButton(onClick = { menuFor = null; dlgDelete = e }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                // 两行两列：窄屏/大字号不再溢出
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { menuFor = null; Router.push(Router.Route.Editor(server, e.path) { Router.pop() }) }) { Text("编辑") }
+                        TextButton(onClick = { menuFor = null; downloadTarget = e; downloadLauncher.launch(e.name) }) { Text("下载") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { menuFor = null; dlgRename = e }) { Text("重命名") }
+                        TextButton(onClick = { menuFor = null; dlgDelete = e }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    }
                 }
             },
             dismissButton = { TextButton(onClick = { menuFor = null }) { Text("关闭") } },
+        )
+    }
+
+    // 上传覆盖确认：列出文件名+大小
+    uploadConfirm?.let { (uri, name) ->
+        val existing = listing?.items?.firstOrNull { it.name == name }
+        AlertDialog(
+            onDismissRequest = { uploadConfirm = null },
+            title = { Text("覆盖同名文件？") },
+            text = {
+                Column {
+                    Text("当前目录已存在同名项，上传将覆盖：")
+                    Spacer(Modifier.height(6.dp))
+                    KeyValue("文件名", name, mono = true)
+                    KeyValue("大小", existing?.let { humanSize(it.size) } ?: "-")
+                }
+            },
+            confirmButton = { TextButton(onClick = { uploadConfirm = null; doUpload(uri, name) }) { Text("覆盖上传", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { uploadConfirm = null }) { Text("取消") } },
         )
     }
 
@@ -204,11 +245,13 @@ fun FilesScreen(server: ServerInfo) {
             confirmButton = {
                 TextButton(onClick = {
                     if (name.isNotBlank()) scope.launch {
-                        runCatching { Api.mkdirFile(clientFor(server), path, name.trim()) }
-                            .onSuccess { toast("已创建"); dlgMkdir = false; reload++ }
-                            .onFailure { err = it.message }
+                        busy = true
+                        try {
+                            val ok = apiGuard(onError = { err = it.message ?: "创建失败" }) { Api.mkdirFile(clientFor(server), path, name.trim()) }
+                            if (ok != null) { dlgMkdir = false; err = null; reload++; notice = Notice("已创建 ${name.trim()}") }
+                        } finally { busy = false }
                     }
-                }) { Text("创建") }
+                }, enabled = !busy) { Text("创建") }
             },
             dismissButton = { TextButton(onClick = { dlgMkdir = false }) { Text("取消") } },
         )
@@ -223,11 +266,13 @@ fun FilesScreen(server: ServerInfo) {
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        runCatching { Api.renameFile(clientFor(server), e.path, name.trim()) }
-                            .onSuccess { toast("已重命名"); dlgRename = null; reload++ }
-                            .onFailure { err = it.message }
+                        busy = true
+                        try {
+                            val ok = apiGuard(onError = { err = it.message ?: "重命名失败" }) { Api.renameFile(clientFor(server), e.path, name.trim()) }
+                            if (ok != null) { dlgRename = null; err = null; reload++; notice = Notice("已重命名") }
+                        } finally { busy = false }
                     }
-                }) { Text("确定") }
+                }, enabled = !busy) { Text("确定") }
             },
             dismissButton = { TextButton(onClick = { dlgRename = null }) { Text("取消") } },
         )
@@ -241,11 +286,13 @@ fun FilesScreen(server: ServerInfo) {
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        runCatching { Api.deleteFiles(clientFor(server), listOf(e.path)) }
-                            .onSuccess { toast("已删除"); dlgDelete = null; reload++ }
-                            .onFailure { err = it.message }
+                        busy = true
+                        try {
+                            val ok = apiGuard(onError = { err = it.message ?: "删除失败" }) { Api.deleteFiles(clientFor(server), listOf(e.path)) }
+                            if (ok != null) { dlgDelete = null; err = null; reload++; notice = Notice("已删除") }
+                        } finally { busy = false }
                     }
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }, enabled = !busy) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { dlgDelete = null }) { Text("取消") } },
         )
@@ -254,47 +301,80 @@ fun FilesScreen(server: ServerInfo) {
 
 @Composable
 fun EditorScreen(server: ServerInfo, path: String, onClose: () -> Unit) {
-    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var content by remember(path) { mutableStateOf<String?>(null) }
     var dirty by remember(path) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
+    var tooBig by remember(path) { mutableStateOf(false) } // >2MB：提示走 Web 端，不进入编辑
+    var reload by remember(path) { mutableStateOf(0) } // 读失败重试计数
+    var confirmDiscard by remember { mutableStateOf(false) } // dirty 返回确认
+    var notice by remember { mutableStateOf<Notice?>(null) }
 
-    fun toast(s: String) = android.widget.Toast.makeText(ctx, s, android.widget.Toast.LENGTH_SHORT).show()
+    // 返回拦截：保存中直接吞掉返回（禁用返回）；dirty 时弹「放弃修改？」确认
+    BackHandler(enabled = saving || dirty || confirmDiscard) {
+        if (!saving) confirmDiscard = true
+    }
 
-    LaunchedEffect(path) {
-        apiGuard(onError = { err = it.message }) { Api.readFile(clientFor(server), path) }?.let { content = it }
+    fun requestClose() {
+        if (saving) return
+        if (dirty) confirmDiscard = true else onClose()
+    }
+
+    LaunchedEffect(path, reload) {
+        val txt = apiGuard(onError = { err = it.message }) { Api.readFile(clientFor(server), path) }
+        if (txt != null) {
+            if (txt.length > 2_000_000) {
+                tooBig = true // 不进入编辑
+            } else {
+                tooBig = false
+                content = txt
+                err = null
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
+            IconButton(onClick = { requestClose() }, enabled = !saving) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
             Text(path, fontSize = 12.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), maxLines = 2)
             if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             else TextButton(onClick = {
                 val c = content ?: return@TextButton
                 saving = true
                 scope.launch {
-                    runCatching { Api.saveFile(clientFor(server), path, c) }
-                        .onSuccess { dirty = false; toast("已保存") }
-                        .onFailure { err = it.message }
+                    // 保存统一走 apiGuard：401 回登录，不再裸 runCatching
+                    val ok = apiGuard(onError = { err = it.message ?: "保存失败" }) { Api.saveFile(clientFor(server), path, c) }
                     saving = false
+                    if (ok != null) { dirty = false; err = null; notice = Notice("已保存") }
                 }
             }) { Text(if (dirty) "保存*" else "保存") }
         }
+        NoticeBar(notice, onDismiss = { notice = null })
         ErrorBanner(err)
         val c = content
-        if (c == null) {
-            LoadingView()
-        } else {
-            OutlinedTextField(
+        when {
+            tooBig -> ErrorBanner("文件超过 2MB，请在 Web 端编辑")
+            c != null -> OutlinedTextField(
                 value = c,
                 onValueChange = { content = it; dirty = true },
                 modifier = Modifier.fillMaxSize(),
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
             )
+            // 读失败态：错误条 + 重试按钮，不再永久 Loading
+            err != null -> TextButton(onClick = { err = null; reload++ }) { Text("重试") }
+            else -> LoadingView()
         }
+    }
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("放弃修改？") },
+            text = { Text("当前内容尚未保存，放弃后将丢失全部修改。") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose() }) { Text("放弃修改", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("继续编辑") } },
+        )
     }
 }
 

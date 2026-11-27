@@ -395,6 +395,7 @@ func (s *Service) appCheckUpdate(c *gin.Context) {
 		"latest":   latest,
 		"apk_url":  core.GetSetting(s.db, core.KAppApkURL),
 		"notes":    core.GetSetting(s.db, core.KAppReleaseNotes),
+		"sha256":   core.GetSetting(s.db, core.KAppApkSha256), // APP 应用内更新下载后校验（F1）
 	}
 	out["has_update"] = latest != "" && compareVersion(c.Query("v"), latest) < 0
 	core.OK(c, out)

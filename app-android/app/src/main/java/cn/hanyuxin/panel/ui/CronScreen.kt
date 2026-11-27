@@ -6,19 +6,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,18 +56,26 @@ fun CronScreen(server: ServerInfo) {
     var err by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var logs by remember { mutableStateOf<Pair<Task, PageResp<TaskLog>>?>(null) }
+    var logPage by remember { mutableStateOf(1) }
     var logDetail by remember { mutableStateOf<TaskLog?>(null) }
     var createOpen by remember { mutableStateOf(false) }
+    var createErr by remember { mutableStateOf<String?>(null) }
     var nName by remember { mutableStateOf("") }
     var nSpec by remember { mutableStateOf("0 3 * * *") }
     var nCmd by remember { mutableStateOf("") }
     var confirmDel by remember { mutableStateOf<Task?>(null) }
+    var confirmRun by remember { mutableStateOf<Task?>(null) }
+    var notice by remember { mutableStateOf<Notice?>(null) }
 
-    fun act(block: suspend () -> Unit) {
+    // 统一变更守卫：busy 互斥保留；401 由 apiGuard 回登录；成功清 err；refresh=false 用于查看类操作（看日志/日志详情）不全刷列表
+    fun act(refresh: Boolean = true, onError: (Exception) -> Unit = { err = it.message ?: "操作失败" }, block: suspend () -> Unit) {
         if (busy) return
         busy = true
         scope.launch {
-            try { block(); reload++ } catch (e: Exception) { err = e.message ?: "操作失败" } finally { busy = false }
+            try {
+                val ok = apiGuard(onError = onError) { block() }
+                if (ok != null) { if (refresh) reload++; err = null }
+            } finally { busy = false }
         }
     }
 
@@ -79,13 +83,14 @@ fun CronScreen(server: ServerInfo) {
         apiGuard(onError = { err = it.message }) { Api.tasks(clientFor(server)) }?.let { tasks = it }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("计划任务", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
-        }
+    PageScaffold(
+        title = "计划任务", onBack = { Router.pop() },
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        actions = { IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") } },
+    ) {
+        NoticeBar(notice, onDismiss = { notice = null })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-            ActionChip("新建脚本任务", busy) { createOpen = true }
+            ActionChip("新建脚本任务", busy) { createOpen = true; createErr = null }
         }
         ErrorBanner(err)
         val list = tasks
@@ -94,13 +99,12 @@ fun CronScreen(server: ServerInfo) {
             list.isEmpty() -> EmptyView("没有计划任务")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(list, key = { it.id }) { t ->
-                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Column(Modifier.padding(14.dp)) {
+                    ListRowCard {
+                        Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f).clickable {
-                                    act {
-                                        apiGuard(onError = { err = it.message }) { Api.taskLogs(clientFor(server), t.id) }?.let { logs = t to it }
-                                    }
+                                    // 查看日志：不全刷列表（refresh=false）
+                                    act(refresh = false) { Api.taskLogs(clientFor(server), t.id).let { logs = t to it; logPage = 1 } }
                                 }) {
                                     Text(t.name, fontWeight = FontWeight.SemiBold)
                                     Text(
@@ -108,6 +112,8 @@ fun CronScreen(server: ServerInfo) {
                                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace,
                                     )
                                 }
+                                TagChip(if (t.enabled) "启用" else "停用", if (t.enabled) OkGreen else IdleGray)
+                                Spacer(Modifier.width(6.dp))
                                 Switch(checked = t.enabled, onCheckedChange = { act { Api.taskToggle(clientFor(server), t.id) } })
                             }
                             if (t.last_status.isNotBlank() && t.last_status != "-") {
@@ -119,7 +125,7 @@ fun CronScreen(server: ServerInfo) {
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ActionChip("执行", busy) { act { Api.taskRun(clientFor(server), t.id) } }
+                                ActionChip("执行", busy) { confirmRun = t }
                                 ActionChip("删除", busy, danger = true) { confirmDel = t }
                             }
                         }
@@ -129,7 +135,7 @@ fun CronScreen(server: ServerInfo) {
         }
     }
 
-    // 执行日志
+    // 执行日志（弹窗内维护分页：加载更多追加 items，不整弹重开）
     logs?.let { (t, page) ->
         AlertDialog(
             onDismissRequest = { logs = null },
@@ -137,12 +143,11 @@ fun CronScreen(server: ServerInfo) {
             text = {
                 Column(Modifier.height(340.dp)) {
                     if (page.items.isEmpty()) Text("暂无执行记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(page.items, key = { it.id }) { l ->
                             Column(Modifier.fillMaxWidth().clickable {
-                                act {
-                                    apiGuard(onError = { err = it.message }) { Api.taskLogDetail(clientFor(server), l.id) }?.let { logDetail = it }
-                                }
+                                // 查看日志详情：不全刷列表（refresh=false）
+                                act(refresh = false) { Api.taskLogDetail(clientFor(server), l.id)?.let { logDetail = it } }
                             }) {
                                 Row {
                                     val c = when (l.status) {
@@ -156,6 +161,20 @@ fun CronScreen(server: ServerInfo) {
                             }
                         }
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Text("已加载 ${page.items.size}/共 ${page.total} 条", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (page.items.size < page.total) {
+                        TextButton(enabled = !busy, onClick = {
+                            act(refresh = false) {
+                                val cur = logs ?: return@act
+                                // 按 id 去重后追加，避免数据变动时 LazyColumn 重复 key
+                                val known = cur.second.items.map { it.id }.toSet()
+                                val more = Api.taskLogs(clientFor(server), cur.first.id, logPage + 1)
+                                logs = cur.first to PageResp(cur.second.total, cur.second.items + more.items.filter { it.id !in known })
+                                logPage++
+                            }
+                        }) { Text(if (busy) "加载中…" else "加载更多") }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { logs = null }) { Text("关闭") } },
@@ -166,14 +185,17 @@ fun CronScreen(server: ServerInfo) {
         AlertDialog(
             onDismissRequest = { logDetail = null },
             title = { Text("输出 · ${l.status}") },
-            text = { Text(l.output.ifBlank { "(无输出)" }.take(5000), fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.height(320.dp)) },
+            text = { CodeBlock(l.output.ifBlank { "(无输出)" }.take(5000), height = 320.dp) },
             confirmButton = { TextButton(onClick = { logDetail = null }) { Text("关闭") } },
         )
     }
-    // 新建
+    // 新建（onDismissRequest 与「取消」共用同一关闭 lambda，统一清空全部输入含 nSpec）
+    val closeCreate = {
+        createOpen = false; nName = ""; nSpec = ""; nCmd = ""; createErr = null
+    }
     if (createOpen) {
         AlertDialog(
-            onDismissRequest = { createOpen = false; nName = ""; nCmd = "" },
+            onDismissRequest = closeCreate,
             title = { Text("新建脚本任务") },
             text = {
                 Column {
@@ -182,14 +204,36 @@ fun CronScreen(server: ServerInfo) {
                     OutlinedTextField(value = nSpec, onValueChange = { nSpec = it }, label = { Text("cron 表达式（分 时 日 月 周）") }, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(value = nCmd, onValueChange = { nCmd = it }, label = { Text("shell 命令") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+                    ErrorBanner(createErr)
                 }
             },
             confirmButton = {
-                TextButton(enabled = nName.isNotBlank() && nSpec.isNotBlank() && nCmd.isNotBlank() && !busy, onClick = {
-                    act { Api.taskCreate(clientFor(server), nName.trim(), nSpec.trim(), nCmd.trim()); createOpen = false; nName = ""; nCmd = "" }
+                TextButton(enabled = !busy, onClick = {
+                    // 提交前本地校验：spec/command 非空，错误就地显示在弹窗内
+                    when {
+                        nName.isBlank() -> createErr = "任务名不能为空"
+                        nSpec.isBlank() -> createErr = "cron 表达式不能为空"
+                        nCmd.isBlank() -> createErr = "shell 命令不能为空"
+                        else -> act(onError = { e -> createErr = e.message ?: "创建失败" }) {
+                            Api.taskCreate(clientFor(server), nName.trim(), nSpec.trim(), nCmd.trim())
+                            closeCreate()
+                        }
+                    }
                 }) { Text("创建") }
             },
-            dismissButton = { TextButton(onClick = { createOpen = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { closeCreate() }) { Text("取消") } },
+        )
+    }
+    // 立即执行确认
+    confirmRun?.let { t ->
+        AlertDialog(
+            onDismissRequest = { confirmRun = null },
+            title = { Text("立即执行") },
+            text = { Text("立即执行任务「${t.name}」？其命令将马上在服务器上运行一次。") },
+            confirmButton = {
+                TextButton(onClick = { confirmRun = null; act { Api.taskRun(clientFor(server), t.id); notice = Notice("已触发执行") } }) { Text("执行") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRun = null }) { Text("取消") } },
         )
     }
     // 删除确认

@@ -173,7 +173,13 @@ data class PanelInfo(
 )
 
 @Serializable
-data class AppCfg(val public_url: String = "", val apk_url: String = "", val latest_version: String = "", val release_notes: String = "")
+data class AppCfg(
+    val public_url: String = "",
+    val apk_url: String = "",
+    val latest_version: String = "",
+    val release_notes: String = "",
+    val sha256: String = "",
+)
 
 @Serializable
 data class UpdateInfo(
@@ -182,6 +188,7 @@ data class UpdateInfo(
     val latest: String = "",
     val apk_url: String = "",
     val notes: String = "",
+    val sha256: String = "",
 )
 
 // ---- 扩展模块（服务/运维全功能）----

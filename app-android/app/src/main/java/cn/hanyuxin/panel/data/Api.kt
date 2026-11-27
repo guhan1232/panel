@@ -1,6 +1,8 @@
 // Api.kt —— 各业务模块的 API 封装（复用面板现有 /api/*，见 docs/APP.md §6）。
 package cn.hanyuxin.panel.data
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
@@ -128,13 +130,14 @@ object Api {
         c.request<Unit>("POST", "/api/files/save", Http.json.encodeToString(mapOf("path" to path, "content" to content)))
     }
 
-    /** 上传文件（multipart，流式写入不整读内存）。 */
-    suspend fun uploadFile(c: PanelClient, dir: String, file: File, onProgress: (Long) -> Unit = {}) {
+    /** 上传文件（multipart，流式写入不整读内存）。
+     *  filename：落盘名（GetContent 的临时文件名不可用时由调用方传原文件名，见 FilesScreen）。 */
+    suspend fun uploadFile(c: PanelClient, dir: String, file: File, filename: String = file.name, onProgress: (Long) -> Unit = {}) {
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("path", dir)
             .addFormDataPart(
-                "file", file.name,
+                "file", filename,
                 object : okhttp3.RequestBody() {
                     override fun contentType() = "application/octet-stream".toMediaType()
                     override fun contentLength(): Long = file.length()
@@ -192,7 +195,39 @@ object Api {
     suspend fun appConfig(c: PanelClient): AppCfg = c.request<AppCfg>("GET", "/api/setting/app-config") ?: AppCfg()
     suspend fun checkUpdate(server: ServerInfo): UpdateInfo {
         val anon = PanelClient(server, null)
-        return anon.request<UpdateInfo>("GET", "/api/app/check-update", query = listOf("platform" to "android", "v" to BuildVersion.CURRENT)) ?: UpdateInfo()
+        return anon.request<UpdateInfo>("GET", "/api/app/check-update", query = listOf("platform" to "android", "v" to cn.hanyuxin.panel.BuildConfig.VERSION_NAME)) ?: UpdateInfo()
+    }
+
+    /**
+     * 应用内下载 APK（F1：不再交给外部浏览器）：流式写文件 + 进度回调，单趟同时计算 SHA256。
+     * 返回下载文件的 SHA256 十六进制值（供与 UpdateInfo.sha256 比对）。
+     */
+    suspend fun downloadApk(server: ServerInfo, url: String, outFile: File, onProgress: (Long, Long) -> Unit = { _, _ -> }): String {
+        val hex = withContext(Dispatchers.IO) {
+            val req = okhttp3.Request.Builder().url(url).build()
+            Http.clientFor(server, null).newCall(req).execute().use { r ->
+                if (!r.isSuccessful) throw ApiException(r.code, "下载失败 HTTP ${r.code}")
+                val total = r.body?.contentLength() ?: -1
+                val src = r.body?.byteStream() ?: throw ApiException(-1, "空响应")
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                outFile.parentFile?.mkdirs()
+                outFile.outputStream().use { dst ->
+                    val buf = ByteArray(64 * 1024)
+                    var sent = 0L
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        dst.write(buf, 0, n)
+                        digest.update(buf, 0, n)
+                        sent += n
+                        onProgress(sent, total)
+                    }
+                    dst.flush()
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+            }
+        }
+        return hex
     }
 
     // ---- Docker（/api/apps/docker/*）----
@@ -446,5 +481,5 @@ object Api {
     suspend fun termHosts(c: PanelClient): List<TermHost> = c.request<List<TermHost>>("GET", "/api/term/hosts") ?: emptyList()
 }
 
-/** APP 当前版本号（与 build.gradle.kts versionName 同步）。 */
-object BuildVersion { const val CURRENT = "1.3.0" }
+// APP 当前版本号：以 BuildConfig.VERSION_NAME 为唯一事实源（与 build.gradle.kts versionName 同步），
+// 不再手工维护常量——1.3.0/1.3.2 失配的历史问题不再复发。

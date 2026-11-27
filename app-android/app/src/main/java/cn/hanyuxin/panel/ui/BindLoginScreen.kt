@@ -3,6 +3,7 @@ package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -21,7 +22,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.hanyuxin.panel.data.Api
@@ -39,45 +39,45 @@ fun BindLoginScreen(server: ServerInfo, bindKey: String, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var phase by remember { mutableStateOf("正在绑定…") }
     var err by remember { mutableStateOf<String?>(null) }
-    var done by remember { mutableStateOf(false) }
 
+    // 纯挂起函数：由调用点（LaunchedEffect / 重试按钮）各自提供协程作用域
     suspend fun runBind() {
-        scope.launch {
-            try {
-                val device = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-                val resp = Api.bindLogin(server, bindKey, device)
-                phase = "绑定成功，正在进入面板…"
-                kotlinx.coroutines.delay(600)
-                Session.enter(ServerStore.byHost(server.host) ?: server)
-                onClose()
-            } catch (e: ApiException) {
-                err = e.message
-            } catch (e: Exception) {
-                err = (e::class.simpleName ?: "Error") + ": " + (e.message ?: "无详情")
-            }
+        try {
+            val device = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+            val resp = Api.bindLogin(server, bindKey, device)
+            phase = "绑定成功，正在进入面板…"
+            kotlinx.coroutines.delay(600)
+            Session.enter(ServerStore.byHost(server.host) ?: server)
+            onClose()
+        } catch (e: ApiException) {
+            err = e.message
+        } catch (e: Exception) {
+            err = (e::class.simpleName ?: "Error") + ": " + (e.message ?: "无详情")
         }
     }
 
     LaunchedEffect(Unit) { runBind() }
 
-    Column(
-        Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text("绑定 APP", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(10.dp))
-        Text(server.host, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 13.sp)
-        Spacer(Modifier.height(20.dp))
-        if (err == null) {
-            CircularProgressIndicator()
-            Spacer(Modifier.height(12.dp))
-            Text(phase, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            Text(err!!, color = MaterialTheme.colorScheme.error)
-            Spacer(Modifier.height(12.dp))
-            Button(onClick = { err = null; scope.launch { runBind() } }) { Text("重试") }
-            Button(onClick = onClose) { Text("取消") }
+    PageScaffold(title = "绑定 APP", onBack = { Router.pop() }) {
+        Column(
+            Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(server.host, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 13.sp)
+            Spacer(Modifier.height(20.dp))
+            if (err == null) {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(12.dp))
+                Text(phase, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                ErrorBanner(err)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = { err = null; scope.launch { runBind() } }) { Text("重试") }
+                    Button(onClick = onClose) { Text("取消") }
+                }
+            }
         }
     }
 }

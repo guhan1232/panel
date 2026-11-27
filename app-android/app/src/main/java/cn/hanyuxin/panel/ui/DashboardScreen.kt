@@ -22,10 +22,12 @@ import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,10 +36,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import cn.hanyuxin.panel.data.Api
 import cn.hanyuxin.panel.data.DashboardSummary
 import cn.hanyuxin.panel.data.ServerInfo
@@ -48,9 +52,26 @@ import kotlinx.coroutines.delay
 fun DashboardScreen(server: ServerInfo) {
     var data by remember(server.host) { mutableStateOf<DashboardSummary?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
+    var paused by remember { mutableStateOf(false) } // 后台轮询门控
+    var retry by remember { mutableStateOf(0) } // 首屏失败手动重试计数
 
-    LaunchedEffect(server.host) {
+    // 生命周期门控：ON_STOP 置暂停、ON_START 恢复（App 切后台/锁屏不再每 3s 请求）
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> paused = false
+                Lifecycle.Event.ON_STOP -> paused = true
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    LaunchedEffect(server.host, retry) {
         while (true) {
+            if (paused) { delay(1000); continue } // 已切后台：不发请求，低频等待回前台
             apiGuard(onError = { err = (it::class.simpleName ?: "Error") + ": " + (it.message ?: "无详情") }) { Api.dashboard(clientFor(server)) }?.let { data = it; err = null }
             delay(3000)
         }
@@ -61,9 +82,16 @@ fun DashboardScreen(server: ServerInfo) {
         ErrorBanner(err?.let { if (d != null) it else null }) // 有数据时错误条覆盖在卡片下也可见
         if (d == null) {
             Column(Modifier.padding(16.dp)) {
-                Text("加载中…", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(if (err == null) "加载中…" else "加载失败", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(12.dp))
-                LoadingView()
+                if (err == null) {
+                    LoadingView()
+                } else {
+                    // 首屏失败：错误提示 + 重试按钮，不再恒显加载态
+                    ErrorBanner(err)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { retry++ }) { Text("重试") }
+                }
             }
             return
         }
@@ -146,26 +174,26 @@ fun DashboardScreen(server: ServerInfo) {
             // ---- 趋势图 ----
             item {
                 PanelCard {
-                    Text("CPU 使用率", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SectionLabel("CPU 使用率")
                     LineChart(d.history.map { it.cpu }, BrandBlue)
                 }
             }
             item {
                 PanelCard {
-                    Text("内存使用率", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SectionLabel("内存使用率")
                     LineChart(d.history.map { it.mem_pct }, InfoSky)
                 }
             }
             item {
                 PanelCard {
-                    Text("网络速率", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SectionLabel("网络速率")
                     Text("蓝色=下载 · 橙色=上传", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(4.dp))
                     NetChart(d.history.map { it.recv.toDouble() }, d.history.map { it.sent.toDouble() })
                 }
             }
             // ---- 磁盘 ----
-            items(d.disks.size) { i ->
+            items(d.disks.size, key = { d.disks[it].mount }) { i ->
                 val dk = d.disks[i]
                 val dkTint = when {
                     dk.used_pct >= 90 -> DangerRed
@@ -185,7 +213,7 @@ fun DashboardScreen(server: ServerInfo) {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     d.host?.let {
                         PanelCard {
-                            Text("主机信息", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            SectionLabel("主机信息")
                             Spacer(Modifier.height(6.dp))
                             KeyValue("主机名", it.hostname, mono = true)
                             KeyValue("系统", listOfNotNull(it.os, it.platform, it.platform_family).joinToString(" "))

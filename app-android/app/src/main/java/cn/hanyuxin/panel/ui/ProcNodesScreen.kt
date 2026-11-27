@@ -1,24 +1,18 @@
 // ProcNodesScreen.kt —— 进程管理（列表/kill + systemd 服务控制）与节点管理（状态/远程执行）。
 package cn.hanyuxin.panel.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,11 +55,15 @@ fun ProcScreen(server: ServerInfo) {
     var killTarget by remember { mutableStateOf<ProcInfo?>(null) }
     var svcTarget by remember { mutableStateOf<Pair<ServiceInfo, String>?>(null) }
 
-    fun act(block: suspend () -> Unit) {
+    // 统一变更守卫：busy 互斥保留；401 由 apiGuard 回登录；成功 reload++ 且 err=null
+    fun act(onError: (Exception) -> Unit = { err = it.message ?: "操作失败" }, block: suspend () -> Unit) {
         if (busy) return
         busy = true
         scope.launch {
-            try { block(); reload++ } catch (e: Exception) { err = e.message ?: "操作失败" } finally { busy = false }
+            try {
+                val ok = apiGuard(onError = onError) { block() }
+                if (ok != null) { reload++; err = null }
+            } finally { busy = false }
         }
     }
 
@@ -77,17 +75,16 @@ fun ProcScreen(server: ServerInfo) {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("进程管理", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("进程", "服务").forEach { FilterChip(selected = tab == it, onClick = { tab = it }, label = { Text(it) }) }
+    PageScaffold(
+        title = "进程管理", onBack = { Router.pop() },
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        actions = { IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") } },
+    ) {
+        // Tab 与排序分两行（Segmented 替代 FilterChip）
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+            Segmented(listOf("进程", "服务"), if (tab == "进程") 0 else 1, onSelect = { i -> tab = if (i == 0) "进程" else "服务" })
             if (tab == "进程") {
-                listOf("cpu" to "按CPU", "mem" to "按内存").forEach { (k, l) ->
-                    FilterChip(selected = sort == k, onClick = { sort = k }, label = { Text(l) })
-                }
+                Segmented(listOf("按CPU", "按内存"), if (sort == "cpu") 0 else 1, onSelect = { i -> sort = if (i == 0) "cpu" else "mem" })
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -99,8 +96,8 @@ fun ProcScreen(server: ServerInfo) {
                 list.isEmpty() -> EmptyView("无进程数据")
                 else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(list, key = { it.pid }) { p ->
-                        Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ListRowCard {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("${p.name} (${p.pid})", fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                                     Text("CPU ${pct(p.cpu)} · 内存 ${pct(p.mem_pct.toDouble())}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -117,9 +114,9 @@ fun ProcScreen(server: ServerInfo) {
                 list == null -> LoadingView()
                 list.isEmpty() -> EmptyView("无服务数据")
                 else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(list) { s ->
-                        Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    items(list, key = { it.unit }) { s ->
+                        ListRowCard {
+                            Column {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text(s.unit, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
@@ -152,12 +149,16 @@ fun ProcScreen(server: ServerInfo) {
         )
     }
     svcTarget?.let { (s, action) ->
+        val cn = if (action == "stop") "停止" else if (action == "start") "启动" else "重启"
         AlertDialog(
             onDismissRequest = { svcTarget = null },
-            title = { Text("服务操作") },
-            text = { Text("对 ${s.unit} 执行 $action？") },
+            title = { Text("${cn}服务") },
+            text = { Text("确认对服务 ${s.unit} 执行「${cn}」操作？") },
             confirmButton = {
-                TextButton(onClick = { act { Api.procServiceAction(clientFor(server), s.unit, action); svcTarget = null } }) { Text("确定") }
+                TextButton(onClick = { act { Api.procServiceAction(clientFor(server), s.unit, action); svcTarget = null } }) {
+                    // stop/restart 影响运行中的服务，确认按钮用危险色
+                    Text(cn, color = if (action == "start") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                }
             },
             dismissButton = { TextButton(onClick = { svcTarget = null }) { Text("取消") } },
         )
@@ -165,6 +166,21 @@ fun ProcScreen(server: ServerInfo) {
 }
 
 // ============ 节点管理 ============
+
+/** 节点 last_seen 时效：尽力解析 ISO-8601（Instant / LocalDateTime）；解析失败返回 null 不判定。true=超过 10 分钟疑似离线。 */
+private fun lastSeenStale(lastSeen: String): Boolean? {
+    if (lastSeen.isBlank()) return null
+    val mins = try {
+        java.time.Duration.between(java.time.Instant.parse(lastSeen), java.time.Instant.now()).toMinutes()
+    } catch (_: Exception) {
+        try {
+            java.time.Duration.between(java.time.LocalDateTime.parse(lastSeen.take(19)), java.time.LocalDateTime.now()).toMinutes()
+        } catch (_: Exception) {
+            return null
+        }
+    }
+    return mins > 10
+}
 
 @Composable
 fun NodesScreen(server: ServerInfo) {
@@ -176,16 +192,29 @@ fun NodesScreen(server: ServerInfo) {
     var execTarget by remember { mutableStateOf<NodeItem?>(null) }
     var execCmd by remember { mutableStateOf("") }
     var execOut by remember { mutableStateOf<String?>(null) }
+    var execConfirm by remember { mutableStateOf(false) }
+
+    // 统一变更守卫：busy 互斥保留；401 由 apiGuard 回登录；成功 reload++ 且 err=null；执行失败落到执行输出区
+    fun act(onError: (Exception) -> Unit = { err = it.message ?: "操作失败" }, block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val ok = apiGuard(onError = onError) { block() }
+                if (ok != null) { reload++; err = null }
+            } finally { busy = false }
+        }
+    }
 
     LaunchedEffect(server.host, reload) {
         apiGuard(onError = { err = it.message }) { Api.nodes(clientFor(server)) }?.let { nodes = it }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("节点管理", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
-        }
+    PageScaffold(
+        title = "节点管理", onBack = { Router.pop() },
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        actions = { IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") } },
+    ) {
         Spacer(Modifier.height(8.dp))
         ErrorBanner(err)
         val list = nodes
@@ -194,15 +223,17 @@ fun NodesScreen(server: ServerInfo) {
             list.isEmpty() -> EmptyView("没有节点；新增节点请用 Web 端")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(list, key = { it.id }) { n ->
-                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Column(Modifier.padding(14.dp)) {
+                    ListRowCard {
+                        Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(n.name.ifBlank { n.hostname }, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Text(
-                                    if (n.last_seen.isNotBlank()) "已上报" else "未上报",
-                                    fontSize = 12.sp,
-                                    color = if (n.last_seen.isNotBlank()) OkGreen else IdleGray,
-                                )
+                                // last_seen 时效着色：尽力解析 ISO-8601，超 10 分钟判疑似离线（解析失败不判）
+                                val (seenText, seenColor) = when {
+                                    n.last_seen.isBlank() -> "未上报" to IdleGray
+                                    lastSeenStale(n.last_seen) == true -> "疑似离线" to IdleGray
+                                    else -> "已上报" to OkGreen
+                                }
+                                TagChip(seenText, seenColor)
                             }
                             Text("${n.os} ${n.arch} · ${n.ip}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (n.last_seen.isNotBlank()) {
@@ -210,7 +241,7 @@ fun NodesScreen(server: ServerInfo) {
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ActionChip("执行脚本", busy) { execTarget = n; execOut = null; execCmd = "" }
+                                ActionChip("执行脚本", busy) { execTarget = n; execOut = null; execCmd = ""; execConfirm = false }
                             }
                         }
                     }
@@ -227,23 +258,37 @@ fun NodesScreen(server: ServerInfo) {
                 Column {
                     OutlinedTextField(value = execCmd, onValueChange = { execCmd = it }, label = { Text("shell 脚本") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
                     Spacer(Modifier.height(8.dp))
-                    execOut?.let { Text(it.take(4000), fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.height(220.dp)) }
+                    execOut?.let { CodeBlock(it.take(4000), height = 220.dp) }
                 }
             },
             confirmButton = {
-                TextButton(enabled = execCmd.isNotBlank() && !busy, onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            execOut = Api.nodeExec(clientFor(server), n.id, execCmd)
-                            execCmd = ""
-                        } catch (e: Exception) {
-                            execOut = "执行失败: ${e.message}"
-                        } finally { busy = false }
-                    }
-                }) { Text("执行") }
+                TextButton(enabled = execCmd.isNotBlank() && !busy, onClick = { execConfirm = true }) { Text("执行") }
             },
             dismissButton = { TextButton(onClick = { execTarget = null }) { Text("关闭") } },
         )
+        // 执行前二次确认：回显目标节点名，确认按钮红色
+        if (execConfirm) {
+            AlertDialog(
+                onDismissRequest = { execConfirm = false },
+                title = { Text("确认执行") },
+                text = { Text("即将在节点「${n.name.ifBlank { n.hostname }}」上执行以下脚本：\n\n${execCmd.take(500)}") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        execConfirm = false
+                        // SocketTimeoutException：无法区分脚本是否已在节点上执行，提示勿盲目重试
+                        act(onError = { e ->
+                            execOut = if (e is java.net.SocketTimeoutException)
+                                "连接超时：脚本可能仍在节点上执行，请稍后在节点上核对结果，勿盲目重试破坏性脚本"
+                            else
+                                "执行失败: ${e.message}"
+                        }) {
+                            execOut = Api.nodeExec(clientFor(server), n.id, execCmd)
+                            execCmd = ""
+                        }
+                    }) { Text("执行", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { execConfirm = false }) { Text("取消") } },
+            )
+        }
     }
 }

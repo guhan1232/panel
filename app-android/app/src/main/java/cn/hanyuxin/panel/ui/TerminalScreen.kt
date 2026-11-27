@@ -4,7 +4,7 @@ package cn.hanyuxin.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -27,18 +29,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.hanyuxin.panel.data.Http
 import cn.hanyuxin.panel.data.ServerInfo
 import cn.hanyuxin.panel.data.ServerStore
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -54,17 +55,31 @@ private val ansiRegex = Regex("\u001B\\[[0-9;?]*[a-zA-Z]|\u001B\\][^\u0007]*\u00
 
 private fun cleanAnsi(s: String) = s.replace(ansiRegex, "").replace("\r", "")
 
+/** 连接状态枚举：状态串由枚举派生，判断一律用枚举（原中文串比较 status=="已连接（本机）" 三处）。 */
+private enum class ConnState { Connecting, Connected, Closed, Failed }
+
 @Composable
 fun TerminalScreen(server: ServerInfo) {
-    val scope = rememberCoroutineScope()
     val output = remember { mutableStateListOf<String>() } // 逐块输出（已清洗）
-    var status by remember { mutableStateOf("连接中…") }
+    var conn by remember { mutableStateOf(ConnState.Connecting) }
+    var connMsg by remember { mutableStateOf("") } // Closed/Failed 的补充说明（exit 原因 / 失败原因）
     var input by remember { mutableStateOf("") }
     val history = remember { mutableStateListOf<String>() }
     var ws by remember { mutableStateOf<WebSocket?>(null) }
     val listState = rememberLazyListState()
+    var notice by remember { mutableStateOf<Notice?>(null) }
+    var reconnectKey by remember { mutableStateOf(0) } // 断开/失败后 +1 重建连接副作用
 
-    DisposableEffect(server.host) {
+    // 状态显示串由枚举派生
+    val statusText = when (conn) {
+        ConnState.Connecting -> "连接中…"
+        ConnState.Connected -> "已连接（本机）"
+        ConnState.Closed -> if (connMsg.isBlank()) "已断开" else "已断开：$connMsg"
+        ConnState.Failed -> "连接失败：${connMsg.ifBlank { "未知错误" }}"
+    }
+    val connected = conn == ConnState.Connected
+
+    DisposableEffect(server.host, reconnectKey) {
         val token = ServerStore.token(server.host)
         val url = server.host.trimEnd('/') + "/api/ws/terminal?cols=110&rows=30"
         val req = Request.Builder().url(url)
@@ -84,12 +99,15 @@ fun TerminalScreen(server: ServerInfo) {
         }
         val socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                status = "已连接（本机）"
+                conn = ConnState.Connected
                 ws = webSocket
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 // JSON 帧（connected/exit）或 PTY 原始输出；N25：PTY 帧不以 { 开头时
-                // 直接走输出分支，免去每帧一次 JSON 解析异常
+                // 直接走输出分支，免去每帧一次 JSON 解析异常。
+                // 残余风险（服务端协议约束，本轮保持现状）：PTY 输出恰好形如 {"type":"exit"}
+                // （或 connected/idle）的合法 JSON 时会被误判为控制帧——输出被吞或误报断开；
+                // 彻底修复需服务端为控制帧加显式前缀或独立帧类型字段。
                 val t = if (text.startsWith("{")) runCatching {
                     val e = Http.json.parseToJsonElement(text).takeIf { it is kotlinx.serialization.json.JsonObject }
                     ((e as? kotlinx.serialization.json.JsonObject)?.get("type") as? kotlinx.serialization.json.JsonPrimitive)?.content
@@ -97,7 +115,8 @@ fun TerminalScreen(server: ServerInfo) {
                 when (t) {
                     "exit" -> {
                         val msg = (runCatching { Http.json.parseToJsonElement(text).jsonObject["data"] }.getOrNull() as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "连接已断开"
-                        status = "已断开：$msg"
+                        conn = ConnState.Closed
+                        connMsg = msg
                     }
                     "connected", "idle" -> {}
                     else -> appendOut(cleanAnsi(text))
@@ -107,10 +126,10 @@ fun TerminalScreen(server: ServerInfo) {
                 appendOut(cleanAnsi(bytes.utf8()))
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (!closed) status = "连接失败：${t.message ?: "未知错误"}"
+                if (!closed) { conn = ConnState.Failed; connMsg = t.message ?: "未知错误" }
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (!closed) status = "已断开"
+                if (!closed) { conn = ConnState.Closed; connMsg = "" }
             }
         })
         ws = socket
@@ -121,37 +140,56 @@ fun TerminalScreen(server: ServerInfo) {
     }
 
     fun send(cmd: String) {
-        val w = ws ?: return
-        w.send(buildJsonObject {
+        val w = ws
+        // ws 为 null / 已关闭（send 返回 false）时提示「未连接」，且不入历史（原实现静默失败但历史照入）
+        val ok = w != null && w.send(buildJsonObject {
             put("type", kotlinx.serialization.json.JsonPrimitive("input"))
             put("data", kotlinx.serialization.json.JsonPrimitive(cmd + "\n"))
         }.toString())
+        if (!ok) {
+            notice = Notice("未连接", isError = true)
+            return
+        }
         history.add(cmd)
+        if (history.size > 50) history.removeRange(0, history.size - 50) // 上限 50，超过删最旧
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("终端", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text(status, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.height(8.dp))
-        Column(
-            Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)).padding(10.dp),
+    PageScaffold(
+        title = "终端",
+        onBack = { Router.pop() },
+        actions = {
+            // 状态串保持浅色区；断开/失败态提供「重连」：reconnectKey 入 key 重建 DisposableEffect
+            Text(statusText, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (conn == ConnState.Closed || conn == ConnState.Failed) {
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { reconnectKey++; conn = ConnState.Connecting; connMsg = "" },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) { Text("重连", fontSize = 12.sp) }
+            }
+        },
+    ) {
+        NoticeBar(notice, onDismiss = { notice = null })
+        if (notice != null) Spacer(Modifier.height(8.dp))
+        // 输出区换深色终端风（与 CodeBlock 一致视觉：0xFF16213A 底 + 0xFF9FE8C8 mono 文字）
+        Box(
+            Modifier.fillMaxWidth().weight(1f).background(Color(0xFF16213A), RoundedCornerShape(16.dp)).padding(10.dp),
         ) {
-            LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 items(output) { chunk ->
-                    Text(chunk, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Text(chunk, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF9FE8C8))
                 }
             }
-            androidx.compose.runtime.LaunchedEffect(output.size) {
-                if (output.isNotEmpty()) listState.animateScrollToItem(output.size - 1)
-            }
+        }
+        androidx.compose.runtime.LaunchedEffect(output.size) {
+            // scrollToItem 直达目标：原动画滚动在高频输出下互相打断
+            if (output.isNotEmpty()) listState.scrollToItem(output.size - 1)
         }
         Spacer(Modifier.height(8.dp))
         if (history.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
                 history.takeLast(4).reversed().forEach { h ->
-                    OutlinedButton(onClick = { send(h) }, enabled = status == "已连接（本机）",
+                    OutlinedButton(onClick = { send(h) }, enabled = connected,
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                         Text(h.take(16), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                     }
@@ -160,7 +198,7 @@ fun TerminalScreen(server: ServerInfo) {
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedButton(
-                enabled = status == "已连接（本机）",
+                enabled = connected,
                 onClick = {
                     ws?.send(buildJsonObject {
                         put("type", kotlinx.serialization.json.JsonPrimitive("input"))
@@ -176,9 +214,11 @@ fun TerminalScreen(server: ServerInfo) {
                 placeholder = { Text("输入命令…", fontSize = 13.sp) },
                 singleLine = true,
                 textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (input.isNotBlank()) { send(input); input = "" } }),
             )
             TextButton(
-                enabled = status == "已连接（本机）" && input.isNotBlank(),
+                enabled = connected && input.isNotBlank(),
                 onClick = {
                     send(input)
                     input = ""

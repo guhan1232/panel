@@ -1,7 +1,6 @@
 // SitesScreen.kt —— 网站管理：列表 + 启停开关 + 详情（完整创建/编辑引导用 Web 端）。
 package cn.hanyuxin.panel.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,12 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,12 +31,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.ApiException
 import cn.hanyuxin.panel.data.ServerInfo
 import cn.hanyuxin.panel.data.Site
 import cn.hanyuxin.panel.data.clientFor
@@ -59,46 +53,45 @@ fun SitesScreen(server: ServerInfo) {
         apiGuard(onError = { err = it.message ?: "加载失败" }) { Api.sites(clientFor(server)) }?.let { sites = it; err = null }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("网站", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
-        }
-        ErrorBanner(err)
-        val list = sites
-        when {
-            list == null -> LoadingView()
-            list.isEmpty() -> EmptyView("还没有网站，创建站点请用 Web 端")
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(list.filterNot { it.system }, key = { it.id }) { s ->
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier.fillMaxWidth().clickable { detail = s },
-                    ) {
-                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(s.name, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    (s.domains.ifBlank { s.upstream.ifBlank { s.root } }).take(60),
-                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (toggling == s.id) {
-                                CircularProgressIndicator(Modifier.height(20.dp).width(20.dp), strokeWidth = 2.dp)
-                            } else {
-                                Switch(
-                                    checked = s.enabled,
-                                    onCheckedChange = {
-                                        toggling = s.id
-                                        scope.launch {
-                                            apiGuard(onError = { err = it.message }) { Api.toggleSite(clientFor(server), s.id) }?.let {
-                                                reload++
+    PageScaffold(title = "网站", onBack = { Router.pop() }, actions = {
+        IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
+    }) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            ErrorBanner(err)
+            val list = sites
+            when {
+                list == null -> LoadingView()
+                list.isEmpty() -> EmptyView("还没有网站，创建站点请用 Web 端")
+                else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(list.filterNot { it.system }, key = { it.id }) { s ->
+                        ListRowCard(onClick = { detail = s }) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(s.name, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        (s.domains.ifBlank { s.upstream.ifBlank { s.root } }).take(60),
+                                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (toggling == s.id) {
+                                    CircularProgressIndicator(Modifier.height(20.dp).width(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Switch(
+                                        checked = s.enabled,
+                                        onCheckedChange = {
+                                            toggling = s.id
+                                            scope.launch {
+                                                try {
+                                                    apiGuard(onError = { err = it.message }) { Api.toggleSite(clientFor(server), s.id) }?.let {
+                                                        // 成功后就地更新开关状态，避免整列表刷新
+                                                        sites = sites?.map { st -> if (st.id == s.id) st.copy(enabled = !s.enabled) else st }
+                                                        err = null
+                                                    }
+                                                } finally { toggling = null }
                                             }
-                                            toggling = null
-                                        }
-                                    },
-                                )
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

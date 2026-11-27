@@ -33,5 +33,16 @@
                 <data android:scheme="hanyuxin" />
             </intent-filter>
         </activity>
+
+        <!-- 应用内自更新：FileProvider 把 cacheDir/apk 下的安装包授权给系统安装器（F1） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="cn.hanyuxin.panel.apk"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

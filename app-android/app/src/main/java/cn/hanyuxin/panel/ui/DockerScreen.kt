@@ -49,7 +49,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,6 +71,8 @@ internal fun jstr(m: Map<String, JsonElement>, key: String): String =
 
 @Composable
 fun DockerScreen(server: ServerInfo) {
+    val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var overview by remember { mutableStateOf<DockerOverview?>(null) }
     var tab by remember { mutableStateOf("容器") }
@@ -77,54 +81,70 @@ fun DockerScreen(server: ServerInfo) {
     var containers by remember { mutableStateOf<List<Map<String, JsonElement>>?>(null) }
     var images by remember { mutableStateOf<List<Map<String, JsonElement>>?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var logBusy by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var logs by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pullOpen by remember { mutableStateOf(false) }
     var pullImage by remember { mutableStateOf("") }
     var pullOut by remember { mutableStateOf<String?>(null) }
+    var confirmDel by remember { mutableStateOf<String?>(null) }
+    var confirmPrune by remember { mutableStateOf(false) }
+
+    fun toast(s: String) = android.widget.Toast.makeText(ctx, s, android.widget.Toast.LENGTH_SHORT).show()
 
     fun act(block: suspend () -> Unit) {
         if (busy) return
         busy = true
         scope.launch {
-            try { block(); reload++ } catch (e: Exception) { err = e.message ?: "操作失败" } finally { busy = false }
+            try {
+                val ok = apiGuard(onError = { e -> err = e.message ?: "操作失败" }) { block() }
+                if (ok != null) reload++
+            } finally { busy = false }
         }
     }
 
     fun viewLogs(name: String) {
+        if (logBusy) return
+        logBusy = true
         scope.launch {
-            apiGuard(onError = { err = it.message }) { Api.dockerLogs(clientFor(server), name) }?.let { logs = name to it }
+            try {
+                apiGuard(onError = { err = it.message }) { Api.dockerLogs(clientFor(server), name, tail = 500) }
+                    ?.let { logs = name to it; err = null }
+            } finally { logBusy = false }
         }
     }
 
+    // 概览与列表拆开拉取：切 tab 只拉列表不重拉 overview；成功路径清 err
+    LaunchedEffect(server.host, reload) {
+        apiGuard(onError = { err = it.message }) { Api.dockerOverview(clientFor(server)) }?.let { overview = it; err = null }
+    }
     LaunchedEffect(server.host, reload, tab) {
-        apiGuard(onError = { err = it.message }) { Api.dockerOverview(clientFor(server)) }?.let { overview = it }
+        // 切 tab 清空旧列表（另一 tab 的残留数据不再渲染）
         if (tab == "容器") {
-            apiGuard(onError = { err = it.message }) { Api.dockerContainers(clientFor(server)) }?.let { containers = it }
+            images = null
+            apiGuard(onError = { err = it.message }) { Api.dockerContainers(clientFor(server)) }?.let { containers = it; err = null }
         } else {
-            apiGuard(onError = { err = it.message }) { Api.dockerImages(clientFor(server)) }?.let { images = it }
+            containers = null
+            apiGuard(onError = { err = it.message }) { Api.dockerImages(clientFor(server)) }?.let { images = it; err = null }
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
+    PageScaffold(
+        title = "Docker 管理",
+        onBack = { Router.pop() },
+        actions = { IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") } },
+    ) {
         Column(Modifier.padding(horizontal = 16.dp)) {
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Docker 管理", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    overview?.let { o ->
-                        val ver = jstr(o.version, "Version")
-                        Text(
-                            when {
-                                !o.installed -> "引擎未安装"
-                                ver.isBlank() -> "运行 ${o.running} · 已停止 ${o.stopped} · 镜像 ${o.images}"
-                                else -> "引擎 $ver · 运行 ${o.running} · 已停止 ${o.stopped} · 镜像 ${o.images}"
-                            },
-                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
+            overview?.let { o ->
+                val ver = jstr(o.version, "Version")
+                Text(
+                    when {
+                        !o.installed -> "引擎未安装"
+                        ver.isBlank() -> "运行 ${o.running} · 已停止 ${o.stopped} · 镜像 ${o.images}"
+                        else -> "引擎 $ver · 运行 ${o.running} · 已停止 ${o.stopped} · 镜像 ${o.images}"
+                    },
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             if (busy) {
                 LinearProgressIndicator(
@@ -183,7 +203,7 @@ fun DockerScreen(server: ServerInfo) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatTile("运行中", o.running.toString(), OkGreen, Modifier.weight(1f))
                         StatTile("已停止", o.stopped.toString(), IdleGray, Modifier.weight(1f))
-                        StatTile("镜像", o.images.toString(), SkyBlue, Modifier.weight(1f))
+                        StatTile("镜像", o.images.toString(), InfoSky, Modifier.weight(1f))
                     }
                     Spacer(Modifier.height(10.dp))
                 }
@@ -207,7 +227,14 @@ fun DockerScreen(server: ServerInfo) {
                     when {
                         list == null -> item { LoadingView() }
                         list.isEmpty() -> item { EmptyView(if (query.isBlank()) "没有容器" else "没有匹配的容器") }
-                        else -> items(list) { c -> ContainerCard(c, server, busy, onViewLogs = { viewLogs(it) }, onAction = { act(it) }) }
+                        else -> items(list) { c ->
+                            ContainerCard(
+                                c, server, busy, logBusy,
+                                onViewLogs = { viewLogs(it) },
+                                onAction = { act(it) },
+                                onDeleteRequest = { confirmDel = it },
+                            )
+                        }
                     }
                 }
             } else {
@@ -228,7 +255,7 @@ fun DockerScreen(server: ServerInfo) {
                             }
                             OutlinedButton(
                                 enabled = !busy,
-                                onClick = { act { pullOut = "清理完成\n" + Api.dockerPrune(clientFor(server)) } },
+                                onClick = { confirmPrune = true },
                                 shape = RoundedCornerShape(11.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             ) {
@@ -256,11 +283,29 @@ fun DockerScreen(server: ServerInfo) {
     }
 
     logs?.let { (name, content) ->
+        val clipped = content.take(6000)
         AlertDialog(
             onDismissRequest = { logs = null },
             title = { Text("日志 · $name") },
-            text = { CodeBlock(content.take(6000), height = 360.dp) },
-            confirmButton = { TextButton(onClick = { logs = null }) { Text("关闭") } },
+            text = {
+                Column {
+                    if (content.length > clipped.length) {
+                        Text(
+                            "日志过长，已截断（显示前 6000 / 共 ${content.length} 字符）",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    CodeBlock(clipped, height = 360.dp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(clipped))
+                    toast("日志已复制")
+                }) { Text("复制") }
+            },
+            dismissButton = { TextButton(onClick = { logs = null }) { Text("关闭") } },
         )
     }
     if (pullOpen) {
@@ -286,6 +331,38 @@ fun DockerScreen(server: ServerInfo) {
             dismissButton = { TextButton(onClick = { pullOpen = false }) { Text("关闭") } },
         )
     }
+
+    // 删除容器确认（危险操作：force remove 不可恢复）
+    confirmDel?.let { name ->
+        AlertDialog(
+            onDismissRequest = { confirmDel = null },
+            title = { Text("删除容器") },
+            text = { Text("将强制删除容器「$name」及其日志。该操作不可恢复，确认继续？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDel = null
+                    act { Api.dockerContainerAction(clientFor(server), name, "remove", force = true) }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDel = null }) { Text("取消") } },
+        )
+    }
+
+    // 清理悬空镜像确认（批量删除，不可恢复）
+    if (confirmPrune) {
+        AlertDialog(
+            onDismissRequest = { confirmPrune = false },
+            title = { Text("清理悬空镜像") },
+            text = { Text("将删除所有未被容器使用的悬空镜像。该操作不可恢复，确认继续？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmPrune = false
+                    act { pullOut = "清理完成\n" + Api.dockerPrune(clientFor(server)) }
+                }) { Text("清理", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmPrune = false }) { Text("取消") } },
+        )
+    }
 }
 
 /** 概览小统计块：数值 + 标签 + 状态点。 */
@@ -293,7 +370,7 @@ fun DockerScreen(server: ServerInfo) {
 private fun StatTile(label: String, value: String, tint: Color, modifier: Modifier = Modifier) {
     Card(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
@@ -314,13 +391,20 @@ private fun ContainerCard(
     m: Map<String, JsonElement>,
     server: ServerInfo,
     busy: Boolean,
+    logsLoading: Boolean,
     onViewLogs: (String) -> Unit,
     onAction: (suspend () -> Unit) -> Unit,
+    onDeleteRequest: (String) -> Unit,
 ) {
     val name = jstr(m, "Names").removePrefix("/")
     val state = jstr(m, "State")
     val running = state == "running"
-    val stColor = if (running) OkGreen else IdleGray
+    // 状态三分色：运行绿 / paused·restarting 琥珀 / 其余中性灰
+    val stColor = when (state) {
+        "running" -> OkGreen
+        "paused", "restarting" -> WarnAmber
+        else -> IdleGray
+    }
     val ports = jstr(m, "Ports").split(',').map { it.trim() }.filter { it.isNotBlank() }
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -346,7 +430,7 @@ private fun ContainerCard(
             if (ports.isNotEmpty()) {
                 Spacer(Modifier.height(7.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ports.take(2).forEach { p -> TagChip(p, SkyBlue, modifier = Modifier.weight(1f, fill = false)) }
+                    ports.take(2).forEach { p -> TagChip(p, InfoSky, modifier = Modifier.weight(1f, fill = false)) }
                     if (ports.size > 2) TagChip("+${ports.size - 2}", IdleGray)
                 }
             }
@@ -359,9 +443,10 @@ private fun ContainerCard(
                     ActionChip("启动", busy, icon = Icons.Outlined.PlayCircle) { onAction { Api.dockerContainerAction(clientFor(server), name, "start") } }
                 }
                 Spacer(Modifier.weight(1f))
-                ActionChip("日志", busy) { onViewLogs(name) }
+                ActionChip("日志", busy || logsLoading) { onViewLogs(name) }
                 ActionChip("删除", busy, danger = true, icon = Icons.Outlined.Delete) {
-                    onAction { Api.dockerContainerAction(clientFor(server), name, "remove", force = true) }
+                    // 危险操作：先弹确认（带容器名 + 危险红按钮），再执行
+                    onDeleteRequest(name)
                 }
             }
         }
@@ -379,10 +464,10 @@ private fun ImageCard(m: Map<String, JsonElement>) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(30.dp).background(SkyBlue.copy(alpha = 0.14f), RoundedCornerShape(9.dp)),
+                    Modifier.size(30.dp).background(InfoSky.copy(alpha = 0.14f), RoundedCornerShape(9.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.ViewInAr, null, tint = SkyBlue, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.ViewInAr, null, tint = InfoSky, modifier = Modifier.size(16.dp))
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
@@ -393,29 +478,11 @@ private fun ImageCard(m: Map<String, JsonElement>) {
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                TagChip("tag ${jstr(m, "Tag").ifBlank { "-" }}", SkyBlue)
-                TagChip(jstr(m, "Size").ifBlank { "-" }, Emerald)
+                TagChip("tag ${jstr(m, "Tag").ifBlank { "-" }}", InfoSky)
+                // 尺寸为中性信息，不再借用成功绿
+                TagChip(jstr(m, "Size").ifBlank { "-" }, IdleGray)
             }
         }
     }
 }
 
-/** 小操作按钮（卡片内）：busy 时禁用防重复点击。 */
-@Composable
-fun ActionChip(label: String, busy: Boolean, danger: Boolean = false, icon: ImageVector? = null, action: () -> Unit) {
-    OutlinedButton(
-        enabled = !busy,
-        onClick = action,
-        shape = RoundedCornerShape(9.dp),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-    ) {
-        if (icon != null) {
-            Icon(
-                icon, null, modifier = Modifier.size(13.dp),
-                tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.width(4.dp))
-        }
-        Text(label, fontSize = 12.sp, color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-    }
-}

@@ -2,7 +2,6 @@
 package cn.hanyuxin.panel.ui
 
 import android.content.Intent
-import android.net.Uri
 import androidx.biometric.BiometricManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,14 +14,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.TabRow
-import androidx.compose.material3.Tab
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.outlined.Add
@@ -46,6 +45,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -65,8 +65,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import cn.hanyuxin.panel.data.Api
 import cn.hanyuxin.panel.data.PanelInfo
 import cn.hanyuxin.panel.data.ServerInfo
@@ -74,14 +76,8 @@ import cn.hanyuxin.panel.data.ServerStore
 import cn.hanyuxin.panel.data.SessionItem
 import cn.hanyuxin.panel.data.UpdateInfo
 import cn.hanyuxin.panel.data.clientFor
+import java.io.File
 import kotlinx.coroutines.launch
-
-// 语义色别名（OkGreen/IdleGray 由 Theme.kt 定义；此处补齐历史命名别名，全浅色主题可读）。
-internal val SkyBlue = InfoSky
-internal val Amber = WarnAmber
-internal val Violet = BrandGold
-internal val Emerald = OkGreen
-internal val Slate = IdleGray
 
 @Composable
 fun MeScreen(server: ServerInfo) {
@@ -93,10 +89,20 @@ fun MeScreen(server: ServerInfo) {
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var checking by remember { mutableStateOf(false) }
     var panelName by remember { mutableStateOf("") }
+    // ME-1：头卡信息加载失败 → ErrorBanner + 重试（retry 计数进 LaunchedEffect key）
+    var infoErr by remember { mutableStateOf<String?>(null) }
+    var infoRetry by remember { mutableIntStateOf(0) }
+    var notice by remember { mutableStateOf<Notice?>(null) }
+    // F1：应用内更新下载态（进度条 + 百分比；下载期间不可关闭对话框）
+    var downloading by remember { mutableStateOf(false) }
+    var dlPct by remember { mutableIntStateOf(-1) }
+    var dlSent by remember { mutableStateOf(0L) }
+    var dlError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(server.host) {
-        apiGuard { Api.panelInfo(clientFor(server)) }?.let { info = it }
-        apiGuard { Api.brandInfo(clientFor(server)) }?.let { panelName = it.name }
+    LaunchedEffect(server.host, infoRetry) {
+        infoErr = null
+        apiGuard(onError = { infoErr = it.message ?: "加载失败" }) { Api.panelInfo(clientFor(server)) }?.let { info = it }
+        apiGuard(onError = { infoErr = infoErr ?: (it.message ?: "加载失败") }) { Api.brandInfo(clientFor(server)) }?.let { panelName = it.name }
     }
 
     fun toast(s: String) = android.widget.Toast.makeText(ctx, s, android.widget.Toast.LENGTH_SHORT).show()
@@ -112,6 +118,9 @@ fun MeScreen(server: ServerInfo) {
             toast(if (bio) "生物识别锁已开启" else "生物识别锁已关闭")
         }
     }
+
+    // NoticeBar：成功绿/失败红轻提示（安装包校验失败等），4 秒自动消失
+    NoticeBar(notice, { notice = null }, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -156,6 +165,17 @@ fun MeScreen(server: ServerInfo) {
             }
         }
 
+        // ME-1：头卡信息加载失败 → 错误条 + 重试
+        infoErr?.let { e ->
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { ErrorBanner(e) }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = { infoRetry++ }) { Text("重试") }
+                }
+            }
+        }
+
         // 安全与设备
         item {
             SectionLabel("安全与设备")
@@ -168,7 +188,7 @@ fun MeScreen(server: ServerInfo) {
                     onClick = { toggleBio() },
                 )
                 GroupDivider()
-                SettingsRow(Icons.Outlined.Devices, SkyBlue, "登录设备", "查看与踢出在线会话") { showDevices = true }
+                SettingsRow(Icons.Outlined.Devices, InfoSky, "登录设备", "查看与踢出在线会话") { showDevices = true }
             }
         }
 
@@ -176,16 +196,16 @@ fun MeScreen(server: ServerInfo) {
         item {
             SectionLabel("通用")
             GroupCard {
-                SettingsRow(Icons.Outlined.Settings, Slate, "系统设置", "面板名称 / 密码 / API Token") {
+                SettingsRow(Icons.Outlined.Settings, IdleGray, "系统设置", "面板名称 / 密码 / API Token") {
                     Router.push(Router.Route.Settings(server))
                 }
                 GroupDivider()
-                SettingsRow(Icons.Outlined.Notifications, Amber, "消息中心", "告警规则触发事件") {
+                SettingsRow(Icons.Outlined.Notifications, WarnAmber, "消息中心", "告警规则触发事件") {
                     Router.push(Router.Route.Alerts(server) { Router.pop() })
                 }
                 GroupDivider()
                 SettingsRow(
-                    Icons.Outlined.SystemUpdate, Violet,
+                    Icons.Outlined.SystemUpdate, BrandGold,
                     "检查更新", "APP 自更新，保持与面板版本配套",
                     chevron = !checking,
                     trailing = if (checking) {
@@ -209,7 +229,7 @@ fun MeScreen(server: ServerInfo) {
         item {
             SectionLabel("服务器")
             GroupCard {
-                SettingsRow(Icons.Outlined.SwapHoriz, SkyBlue, "切换服务器", "返回服务器列表，可免密切回") { Session.leave() }
+                SettingsRow(Icons.Outlined.SwapHoriz, InfoSky, "切换服务器", "返回服务器列表，可免密切回") { Session.leave() }
             }
         }
 
@@ -218,9 +238,11 @@ fun MeScreen(server: ServerInfo) {
             OutlinedButton(
                 onClick = {
                     scope.launch {
-                        apiGuard { Api.logout(clientFor(server), server.host) }
+                        // ME-2：服务端登出失败时如实提示（本地会话已清，服务端会话待过期自动失效）
+                        var logoutOk = true
+                        apiGuard(onError = { logoutOk = false }) { Api.logout(clientFor(server), server.host) }
                         Session.leave(clearToken = true)
-                        toast("已退出登录")
+                        toast(if (logoutOk) "已退出登录" else "本地已退出（服务器登出失败，会话将在过期后自动失效）")
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(46.dp),
@@ -250,7 +272,7 @@ fun MeScreen(server: ServerInfo) {
 
     update?.let { u ->
         AlertDialog(
-            onDismissRequest = { update = null },
+            onDismissRequest = { if (!downloading) update = null }, // 下载期间禁用关闭，必须等待
             title = { Text(if (u.has_update) "发现新版本 ${u.latest}" else "已是最新版本") },
             text = {
                 Column {
@@ -259,19 +281,64 @@ fun MeScreen(server: ServerInfo) {
                         Spacer(Modifier.height(6.dp))
                         Text(u.notes, fontSize = 13.sp)
                     }
+                    if (downloading) {
+                        // F1：应用内下载态——进度条 + 百分比（总长未知时显示已下载字节）
+                        Spacer(Modifier.height(14.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (dlPct >= 0) {
+                                LinearProgressIndicator(progress = { dlPct / 100f }, modifier = Modifier.weight(1f))
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.weight(1f))
+                            }
+                            Text(if (dlPct >= 0) "$dlPct%" else humanSize(dlSent), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("正在下载安装包，请稍候…", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    dlError?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, fontSize = 12.sp, color = DangerRed)
+                    }
                 }
             },
             confirmButton = {
-                if (u.has_update && u.apk_url.isNotBlank()) {
-                    TextButton(onClick = {
-                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.apk_url)))
-                        update = null
-                    }) { Text("去下载") }
-                } else {
-                    TextButton(onClick = { update = null }) { Text("知道了") }
+                when {
+                    downloading -> TextButton(onClick = {}, enabled = false) { Text("下载中…") }
+                    u.has_update && u.apk_url.isNotBlank() -> TextButton(onClick = {
+                        downloading = true
+                        dlError = null
+                        dlPct = -1
+                        dlSent = 0
+                        scope.launch {
+                            val file = File(ctx.cacheDir, "apk/update-${u.latest}.apk")
+                            val hex = apiGuard(onError = { dlError = it.message ?: "下载失败，请重试" }) {
+                                Api.downloadApk(server, u.apk_url, file) { sent, total ->
+                                    dlSent = sent
+                                    dlPct = if (total > 0) ((sent * 100) / total).toInt().coerceIn(0, 100) else -1
+                                }
+                            }
+                            downloading = false
+                            if (hex == null) return@launch // 下载失败：对话框内已提示，可重试
+                            val expect = u.sha256.trim()
+                            if (expect.isNotBlank() && !hex.equals(expect, ignoreCase = true)) {
+                                // 校验失败：NoticeBar 报错，不安装
+                                update = null
+                                notice = Notice("安装包 SHA256 校验失败，已取消安装", isError = true)
+                            } else {
+                                // 校验通过（或服务端未提供 sha256）：FileProvider 拉起系统安装器
+                                update = null
+                                val uri = FileProvider.getUriForFile(ctx, "cn.hanyuxin.panel.apk", file)
+                                val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
+                                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                ctx.startActivity(intent)
+                            }
+                        }
+                    }) { Text(if (dlError != null) "重试下载" else "去下载") }
+                    else -> TextButton(onClick = { update = null }) { Text("知道了") }
                 }
             },
-            dismissButton = if (u.has_update) ({ TextButton(onClick = { update = null }) { Text("以后再说") } }) else null,
+            dismissButton = if (u.has_update && !downloading) ({ TextButton(onClick = { update = null }) { Text("以后再说") } }) else null,
         )
     }
 }
@@ -282,46 +349,60 @@ fun MeScreen(server: ServerInfo) {
 private fun DevicesDialog(server: ServerInfo, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var sessions by remember { mutableStateOf<List<SessionItem>?>(null) }
-    var reload by remember { mutableStateOf(0) }
+    var err by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableIntStateOf(0) }
+    // DV-3：踢出单会话 per-item busy；退出其他设备全局 busy（SessionItem.id 为 String）
+    var busyId by remember { mutableStateOf<String?>(null) }
+    var busyAll by remember { mutableStateOf(false) }
+    // DV-2：危险操作前确认
+    var kickTarget by remember { mutableStateOf<SessionItem?>(null) }
+    var confirmAll by remember { mutableStateOf(false) }
 
     LaunchedEffect(server.host, reload) {
-        apiGuard { Api.sessions(clientFor(server)) }?.let { sessions = it }
+        err = null
+        apiGuard(onError = { err = it.message ?: "加载失败" }) { Api.sessions(clientFor(server)) }?.let { sessions = it }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("登录设备") },
         text = {
-            val list = sessions
-            when {
-                list == null -> Row { CircularProgressIndicator(Modifier.height(20.dp).width(20.dp), strokeWidth = 2.dp) }
-                list.isEmpty() -> Text("没有在线会话")
-                else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("共 ${list.size} 个在线会话，点击可踢出", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LazyColumn(Modifier.height(280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(list, key = { it.id }) { s ->
-                            Card(
-                                shape = RoundedCornerShape(10.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                                modifier = Modifier.fillMaxWidth().clickable(enabled = !s.current) {
-                                    scope.launch {
-                                        apiGuard(onError = {}) { Api.revokeSession(clientFor(server), s.id) }
-                                        reload++
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErrorBanner(err)
+                val list = sessions
+                when {
+                    list == null && err == null -> Row { CircularProgressIndicator(Modifier.height(20.dp).width(20.dp), strokeWidth = 2.dp) }
+                    // DV-1：加载失败不再永久转圈，给重试
+                    list == null -> TextButton(onClick = { reload++ }) { Text("重试") }
+                    list.isEmpty() -> Text("没有在线会话")
+                    else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("共 ${list.size} 个在线会话，点击可踢出", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LazyColumn(Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(list, key = { it.id }) { s ->
+                                Card(
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                    modifier = Modifier.fillMaxWidth().clickable(enabled = !s.current && busyId != s.id) {
+                                        kickTarget = s
+                                    },
+                                ) {
+                                    Column(Modifier.padding(10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                if (s.client == "app") "APP · ${s.device_name.ifBlank { "Android" }}" else "Web",
+                                                fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                                                color = if (s.client == "app") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            if (s.current) TagChip("本机", InfoSky)
+                                            if (busyId == s.id) {
+                                                Spacer(Modifier.width(6.dp))
+                                                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
+                                            }
+                                        }
+                                        Text("${s.ip} · ${s.expires}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(s.ua.take(50), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                     }
-                                },
-                            ) {
-                                Column(Modifier.padding(10.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            if (s.client == "app") "APP · ${s.device_name.ifBlank { "Android" }}" else "Web",
-                                            fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
-                                            color = if (s.client == "app") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        if (s.current) Text("（本机）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Text("${s.ip} · ${s.expires}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(s.ua.take(50), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
                             }
                         }
@@ -330,15 +411,54 @@ private fun DevicesDialog(server: ServerInfo, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                scope.launch {
-                    apiGuard(onError = {}) { Api.revokeOthers(clientFor(server)) }
-                    reload++
-                }
-            }) { Text("退出其他设备") }
+            TextButton(enabled = !busyAll && busyId == null, onClick = { confirmAll = true }) { Text("退出其他设备") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
+
+    // DV-2：踢出单个会话前确认
+    kickTarget?.let { s ->
+        AlertDialog(
+            onDismissRequest = { kickTarget = null },
+            title = { Text("踢出设备") },
+            text = { Text("确认踢出「${if (s.client == "app") "APP · " + s.device_name.ifBlank { "Android" } else "Web"} · ${s.ip}」？该设备的登录会话将立即失效。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    kickTarget = null
+                    busyId = s.id
+                    scope.launch {
+                        var ok = false
+                        apiGuard(onError = { err = it.message ?: "操作失败" }) { Api.revokeSession(clientFor(server), s.id); ok = true }
+                        busyId = null
+                        if (ok) reload++ // 失败不重拉，err 已在弹窗顶部提示
+                    }
+                }) { Text("踢出", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { kickTarget = null }) { Text("取消") } },
+        )
+    }
+
+    // DV-2：退出其他设备前确认
+    if (confirmAll) {
+        AlertDialog(
+            onDismissRequest = { confirmAll = false },
+            title = { Text("退出其他设备") },
+            text = { Text("确认退出其他所有设备？除本机外的全部登录会话将被立即登出。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmAll = false
+                    busyAll = true
+                    scope.launch {
+                        var ok = false
+                        apiGuard(onError = { err = it.message ?: "操作失败" }) { Api.revokeOthers(clientFor(server)); ok = true }
+                        busyAll = false
+                        if (ok) reload++
+                    }
+                }) { Text("退出", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmAll = false }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
@@ -354,25 +474,41 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
     var editTarget by remember { mutableStateOf<cn.hanyuxin.panel.data.AlertRule?>(null) }
     var delTarget by remember { mutableStateOf<cn.hanyuxin.panel.data.AlertRule?>(null) }
     var busyId by remember { mutableStateOf<Long?>(null) }
+    // AL-2：触发历史分页（首页 50 条，「加载更多」逐页追加）
+    var eventsPage by remember(server.host) { mutableIntStateOf(1) }
+    var eventsLoadingMore by remember { mutableStateOf(false) }
 
     LaunchedEffect(server.host, reload) {
         apiGuard(onError = { err = it.message }) {
             rules = Api.alertRules(client)
             events = Api.alertEvents(client)
         }
+        eventsPage = 1
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("消息中心", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
-            TextButton(onClick = onClose) { Text("关闭") }
+    fun loadMoreEvents() {
+        val cur = events ?: return
+        if (eventsLoadingMore || cur.items.size >= cur.total) return
+        eventsLoadingMore = true
+        scope.launch {
+            val next = eventsPage + 1
+            val more = apiGuard(onError = { err = it.message }) { Api.alertEvents(client, next) }
+            eventsLoadingMore = false
+            if (more != null) {
+                eventsPage = next
+                events = cur.copy(items = cur.items + more.items, total = more.total)
+                err = null
+            }
         }
+    }
+
+    // 页头换 PageScaffold：统一返回键 + 状态栏避让；动作区保留刷新（onClose 保留参数兼容 Nav 装配）
+    PageScaffold(title = "消息中心", onBack = { Router.pop() }, actions = {
+        IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
+    }) {
         ErrorBanner(err)
-        TabRow(selectedTabIndex = tab) {
-            Tab(tab == 0, onClick = { tab = 0 }, text = { Text("告警规则") })
-            Tab(tab == 1, onClick = { tab = 1 }, text = { Text("触发历史") })
-        }
+        Segmented(listOf("告警规则", "触发历史"), tab, onSelect = { tab = it })
+        Spacer(Modifier.height(8.dp))
         if (tab == 0) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -410,9 +546,10 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
                                     onCheckedChange = { _ ->
                                         busyId = r.id
                                         scope.launch {
-                                            apiGuard(onError = { err = it.message }) { Api.alertRuleToggle(client, r.id) }
+                                            var ok = false
+                                            apiGuard(onError = { err = it.message }) { Api.alertRuleToggle(client, r.id); ok = true }
                                             busyId = null
-                                            reload++
+                                            if (ok) { err = null; reload++ } // 失败不重拉列表，onError 已提示
                                         }
                                     },
                                     enabled = busyId != r.id,
@@ -431,7 +568,7 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
                 ) {
-                    item { Text("共 " + p2.total + " 条", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    item { Text("已加载 ${p2.items.size} / 共 ${p2.total} 条", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     items(p2.items, key = { it.id }) { e ->
                         PanelCard {
                             Text(e.rule_name, fontWeight = FontWeight.SemiBold)
@@ -441,6 +578,13 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
                             )
                             if (e.message.isNotBlank()) Text(e.message, fontSize = 12.sp)
                             Text(e.created_at.take(19).replace('T', ' '), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (p2.items.size < p2.total) {
+                        item {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                                ActionChip("加载更多", busy = eventsLoadingMore) { loadMoreEvents() }
+                            }
                         }
                     }
                 }
@@ -456,11 +600,13 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
         var threshold by remember { mutableStateOf((editing?.threshold ?: 90.0).toString()) }
         var duration by remember { mutableStateOf((editing?.duration_min ?: 3).toString()) }
         var cooldown by remember { mutableStateOf((editing?.cooldown_min ?: 30).toString()) }
+        var dialogErr by remember { mutableStateOf<String?>(null) } // AL-1：校验/提交错误就地显示，关闭即清
         AlertDialog(
-            onDismissRequest = { createOpen = false; editTarget = null },
+            onDismissRequest = { createOpen = false; editTarget = null; dialogErr = null },
             title = { Text(if (editing != null) "编辑规则" else "新建告警规则") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErrorBanner(dialogErr)
                     OutlinedTextField(name, { name = it }, label = { Text("规则名称") }, singleLine = true)
                     Text("监控指标", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -472,25 +618,36 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         FilterChip(op == ">", { op = ">" }, label = { Text("大于") })
                         FilterChip(op == "<", { op = "<" }, label = { Text("小于") })
-                        OutlinedTextField(threshold, { threshold = it }, label = { Text("阈值") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(threshold, { threshold = it }, label = { Text("阈值") }, singleLine = true, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                     }
-                    OutlinedTextField(duration, { duration = it }, label = { Text("持续(分钟)，0=立即") }, singleLine = true)
-                    OutlinedTextField(cooldown, { cooldown = it }, label = { Text("冷却(分钟)") }, singleLine = true)
+                    // AL-3：数字键盘 + 范围校验（0≤阈值≤100，持续/冷却 ≥1），非法不提交
+                    OutlinedTextField(duration, { duration = it }, label = { Text("持续(分钟)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    OutlinedTextField(cooldown, { cooldown = it }, label = { Text("冷却(分钟)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
+                    // AL-3：本地范围校验，非法 dialogErr 提示、不提交
+                    val name2 = name.trim()
+                    val th = threshold.toDoubleOrNull()
+                    val du = duration.toIntOrNull()
+                    val cd = cooldown.toIntOrNull()
+                    dialogErr = when {
+                        name2.isBlank() -> "请填写规则名称"
+                        th == null || th < 0.0 || th > 100.0 -> "阈值须为 0~100 的数字"
+                        du == null || du < 1 -> "持续(分钟)须 ≥ 1"
+                        cd == null || cd < 1 -> "冷却(分钟)须 ≥ 1"
+                        else -> null
+                    }
+                    if (dialogErr != null) return@TextButton
                     val f = cn.hanyuxin.panel.data.AlertRule(
-                        id = editing?.id ?: 0, name = name.trim(), metric = metric, op = op,
-                        threshold = threshold.toDoubleOrNull() ?: 90.0,
-                        duration_min = duration.toIntOrNull() ?: 3,
-                        cooldown_min = cooldown.toIntOrNull() ?: 30,
+                        id = editing?.id ?: 0, name = name2, metric = metric, op = op,
+                        threshold = th!!, duration_min = du!!, cooldown_min = cd!!,
                         node_id = editing?.node_id ?: 0,
                     )
-                    if (f.name.isBlank()) { err = "请填写规则名称"; return@TextButton }
                     scope.launch {
                         var ok = false
-                        apiGuard(onError = { err = it.message }) {
+                        apiGuard(onError = { dialogErr = it.message ?: "保存失败" }) {
                             if (editing != null) Api.alertRuleUpdate(client, editing.id, f)
                             else Api.alertRuleCreateFull(client, f)
                             ok = true
@@ -504,7 +661,7 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
                     }
                 }) { Text("保存") }
             },
-            dismissButton = { TextButton(onClick = { createOpen = false; editTarget = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { createOpen = false; editTarget = null; dialogErr = null }) { Text("取消") } },
         )
     }
 
