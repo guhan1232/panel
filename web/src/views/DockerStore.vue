@@ -1435,15 +1435,15 @@ watch(activeTab, switchTab)
   min-width: 20px;
   padding: 0 5px;
   border-radius: 9px;
-  background: var(--wm-ink-soft, rgba(0, 0, 0, 0.06));
-  color: var(--wm-ink-2, #8a8a8a);
+  background: var(--wm-primary-ring));
+  color: var(--wm-ink-2);
   font-size: 11px;
   line-height: 18px;
   text-align: center;
 }
 .dk-tabs :deep(.ant-tabs-tab-active .dk-tab__count) {
-  background: var(--wm-primary-soft, rgba(13, 148, 136, 0.12));
-  color: var(--wm-primary, #0d9488);
+  background: var(--wm-primary-soft));
+  color: var(--wm-primary);
 }
 .dk-tools {
   display: flex;
@@ -1452,7 +1452,7 @@ watch(activeTab, switchTab)
   flex-wrap: wrap;
 }
 .dk-tabs :deep(.ant-tabs-content-holder) {
-  border-top: 1px solid var(--wm-line, #e8e8e8);
+  border-top: 1px solid var(--wm-line);
 }
 .dk-tabs :deep(.ant-tabs-content) {
   padding: 16px;

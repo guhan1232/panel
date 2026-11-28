@@ -239,10 +239,10 @@ import { useAuth } from '../stores/auth'
 
 const auth = useAuth()
 const C = {
-  blue: { color: '#2563eb', soft: 'rgba(37, 99, 235, 0.12)' },
-  red: { color: '#dc2626', soft: 'rgba(220, 38, 38, 0.12)' },
-  amber: { color: '#d97706', soft: 'rgba(217, 119, 6, 0.12)' },
-  teal: { color: '#0d9488', soft: 'rgba(13, 148, 136, 0.12)' },
+  blue: { color: 'var(--wm-p-blue)', soft: 'var(--wm-p-blue-soft)' },
+  red: { color: 'var(--wm-p-red)', soft: 'var(--wm-p-red-soft)' },
+  amber: { color: 'var(--wm-p-amber)', soft: 'var(--wm-p-amber-soft)' },
+  teal: { color: 'var(--wm-p-teal)', soft: 'var(--wm-p-teal-soft)' },
 }
 
 const scan = ref<any>(null)
@@ -520,7 +520,7 @@ onBeforeUnmount(() => { stopPoll(); stopFixPoll() })
 </script>
 
 <style scoped>
-.scan-err { color: var(--wm-danger, #dc2626); }
+.scan-err { color: var(--wm-danger); }
 .report-body {
   padding: 14px 16px;
   white-space: pre-wrap;
@@ -544,7 +544,7 @@ onBeforeUnmount(() => { stopPoll(); stopFixPoll() })
 }
 .cve-tag { cursor: pointer; font-family: var(--wm-mono, monospace); }
 .cve-more { font-size: 12px; opacity: 0.65; }
-.count-high { color: var(--wm-danger, #dc2626); font-weight: 600; }
+.count-high { color: var(--wm-danger); font-weight: 600; }
 .settings-pad { padding: 4px 16px 16px; }
 .detail-grid {
   display: grid;
@@ -565,7 +565,7 @@ onBeforeUnmount(() => { stopPoll(); stopFixPoll() })
   font-size: 13px;
 }
 .fix-log {
-  background: var(--wm-code-bg, #10162b);
+  background: var(--wm-code-bg);
   color: #d8e2f0;
   border-radius: 8px;
   padding: 12px 14px;

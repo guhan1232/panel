@@ -21,9 +21,9 @@ const antTheme = computed(() => ({
     colorWarning: '#d97706',
     colorError: '#dc2626',
     colorLink: '#0d9488',
-    borderRadius: 8,
-    borderRadiusLG: 12,
-    borderRadiusSM: 5,
+    borderRadius: 9,
+    borderRadiusLG: 14,
+    borderRadiusSM: 6,
     controlHeight: 36,
     fontSize: 14,
     fontFamily:

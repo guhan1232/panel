@@ -406,5 +406,5 @@ onMounted(() => {
 
 <style scoped>
 .dns-tabs :deep(.ant-tabs-tab) { padding-top: 4px; }
-.hint { color: var(--wm-text-muted, #999); font-size: 12px; margin-top: 4px; }
+.hint { color: var(--wm-ink-3); font-size: 12px; margin-top: 4px; }
 </style>

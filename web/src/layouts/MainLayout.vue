@@ -39,7 +39,7 @@
           </a-menu-item-group>
         </a-menu>
       </div>
-      <div v-show="!collapsed || isMobile" class="wm-sider__foot">全部写操作均被审计</div>
+      <div v-show="!collapsed || isMobile" class="wm-sider__foot"><Shield />&nbsp;全部写操作均被审计</div>
     </aside>
 
     <!-- 移动端抽屉 -->

@@ -22,7 +22,8 @@ import {
   UserOutlined, ShareAltOutlined, MenuOutlined, MoreOutlined, InboxOutlined,
   DeleteOutlined, LineChartOutlined, DesktopOutlined, CloseOutlined,
   InfoCircleFilled, CheckCircleFilled, ExclamationCircleFilled,
-  MobileOutlined, QrcodeOutlined, AimOutlined
+  MobileOutlined, QrcodeOutlined, AimOutlined,
+  SearchOutlined, ReloadOutlined, DownloadOutlined, EyeOutlined
 } from '@ant-design/icons-vue'
 
 export const ElMessage = {
@@ -156,7 +157,11 @@ export {
   CheckCircleFilled as CircleCheckFilled,
   MobileOutlined as Iphone,
   AimOutlined as Aim,
-  QrcodeOutlined
+  QrcodeOutlined,
+  SearchOutlined as Search,
+  ReloadOutlined as Reload,
+  DownloadOutlined as Download,
+  EyeOutlined as View
 }
 
 /** Lightweight `v-loading` directive replacement (no Element Plus runtime). */

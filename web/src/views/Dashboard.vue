@@ -1,16 +1,34 @@
 <template>
   <div class="wm-page" v-loading="!loaded">
-    <WmSectionCard dense :icon="MonitorIcon" :palette="C.blue">
-      <WmToolbar>
-        <span class="node-label">监控对象</span>
-        <a-select v-model:value="nodeSel" size="small" style="width: 240px" aria-label="监控对象">
+    <!-- 系统健康总览条：状态脉冲 + 关键指标胶囊 + 监控对象切换 -->
+    <section class="dash-hero">
+      <div class="dash-hero__main">
+        <span class="dash-hero__pulse" :class="loaded && health.tone !== 'success' ? `is-${health.tone}` : ''"><i /></span>
+        <div class="dash-hero__text">
+          <div class="dash-hero__title" :class="loaded && health.tone !== 'success' ? `is-${health.tone}` : ''">{{ health.text }}</div>
+          <div class="dash-hero__desc">
+            <template v-if="remote">远程节点 · Agent 每 15 秒上报一次</template>
+            <template v-else>本机（面板所在服务器）· 每 3 秒采样</template>
+            <template v-if="!remote && host.uptime"> · 已运行 {{ fmtDuration(host.uptime) }}</template>
+            <template v-if="remote && current.time"> · 最近上报 {{ fmtTime(current.time) }}</template>
+          </div>
+          <div class="dash-hero__pills">
+            <WmStatusPill :label="`CPU ${fix(current.cpu)}%`" :tone="pctTone(current.cpu)" />
+            <WmStatusPill :label="`内存 ${fix(current.mem_pct)}%`" :tone="pctTone(current.mem_pct)" />
+            <WmStatusPill :label="`负载 ${current.load1 != null ? current.load1.toFixed(2) : '-'}`" :tone="loadTone" />
+            <WmStatusPill v-if="!remote && diskMax != null" :label="`磁盘 ${diskMax}%`" :tone="pctTone(diskMax)" />
+          </div>
+        </div>
+      </div>
+      <div class="dash-hero__side">
+        <span class="dash-hero__note">远程节点仅采集基础指标；磁盘与进程请用「节点管理」或终端。</span>
+        <a-select v-model:value="nodeSel" size="small" style="width: 220px" aria-label="监控对象">
           <a-select-option value="local">本机（面板所在服务器）</a-select-option>
           <a-select-option v-for="n in remoteNodes" :key="n.node.id" :value="String(n.node.id)">{{ `${n.node.name}${n.online ? '' : '（离线）'}` }}</a-select-option>
         </a-select>
-        <template #end><a-button size="small" @click="bindDlg = true">绑定 APP</a-button></template>
-        <template #note>本机指标每 3 秒采样；远程节点由 Agent 每 15 秒上报一次。</template>
-      </WmToolbar>
-    </WmSectionCard>
+        <a-button size="small" @click="bindDlg = true">绑定 APP</a-button>
+      </div>
+    </section>
 
     <div class="wm-grid-4">
       <WmStatCard
@@ -23,6 +41,7 @@
         :loading="!loaded"
       >
         <template #icon><span class="wm-icon"><CpuFill /></span></template>
+        <template #sub>实时占用 · 阈值 85% 告警</template>
       </WmStatCard>
 
       <WmStatCard
@@ -51,10 +70,9 @@
       <WmStatCard label="系统环境" :text="true" :value="[host.platform, host.platform_version].filter(Boolean).join(' ') || '-'" tone="neutral" :palette="C.green" :loading="!loaded">
         <template #icon><span class="wm-icon"><ControlFill /></span></template>
         <template #sub>
-          <template v-if="remote">远程节点 · 最近上报 {{ fmtTime(current.time) }}</template>
+          <template v-if="remote">远程节点 · {{ host.hostname || '-' }}</template>
           <template v-else>
-            {{ host.hostname || '本机' }}<span v-if="host.kernel_version"> · 内核 {{ host.kernel_version }} ({{ host.kernel_arch }})</span><br />
-            已运行 {{ fmtDuration(host.uptime) }}
+            {{ host.hostname || '本机' }}<span v-if="host.kernel_version"> · 内核 {{ host.kernel_version }} ({{ host.kernel_arch }})</span>
           </template>
         </template>
       </WmStatCard>
@@ -71,7 +89,7 @@
 
     <template v-if="!remote">
       <div class="wm-grid-2 wm-grid-2--wide-left">
-        <WmSectionCard title="磁盘" description="挂载点用量" flush :icon="DatabaseFill" :palette="C.green">
+        <WmSectionCard title="磁盘" :description="diskDesc" flush :icon="DatabaseFill" :palette="C.green">
           <WmTable :data="disks" size="small" empty-title="未检测到磁盘信息">
             <WmColumn prop="mount" label="挂载点" min-width="110" />
             <WmColumn label="用量" min-width="150">
@@ -100,10 +118,8 @@
       </div>
     </template>
 
-    <WmNotice v-else tone="info" title="远程节点仅采集基础指标">
-      当前展示 CPU / 内存 / 网络 / 负载；磁盘与进程信息请通过「节点管理 → 命令」或终端获取。
-    </WmNotice>
-  </div>    <AppBindDialog v-model:open="bindDlg" />
+    <AppBindDialog v-model:open="bindDlg" />
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -151,6 +167,35 @@ let netChart: echarts.ECharts | null = null
 let timer: number | null = null
 
 function fix(v?: number) { return v == null ? '-' : v.toFixed(1) }
+
+/* ---- 健康总览：综合 CPU / 内存 / 负载 / 磁盘的阈值判定 ---- */
+const diskMax = computed<number | null>(() => {
+  if (!disks.value.length) return null
+  return Math.round(Math.max(...disks.value.map((d) => Number(d.used_pct) || 0)))
+})
+const diskDesc = computed(() =>
+  disks.value.length ? `挂载点用量 · 共 ${disks.value.length} 个挂载点` : '挂载点用量'
+)
+function pctTone(v?: number): 'success' | 'warning' | 'danger' {
+  const n = Number(v) || 0
+  if (n > 85) return 'danger'
+  if (n > 70) return 'warning'
+  return 'success'
+}
+const loadTone = computed<'success' | 'warning' | 'danger'>(() => {
+  const l = Number(current.value.load1) || 0
+  if (l > 2) return 'danger'
+  if (l > 1) return 'warning'
+  return 'success'
+})
+const health = computed<{ tone: 'success' | 'warning' | 'danger' | 'neutral'; text: string }>(() => {
+  if (!loaded.value) return { tone: 'neutral', text: '正在采集系统指标…' }
+  const loadPenalty = (Number(current.value.load1) || 0) > 2 ? 90 : (Number(current.value.load1) || 0) > 1 ? 75 : 0
+  const worst = Math.max(Number(current.value.cpu) || 0, Number(current.value.mem_pct) || 0, diskMax.value || 0, loadPenalty)
+  if (worst > 85) return { tone: 'danger', text: '资源占用告警' }
+  if (worst > 70) return { tone: 'warning', text: '资源占用偏高' }
+  return { tone: 'success', text: '系统运行正常' }
+})
 
 function fade(hex: string, alpha: number) {
   const h = hex.replace('#', '')

@@ -1172,14 +1172,14 @@ onMounted(() => loadAll())
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  background: var(--wm-bg-soft, #f6f8fa);
+  background: var(--wm-surface-2);
   border-radius: 8px;
   padding: 8px 12px;
 }
 .login-url {
   flex: 1;
   word-break: break-all;
-  color: var(--wm-primary, #0f766e);
+  color: var(--wm-primary);
 }
 .gh-accel__row {
   display: flex;
@@ -1197,8 +1197,8 @@ onMounted(() => loadAll())
   gap: 6px;
 }
 .store-card__avatar--local {
-  background: color-mix(in srgb, var(--wm-primary, #0f766e) 14%, #fff);
-  color: var(--wm-primary, #0f766e);
+  background: var(--wm-primary-soft);
+  color: var(--wm-primary);
 }
 .script-meta-grid {
   display: grid;
@@ -1226,9 +1226,9 @@ onMounted(() => loadAll())
   align-items: center;
   gap: 16px;
   padding: 12px 14px;
-  border: 1px solid var(--wm-border, #e4e7ec);
+  border: 1px solid var(--wm-line);
   border-radius: 12px;
-  background: var(--wm-surface, #fff);
+  background: var(--wm-surface);
 }
 .store-src--off {
   opacity: 0.62;
@@ -1246,11 +1246,11 @@ onMounted(() => loadAll())
 }
 .store-src__meta {
   font-size: 12px;
-  color: var(--wm-text-secondary, #667085);
+  color: var(--wm-ink-2);
   margin: 0;
 }
 .store-src__err {
-  color: var(--wm-danger, #d92d20);
+  color: var(--wm-danger);
 }
 .store-src__actions {
   display: flex;

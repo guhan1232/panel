@@ -91,7 +91,7 @@
 
     <!-- 配置编辑 -->
     <a-modal v-model:open="editDlg" :title="'编辑配置 - ' + (editRow?.tool_name || '')" width="860px">
-      <p v-if="editFile" class="wm-mono" style="margin-top:0;font-size:12px;color:var(--wm-ink-2,#595959)">{{ editFile }}</p>
+      <p v-if="editFile" class="wm-mono" style="margin-top:0;font-size:12px;color:var(--wm-ink-2)">{{ editFile }}</p>
       <a-alert v-if="editRow?.read_only" type="warning" show-icon style="margin-bottom:12px"
         message="该工具配置仅查看" description="配置由工具自身管理（如 tailscale），修改不会生效。" />
       <a-alert v-else-if="editRow?.tool?.startsWith('retunnel')" type="info" show-icon style="margin-bottom:12px"
@@ -123,7 +123,7 @@
               <div class="rt-mgr-item"><span class="rt-k">数据目录</span><span class="wm-mono wm-truncate">{{ mgrData.data_dir }}</span></div>
               <div class="rt-mgr-item"><span class="rt-k">控制台探活</span>
                 <a-button size="small" type="link" :loading="checkLoading" @click="doCheck">检测</a-button>
-                <span v-if="checkResult" :style="{color: checkResult.ok ? 'var(--wm-green,#389e0d)' : 'var(--wm-red,#cf1322)'}">{{ checkResult.detail }}</span>
+                <span v-if="checkResult" :style="{color: checkResult.ok ? 'var(--wm-success)' : 'var(--wm-danger)'}">{{ checkResult.detail }}</span>
               </div>
             </div>
             <a-alert v-if="mgrData.admin_one_time_password" type="warning" show-icon style="margin-top:10px">
@@ -139,7 +139,7 @@
               <a-popconfirm title="将短暂停服并生成新的一次性管理员密码，确认？" @confirm="doResetPassword">
                 <a-button type="link" size="small" style="padding:0">点此重置管理员密码</a-button>
               </a-popconfirm>
-              <span v-if="resetPassword" class="rt-pw" style="margin-left:6px;color:var(--wm-red,#cf1322)">{{ resetPassword }}</span>
+              <span v-if="resetPassword" class="rt-pw" style="margin-left:6px;color:var(--wm-danger)">{{ resetPassword }}</span>
             </div>
           </div>
 
@@ -173,7 +173,7 @@
               </WmColumn>
               <WmColumn label="注册码" width="140">
                 <template #default="{ row }">
-                  <span v-if="row.has_code" style="color:var(--wm-green,#389e0d)">可用</span>
+                  <span v-if="row.has_code" style="color:var(--wm-success)">可用</span>
                   <span v-else class="wm-text-muted">无/过期</span>
                 </template>
               </WmColumn>
@@ -233,7 +233,7 @@
               <div class="rt-mgr-item"><span class="rt-k">引导页</span><span class="wm-mono">{{ mgrData.bootstrap_addr }}</span></div>
               <div class="rt-mgr-item"><span class="rt-k">连接检测</span>
                 <a-button size="small" type="link" :loading="checkLoading" @click="doCheck">检测</a-button>
-                <span v-if="checkResult" :style="{color: checkResult.ok ? 'var(--wm-green,#389e0d)' : 'var(--wm-red,#cf1322)'}">{{ checkResult.detail }}</span>
+                <span v-if="checkResult" :style="{color: checkResult.ok ? 'var(--wm-success)' : 'var(--wm-danger)'}">{{ checkResult.detail }}</span>
               </div>
             </div>
             <a-alert v-if="!mgrData.identity_ready" type="info" show-icon style="margin-top:10px"
@@ -666,7 +666,7 @@ onMounted(scan)
   justify-content: space-between;
   gap: 12px;
   padding: 8px 0;
-  border-bottom: 1px dashed var(--wm-line, #eee);
+  border-bottom: 1px dashed var(--wm-line);
 }
 .tunnel-file-row:last-child {
   border-bottom: none;
@@ -675,8 +675,8 @@ onMounted(scan)
   margin-top: 10px;
   padding: 8px 12px;
   border-radius: 8px;
-  background: var(--wm-red-soft, #fff1f0);
-  color: var(--wm-red, #cf1322);
+  background: var(--wm-danger-soft);
+  color: var(--wm-danger);
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-all;
@@ -692,9 +692,9 @@ onMounted(scan)
   gap: 12px;
   padding: 14px 16px;
   margin-bottom: 14px;
-  border: 1px solid var(--wm-line, #e8e8e8);
+  border: 1px solid var(--wm-line);
   border-radius: 10px;
-  background: linear-gradient(120deg, var(--wm-cyan-soft, rgba(0, 180, 216, 0.08)), transparent 60%);
+  background: linear-gradient(120deg, var(--wm-info-soft)), transparent 60%);
 }
 .tunnel-rt-hero__head {
   display: flex;
@@ -706,7 +706,7 @@ onMounted(scan)
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #00b4d8, #0077b6);
+  background: linear-gradient(135deg, #14b8a6, #0d9488 62%, #0b7c72);
   color: #fff;
   font-weight: 700;
   display: flex;
@@ -721,7 +721,7 @@ onMounted(scan)
 }
 .tunnel-rt-sub {
   font-size: 12px;
-  color: var(--wm-ink-2, #8a8a8a);
+  color: var(--wm-ink-2);
   margin-top: 2px;
 }
 .tunnel-rt-actions {
@@ -734,8 +734,8 @@ onMounted(scan)
   margin-top: 8px;
   padding: 8px 12px;
   border-radius: 8px;
-  background: var(--wm-info-soft, rgba(0, 180, 216, 0.08));
-  color: var(--wm-ink-2, #555);
+  background: var(--wm-info-soft));
+  color: var(--wm-ink-2);
   font-size: 12px;
   line-height: 1.7;
 }
@@ -754,7 +754,7 @@ onMounted(scan)
   font-size: 13px;
   margin-bottom: 8px;
   padding-left: 8px;
-  border-left: 3px solid var(--wm-primary, #0d9488);
+  border-left: 3px solid var(--wm-primary);
 }
 .rt-mgr-grid {
   display: flex;
@@ -769,7 +769,7 @@ onMounted(scan)
   min-width: 0;
 }
 .rt-k {
-  color: var(--wm-ink-2, #8a8a8a);
+  color: var(--wm-ink-2);
   width: 92px;
   flex: none;
 }
@@ -779,7 +779,7 @@ onMounted(scan)
 }
 .rt-hint {
   font-size: 12px;
-  color: var(--wm-ink-2, #8a8a8a);
+  color: var(--wm-ink-2);
   line-height: 1.7;
 }
 .rt-code-line {

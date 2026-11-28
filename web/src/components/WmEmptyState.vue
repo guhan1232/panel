@@ -1,11 +1,9 @@
 <template>
   <div class="wm-empty" :class="[`wm-empty--${tone}`, { 'wm-empty--compact': compact }]">
     <div class="wm-empty__icon">
-      <span class="wm-empty__icon">
-        <WarningFilled v-if="tone === 'error'" />
-        <Connection v-else-if="tone === 'offline'" />
-        <Box v-else />
-      </span>
+      <WarningFilled v-if="tone === 'error'" />
+      <Connection v-else-if="tone === 'offline'" />
+      <Box v-else />
     </div>
     <div class="wm-empty__title">{{ title }}</div>
     <div v-if="description || $slots.description" class="wm-empty__desc">
