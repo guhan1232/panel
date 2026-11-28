@@ -540,11 +540,25 @@ func DestroyForSite(db *gorm.DB, siteID uint) (deleted int, errs []string) {
 			if b.CdnSiteID <= 0 {
 				continue
 			}
+			// 实测语义（恒枢云）：证书被站点占用时删证书报 cert_in_use；删站点不受证书影响
+			// 且会自动解绑。故顺序=先读绑定证书 ID → 删站点 → 删证书（避免账户残留孤儿证书）。
+			var certID int64
+			if d, err := cl.SiteDetail(b.CdnSiteID); err == nil {
+				certID = toInt64(d["cert_id"])
+			} else {
+				slog.Warn("CDN 清理：读取站点详情失败（直接删站点）", "site", b.CdnSiteID, "err", err)
+			}
 			if err := cl.DeleteSite(b.CdnSiteID); err != nil {
 				errs = append(errs, b.Domain+": "+err.Error())
 				continue
 			}
 			deleted++
+			if certID > 0 {
+				if derr := cl.DeleteCert(certID); derr != nil {
+					// cert_in_use（证书被其他站点共用）等场景仅告警：站点已删，不影响删除结果
+					slog.Warn("CDN 清理：删除证书失败", "site", b.CdnSiteID, "cert", certID, "err", derr)
+				}
+			}
 		}
 	} else {
 		errs = append(errs, "未配置 API 密钥，恒枢云侧站点未删除（需在控制台手动处理）")

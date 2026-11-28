@@ -125,6 +125,23 @@ func (c *Client) DeleteSite(id int64) error {
 	return err
 }
 
+// SiteDetail GET /api/sites/{id}：站点详情（删除前读取绑定的证书 ID）。
+func (c *Client) SiteDetail(id int64) (map[string]any, error) {
+	d, err := c.Call("GET", fmt.Sprintf("/api/sites/%d", id), nil)
+	if err != nil {
+		return nil, err
+	}
+	s, _ := d["site"].(map[string]any)
+	return s, nil
+}
+
+// DeleteCert DELETE /api/certs/{id}：删除证书（文档未列出该端点，实测可用；
+// 删站点前先清证书，避免账户残留孤儿证书）。
+func (c *Client) DeleteCert(id int64) error {
+	_, err := c.Call("DELETE", fmt.Sprintf("/api/certs/%d", id), nil)
+	return err
+}
+
 // UploadCert POST /api/certs/upload：按域名幂等上传证书（同域名原地替换，站点绑定不变）。
 // 新建时会自动绑定域名被覆盖的未绑证书站点。
 func (c *Client) UploadCert(domain, certPEM, keyPEM string) (int64, error) {
