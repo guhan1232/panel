@@ -348,8 +348,7 @@ object Api {
             putJsonArray("domains") { domains.forEach { add(it) } }
             put("email", email); put("challenge", "http01")
         })
-        val d = c.request<Map<String, String>>("POST", "/api/certs/issue", body) ?: emptyMap()
-        return d
+        return jsonObjToMap(c.request<kotlinx.serialization.json.JsonObject>("POST", "/api/certs/issue", body))
     }
 
     // ---- 告警规则（/api/alerts）----
@@ -450,16 +449,15 @@ object Api {
         val body = Http.json.encodeToString(mapOf("old" to old, "new" to newPassword))
         c.request<Unit>("POST", "/api/setting/password", body)
     }
-    /** 返回 (enabled, token)。 */
+    /** 返回 (enabled, token)。宽松解析：面板响应含 scopes/scopes_known 数组字段，不可用强类型 Map&lt;String,String&gt;（反序列化报 Expected string but got [ ）。 */
     suspend fun mcpTokenStatus(c: PanelClient): Pair<Boolean, String> {
-        val d = c.request<Map<String, String>>("GET", "/api/mcp/token") ?: return Pair(false, "")
+        val d = jsonObjToMap(c.request<kotlinx.serialization.json.JsonObject>("GET", "/api/mcp/token"))
         val en = (d["enabled"] ?: "false") == "true"
         return Pair(en, d["token"] ?: "")
     }
     suspend fun mcpTokenGenerate(c: PanelClient): String {
         val body = Http.json.encodeToString(buildJsonObject { put("mode", "full"); putJsonArray("scopes") { }; put("readonly", false) })
-        val d = c.request<Map<String, String>>("POST", "/api/mcp/token", body) ?: return ""
-        return d["token"] ?: ""
+        return jsonObjToMap(c.request<kotlinx.serialization.json.JsonObject>("POST", "/api/mcp/token", body))["token"] ?: ""
     }
     suspend fun mcpTokenDisable(c: PanelClient) { c.request<Unit>("DELETE", "/api/mcp/token") }
 
@@ -467,6 +465,12 @@ object Api {
 
     suspend fun termHosts(c: PanelClient): List<TermHost> = c.request<List<TermHost>>("GET", "/api/term/hosts") ?: emptyList()
 }
+
+/** JsonObject → Map&lt;String,String&gt;（仅取 primitive 字段，数组/嵌套对象跳过——防强类型 Map 解析遇数组炸）。 */
+internal fun jsonObjToMap(o: kotlinx.serialization.json.JsonObject?): Map<String, String> =
+    o?.entries?.mapNotNull { (k, v) ->
+        (v as? kotlinx.serialization.json.JsonPrimitive)?.let { k to it.content }
+    }?.toMap() ?: emptyMap()
 
 /** APP 当前版本号（与 build.gradle.kts versionName 同步）。 */
 object BuildVersion {
