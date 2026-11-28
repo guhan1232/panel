@@ -515,6 +515,7 @@ a { color: inherit; text-decoration: none; }
 .wm-stack { display: flex; flex-direction: column; gap: var(--wm-s4); min-width: 0; }
 .wm-mt-2 { margin-top: var(--wm-s2); }
 .wm-mt-4 { margin-top: var(--wm-s4); }
+.wm-mb-2 { margin-bottom: var(--wm-s2); }
 .wm-mb-4 { margin-bottom: var(--wm-s4); }
 .wm-tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .wm-path-input { flex: 1 1 auto; width: 100%; min-width: 120px; }

@@ -249,6 +249,32 @@
           <a-button type="primary" size="small" :loading="appSaving" @click="saveAppConfig">保存 APP 配置</a-button>
         </template>
       </WmSectionCard>
+      <WmSectionCard class="setting-card" title="CDN 加速（恒枢云 SCDN）" description="网站创建时可一键接入恒枢云 CDN：自动建 CDN 站点、上传绑定证书、自动配置 CNAME 解析。先在此手动保存 API 密钥。">
+        <template #actions>
+          <a-button size="small" @click="loadCdnStatus">刷新</a-button>
+        </template>
+        <a-descriptions :column="1" bordered size="small">
+          <a-descriptions-item label="API 密钥">
+            <WmStatusPill v-if="cdnStatus.configured && cdnStatus.valid" label="已配置 · 有效" tone="success" :dot="false" />
+            <WmStatusPill v-else-if="cdnStatus.configured" label="已配置 · 已失效" tone="danger" :dot="false" />
+            <WmStatusPill v-else label="未配置" tone="neutral" :dot="false" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="cdnStatus.username" label="绑定账号"><span class="wm-mono">{{ cdnStatus.username }}</span></a-descriptions-item>
+          <a-descriptions-item v-if="cdnStatus.configured && !cdnStatus.valid" label="失效原因"><span class="wm-text-muted">{{ cdnStatus.error }}</span></a-descriptions-item>
+          <a-descriptions-item v-if="cdnPackages.length" label="已购套餐"><span class="wm-mono">{{ cdnPackages.map(pkgLabel).join('；') }}</span></a-descriptions-item>
+          <a-descriptions-item v-if="cdnStatus.server_ip" label="服务器公网 IP"><span class="wm-mono">{{ cdnStatus.server_ip }}</span></a-descriptions-item>
+        </a-descriptions>
+        <a-form layout="vertical" style="max-width: 560px" class="wm-mt-4">
+          <a-form-item label="API 密钥" style="margin-bottom: 0">
+            <a-input-password v-model:value="cdnKeyForm.key" placeholder="恒枢云控制台 →「API 密钥」复制（64 位十六进制）" />
+            <div class="wm-text-muted" style="font-size:12px;margin-top:4px">保存时即到恒枢云校验有效性，密钥加密存储于面板数据库；接入需账户已购买 CDN 套餐且流量未超限。</div>
+          </a-form-item>
+        </a-form>
+        <template #footer>
+          <a-button type="primary" :loading="cdnKeySaving" @click="saveCdnKey">保存并验证</a-button>
+          <a-button v-if="cdnStatus.configured" danger :loading="cdnKeySaving" @click="clearCdnKey">清除密钥</a-button>
+        </template>
+      </WmSectionCard>
       </section>
       <section v-if="activeTab === 'network'" class="setting-group">
         <div class="setting-group__head">
@@ -1015,6 +1041,7 @@ onMounted(async () => {
   loadProxy()
   loadAppConfig()
   loadSysSrc()
+  loadCdnStatus()
   if (auth.role === 'admin') loadTokens()
   checkUpgrade().catch(() => {})
   try {
@@ -1022,6 +1049,47 @@ onMounted(async () => {
     panelNameForm.value = brand.name.value
   } catch { /* 保持本地缓存 */ }
 })
+
+// ---- CDN 加速（恒枢云 SCDN）：API 密钥手动配置 ----
+const cdnStatus = ref<any>({})
+const cdnKeyForm = reactive({ key: '' })
+const cdnKeySaving = ref(false)
+
+// 已购套餐里可指定 package_id 的项（-1 = 不限流量）
+const cdnPackages = computed(() => ((cdnStatus.value as any).packages || []).filter((p: any) => p && p.id != null))
+function pkgLabel(p: any) {
+  const remain = p.traffic_remain_gb == null ? '' : Number(p.traffic_remain_gb) < 0 ? '流量不限' : `剩 ${p.traffic_remain_gb}GB`
+  const exp = p.expires_at ? `，至 ${String(p.expires_at).slice(0, 10)}` : ''
+  return `${p.package_name || p.id}（${remain}${exp}）`
+}
+
+async function loadCdnStatus() {
+  try { cdnStatus.value = (await api.get('/cdn/status')) as any } catch { cdnStatus.value = {} }
+}
+
+async function saveCdnKey() {
+  const key = cdnKeyForm.key.trim()
+  if (!key) { ElMessage.warning('请填写 API 密钥'); return }
+  cdnKeySaving.value = true
+  try {
+    const r: any = await api.post('/cdn/key', { key })
+    cdnKeyForm.key = ''
+    ElMessage.success('API 密钥已保存并验证通过' + (r?.username ? `（账号 ${r.username}）` : ''))
+    loadCdnStatus()
+  } finally { cdnKeySaving.value = false }
+}
+
+async function clearCdnKey() {
+  try {
+    await ElMessageBox.confirm('清除后网站将无法新接入 CDN（已开通的恒枢云站点不受影响，可在其控制台管理），继续？', '清除 CDN 密钥', { type: 'warning' })
+  } catch { return }
+  cdnKeySaving.value = true
+  try {
+    await api.delete('/cdn/key')
+    ElMessage.success('已清除 CDN API 密钥')
+    loadCdnStatus()
+  } finally { cdnKeySaving.value = false }
+}
 
 // ---- 开放 API Token 与 MCP Token（相互独立：密钥、权限、生命周期各自配置）----
 const panelOrigin = location.origin

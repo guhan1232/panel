@@ -9,6 +9,7 @@
           </template>
           <WmToolbar>
             <template #end>
+              <a-button size="small" @click="openCdnCfg">CDN 配置</a-button>
               <a-button type="primary" size="small" @click="openAddAccount">添加账户</a-button>
               <a-button size="small" @click="loadAccounts">刷新</a-button>
             </template>
@@ -164,6 +165,30 @@
         <a-button type="primary" :loading="recSaving" @click="saveRecord">保存</a-button>
       </template>
     </a-modal>
+
+    <!-- CDN 配置（恒枢云 SCDN） -->
+    <a-modal v-model:open="cdnDlg" title="CDN 配置（恒枢云 SCDN）" width="620px" :footer="null">
+      <a-descriptions :column="1" bordered size="small">
+        <a-descriptions-item label="API 密钥">
+          <WmStatusPill v-if="cdnStatus.configured && cdnStatus.valid" label="已配置 · 有效" tone="success" :dot="false" />
+          <WmStatusPill v-else-if="cdnStatus.configured" label="已配置 · 已失效" tone="danger" :dot="false" />
+          <WmStatusPill v-else label="未配置" tone="neutral" :dot="false" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="cdnStatus.username" label="绑定账号"><span class="wm-mono">{{ cdnStatus.username }}</span></a-descriptions-item>
+        <a-descriptions-item v-if="cdnStatus.configured && !cdnStatus.valid" label="失效原因"><span class="wm-text-muted">{{ cdnStatus.error }}</span></a-descriptions-item>
+        <a-descriptions-item v-if="cdnStatus.server_ip" label="服务器公网 IPv4"><span class="wm-mono">{{ cdnStatus.server_ip }}</span></a-descriptions-item>
+      </a-descriptions>
+      <a-form layout="vertical" class="wm-mt-4">
+        <a-form-item label="API 密钥" style="margin-bottom: 0">
+          <a-input-password v-model:value="cdnKeyForm.key" placeholder="恒枢云控制台 →「API 密钥」复制（64 位十六进制）" />
+          <div class="hint">保存时即到恒枢云校验有效性；用于网站创建/编辑时一键接入 CDN 加速。完整状态另见「系统设置 → 接入与扩展」。</div>
+        </a-form-item>
+      </a-form>
+      <div style="display: flex; gap: 8px; margin-top: 12px">
+        <a-button type="primary" :loading="cdnKeySaving" @click="saveCdnKey">保存并验证</a-button>
+        <a-button v-if="cdnStatus.configured" danger :loading="cdnKeySaving" @click="clearCdnKey">清除密钥</a-button>
+      </div>
+    </a-modal>
   </div>
 </template>
 
@@ -177,6 +202,45 @@ const ACTION_NAME: Record<string, string> = { create: '新建', update: '更新'
 const REC_TYPES = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS']
 
 const fmtTime = (t?: string) => (t ? String(t).replace('T', ' ').slice(0, 19) : '')
+
+// ---- CDN 配置（恒枢云 SCDN）：查看/保存/清理 API 密钥 ----
+const cdnDlg = ref(false)
+const cdnStatus = ref<any>({})
+const cdnKeyForm = reactive({ key: '' })
+const cdnKeySaving = ref(false)
+
+function openCdnCfg() {
+  cdnDlg.value = true
+  loadCdnStatus()
+}
+
+async function loadCdnStatus() {
+  try { cdnStatus.value = (await api.get('/cdn/status')) as any } catch { cdnStatus.value = {} }
+}
+
+async function saveCdnKey() {
+  const key = cdnKeyForm.key.trim()
+  if (!key) { ElMessage.warning('请填写 API 密钥'); return }
+  cdnKeySaving.value = true
+  try {
+    await api.post('/cdn/key', { key })
+    cdnKeyForm.key = ''
+    ElMessage.success('API 密钥已保存并验证通过')
+    loadCdnStatus()
+  } finally { cdnKeySaving.value = false }
+}
+
+async function clearCdnKey() {
+  try {
+    await ElMessageBox.confirm('清除后网站将无法新接入 CDN（已开通的恒枢云站点不受影响），继续？', '清除 CDN 密钥', { type: 'warning' })
+  } catch { return }
+  cdnKeySaving.value = true
+  try {
+    await api.delete('/cdn/key')
+    ElMessage.success('已清除 CDN API 密钥')
+    loadCdnStatus()
+  } finally { cdnKeySaving.value = false }
+}
 
 // ---- 服务商元数据 ----
 const providers = ref<any[]>([])

@@ -99,6 +99,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../antd-compat'
 import { FolderFill, FolderOpenFill, Edit, ArrowDown } from '../antd-compat'
 import api from '../api'
@@ -300,7 +301,16 @@ async function doUpload(opt: any) {
   load()
 }
 
-onMounted(load)
+// 支持 /files?path=/www/wwwroot/xxx 深链（网站页根目录跳转）
+const route = useRoute()
+onMounted(() => {
+  const qp = route.query.path
+  if (typeof qp === 'string' && qp.startsWith('/')) {
+    path.value = qp
+    pathInput.value = qp
+  }
+  load()
+})
 </script>
 
 <style scoped>

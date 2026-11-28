@@ -49,17 +49,30 @@
         <WmColumn label="类型" width="110">
           <template #default="{ row }"><WmStatusPill :label="typeLabel(row)" tone="neutral" :dot="false" outline /></template>
         </WmColumn>
-        <WmColumn label="域名" min-width="210"><template #default="{ row }"><span class="wm-mono">{{ row.domains }}</span></template></WmColumn>
+        <WmColumn label="域名" min-width="210">
+          <template #default="{ row }">
+            <span class="wm-mono">{{ row.domains }}</span>
+            <div v-if="row.root" class="wm-row-stats">
+              <a class="root-link" title="在文件管理中打开" @click="openRoot(row)">{{ row.root }}</a>
+            </div>
+          </template>
+        </WmColumn>
         <WmColumn label="SSL" width="90">
           <template #default="{ row }">
             <WmStatusPill v-if="row.ssl_cert" label="HTTPS" tone="success" :dot="false" />
             <span v-else class="wm-text-muted">—</span>
           </template>
         </WmColumn>
+        <WmColumn label="CDN" width="80">
+          <template #default="{ row }">
+            <WmStatusPill v-if="(cdnMap[row.id] || []).length" :label="`CDN×${(cdnMap[row.id] as any[]).length}`" tone="success" :dot="false" />
+            <span v-else class="wm-text-muted">—</span>
+          </template>
+        </WmColumn>
         <WmColumn label="启用" width="80">
           <template #default="{ row }"><a-switch :checked="row.enabled && row.conf_exists" @change="toggle(row)" /></template>
         </WmColumn>
-        <WmColumn label="操作" width="230" fixed="right">
+        <WmColumn label="操作" width="270" fixed="right">
           <template #default="{ row }">
             <a-button type="link" size="small" @click="openEdit(row)">编辑</a-button>
             <a-dropdown>
@@ -72,6 +85,7 @@
               </template>
             </a-dropdown>
             <a-button type="link" size="small" @click="openSiteBackup(row)">备份</a-button>
+            <a-button type="link" size="small" @click="openCdn(row)">CDN</a-button>
             <a-button type="link" size="small" danger @click="del(row)">删除</a-button>
           </template>
         </WmColumn>
@@ -94,7 +108,10 @@
               <a-radio-button value="proxy">反向代理</a-radio-button>
             </a-radio-group>
           </a-form-item>
-          <a-form-item v-if="form.type !== 'proxy'" label="网站根目录"><a-input v-model:value="form.root" placeholder="/www/wwwroot/myblog" /></a-form-item>
+          <a-form-item v-if="form.type !== 'proxy'" label="网站根目录">
+            <a-input v-model:value="form.root" placeholder="/www/wwwroot/站点标识" />
+            <div class="hint">统一存放在 /www/wwwroot 下：已按站点标识自动填充，可手动调整；保存时自动创建目录。</div>
+          </a-form-item>
           <a-form-item v-if="form.type === 'php'" label="PHP 版本">
             <a-select v-if="phpOptions.length" v-model:value="phpChoice" option-label-prop="label" style="width: 100%" allow-clear placeholder="选择面板已安装的 PHP 版本">
               <a-select-option v-for="p in phpOptions" :key="p.value" :value="p.value" :label="`PHP ${p.version}`">
@@ -130,21 +147,61 @@
         <div class="wm-form-sec">
           <div class="wm-form-sec__title">HTTPS</div>
           <a-form-item label="SSL 证书">
-            <a-select v-model:value="form.ssl_cert" placeholder="选择已托管证书或留空" style="width: 100%" allow-clear>
+            <a-select v-model:value="form.ssl_cert" placeholder="选择已托管证书、自动申请或留空" style="width: 100%" allow-clear>
+              <a-select-option :value="AUTO_CERT">自动申请证书（DNS 验证 · Let's Encrypt · 支持泛域名）</a-select-option>
               <a-select-option v-for="ct in certs" :key="ct.domain" :value="ct.domain">{{ `${ct.domain}（至 ${ct.not_after?.slice(0, 10)}）` }}</a-select-option>
             </a-select>
-            <WmNotice v-if="form.ssl_cert" tone="neutral" class="wm-mt-2">将使用 <span class="wm-mono">{{ certBase }}</span> 路径下 fullchain.pem / privkey.pem</WmNotice>
+            <WmNotice v-if="form.ssl_cert && form.ssl_cert !== AUTO_CERT" tone="neutral" class="wm-mt-2">将使用 <span class="wm-mono">{{ certBase }}</span> 路径下 fullchain.pem / privkey.pem</WmNotice>
+          </a-form-item>
+          <a-form-item v-if="form.ssl_cert === AUTO_CERT" label="通知邮箱（可选）" style="margin-bottom: 0">
+            <a-input v-model:value="certEmail" placeholder="ACME 账户邮箱，首次注册时使用，可留空" />
+            <div class="hint">保存站点后将用「域名接入」所选 DNS 账户经 DNS-01 验证自动申请并绑定：不占 80/443（Nginx 不停机）、泛域名与 CDN 加速模式均可用、90 天到期自动续期。</div>
           </a-form-item>
           <a-form-item v-if="form.ssl_cert" label="强制 HTTPS" style="margin-bottom: 0"><a-switch v-model:checked="form.force_https" /></a-form-item>
         </div>
         <div class="wm-form-sec">
-          <div class="wm-form-sec__title">自动解析</div>
-          <a-form-item label="DNS 账户" style="margin-bottom: 0">
-            <a-select v-model:value="form.dns_account_id" allow-clear placeholder="不自动解析（可选）" style="width: 100%">
-              <a-select-option v-for="a in dnsAccounts" :key="a.id" :value="a.id">{{ a.name }}（{{ dnsProviderName(a.provider) }}）</a-select-option>
-            </a-select>
-            <div class="hint">选择账户后，创建/编辑站点将自动把绑定域名（不含泛域名）的 A 记录指向服务器公网 IP；解析结果见「域名解析 → 解析日志」，失败不阻断建站。</div>
+          <div class="wm-form-sec__title">域名接入（保存站点后自动执行）</div>
+          <a-form-item label="接入方式">
+            <a-radio-group v-model:value="form.access_mode" option-type="button" button-style="solid">
+              <a-radio-button value="direct">直接接入</a-radio-button>
+              <a-radio-button value="cdn">CDN 加速（恒枢云）</a-radio-button>
+              <a-radio-button value="none">暂不解析</a-radio-button>
+            </a-radio-group>
+            <div class="hint">{{ accessModeHint }}</div>
           </a-form-item>
+          <template v-if="form.access_mode !== 'none'">
+            <a-form-item label="DNS 账户">
+              <a-select v-model:value="form.dns_account_id" allow-clear placeholder="选择 DNS 账户" style="width: 100%">
+                <a-select-option v-for="a in dnsAccounts" :key="a.id" :value="a.id">{{ a.name }}（{{ dnsProviderName(a.provider) }}）</a-select-option>
+              </a-select>
+              <div v-if="!dnsAccounts.length" class="hint">还没有 DNS 账户：可到「域名解析」页添加，或选择「暂不解析」后手动到服务商配置。</div>
+              <div v-else class="hint">解析结果保存后逐域名同步反馈（弹窗），明细见「域名解析 → 解析日志」。</div>
+            </a-form-item>
+          </template>
+          <template v-if="form.access_mode === 'cdn'">
+            <WmNotice v-if="!cdnStatus.valid" tone="warning">
+              API 密钥未配置或已失效{{ cdnStatus.configured ? '（' + cdnStatus.error + '）' : '' }}——请先在「系统设置 → 接入与扩展 → CDN 加速（恒枢云）」手动配置密钥。
+              <a-button type="link" size="small" style="padding: 0 4px" @click="goCdnSetting">去配置</a-button>
+            </WmNotice>
+            <template v-else>
+              <a-form-item label="CDN 套餐">
+                <a-select v-model:value="cdnCfg.package_id" allow-clear placeholder="自动选取已购套餐（默认）" style="width: 100%">
+                  <a-select-option v-for="p in cdnPackages" :key="p.id" :value="p.package_id">{{ pkgLabel(p) }}</a-select-option>
+                </a-select>
+              </a-form-item>
+              <a-form-item label="回源地址">
+                <a-input v-model:value="cdnCfg.origin_addr" :placeholder="cdnStatus.server_ip ? `默认本机公网 IPv4 ${cdnStatus.server_ip}` : '填写源站公网 IPv4 或域名'" />
+              </a-form-item>
+              <a-form-item label="回源协议">
+                <a-radio-group v-model:value="cdnCfg.origin_protocol" option-type="button" button-style="solid">
+                  <a-radio-button value="follow">跟随源站</a-radio-button>
+                  <a-radio-button value="http">HTTP</a-radio-button>
+                  <a-radio-button value="https">HTTPS</a-radio-button>
+                </a-radio-group>
+              </a-form-item>
+              <a-form-item label="CDN 强制 HTTPS 跳转" style="margin-bottom: 0"><a-switch v-model:checked="cdnCfg.force_https" /></a-form-item>
+            </template>
+          </template>
         </div>
       </a-form>
       <template #footer>
@@ -185,6 +242,73 @@
         <a-button size="small" type="primary" :disabled="!uploadBakFile" @click="uploadRestore">上传恢复</a-button>
       </div>
     </a-modal>
+    <!-- CDN 加速管理（恒枢云） -->
+    <a-modal v-model:open="cdnDlg" :title="'CDN 加速 - ' + (cdnSite?.name || '')" width="780px" :footer="null">
+      <WmNotice v-if="!cdnStatus.configured" tone="warning" class="wm-mb-2">未配置恒枢云 API 密钥：请先在「系统设置 → 接入与扩展 → CDN 加速（恒枢云）」手动配置。<a-button type="link" size="small" style="padding: 0 4px" @click="goCdnSetting">去配置</a-button></WmNotice>
+      <WmNotice v-else-if="!cdnStatus.valid" tone="warning" class="wm-mb-2">API 密钥已失效：{{ cdnStatus.error }}，请在「系统设置 → 接入与扩展」重新保存密钥。<a-button type="link" size="small" style="padding: 0 4px" @click="goCdnSetting">去配置</a-button></WmNotice>
+      <template v-if="cdnStatus.valid">
+        <div class="wm-form-sec">
+          <div class="wm-form-sec__title">接入配置（幂等：已开通的域名自动跳过，仅补建新增域名）</div>
+          <a-form-item label="CDN 套餐">
+            <a-select v-model:value="cdnCfg.package_id" allow-clear placeholder="自动选取已购套餐（默认）" style="width: 100%">
+              <a-select-option v-for="p in cdnPackages" :key="p.id" :value="p.id">{{ pkgLabel(p) }}</a-select-option>
+            </a-select>
+          </a-form-item>
+          <a-form-item label="回源地址">
+            <a-input v-model:value="cdnCfg.origin_addr" :placeholder="cdnStatus.server_ip ? `默认本机公网 IPv4 ${cdnStatus.server_ip}` : '填写源站公网 IPv4 或域名'" />
+          </a-form-item>
+          <a-form-item label="回源协议与边缘 HTTPS">
+            <a-radio-group v-model:value="cdnCfg.origin_protocol" option-type="button" button-style="solid">
+              <a-radio-button value="follow">跟随源站</a-radio-button>
+              <a-radio-button value="http">HTTP</a-radio-button>
+              <a-radio-button value="https">HTTPS</a-radio-button>
+            </a-radio-group>
+            <a-switch v-model:checked="cdnCfg.force_https" style="margin-left: 12px" />
+            <span class="hint" style="margin-left: 8px">强制 HTTPS</span>
+          </a-form-item>
+          <a-form-item label="DNS 账户（自动 CNAME）">
+            <a-select v-model:value="cdnCfg.dns_account_id" allow-clear placeholder="不自动解析" style="width: 100%">
+              <a-select-option v-for="a in dnsAccounts" :key="a.id" :value="a.id">{{ a.name }}（{{ dnsProviderName(a.provider) }}）</a-select-option>
+            </a-select>
+          </a-form-item>
+          <a-button type="primary" :loading="cdnApplying" @click="applyCdnCfg">应用配置</a-button>
+        </div>
+        <div class="wm-form-sec">
+          <div class="wm-form-sec__title">已开通域名（{{ cdnBindings.length }}）</div>
+          <WmTable :data="cdnBindings" size="small" empty-title="尚未开通 CDN" empty-description="点击「应用配置」为站点绑定域名开通恒枢云 CDN 加速。">
+            <WmColumn label="域名" min-width="200"><template #default="{ row }"><span class="wm-mono">{{ row.domain }}</span></template></WmColumn>
+            <WmColumn label="CNAME" min-width="220"><template #default="{ row }"><span class="wm-mono">{{ row.cname || '—' }}</span></template></WmColumn>
+            <WmColumn label="状态" width="90">
+              <template #default="{ row }"><WmStatusPill :label="row.enabled ? '启用' : '停用'" :tone="row.enabled ? 'success' : 'neutral'" :dot="false" /></template>
+            </WmColumn>
+          </WmTable>
+          <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap">
+            <a-select v-model:value="cdnSyncAccount" allow-clear placeholder="选择 DNS 账户" style="width: 200px" size="small">
+              <a-select-option v-for="a in dnsAccounts" :key="a.id" :value="a.id">{{ a.name }}（{{ dnsProviderName(a.provider) }}）</a-select-option>
+            </a-select>
+            <a-button size="small" :disabled="!cdnBindings.length" @click="syncCname">同步 CNAME 解析</a-button>
+            <a-button size="small" :disabled="!cdnBindings.length" :loading="cdnRefreshing" @click="refreshCdnCache">刷新缓存</a-button>
+            <a-button v-if="cdnBindings.length" size="small" danger @click="destroyCdn">删除 CDN 站点</a-button>
+          </div>
+          <p class="hint" style="margin-top: 8px">CNAME 指向 CDN 分配值后加速才生效；「同步 CNAME 解析」会同时移除同名 A/AAAA 记录，结果见「域名解析 → 解析日志」。</p>
+        </div>
+      </template>
+    </a-modal>
+
+    <!-- 域名接入结果（保存站点后的同步执行反馈） -->
+    <a-modal v-model:open="arDlg" title="域名接入结果" width="780px" :footer="null">
+      <WmNotice v-if="arCert" :tone="arCert.ok ? 'success' : 'warning'" class="wm-mb-2">{{ arCert.text }}</WmNotice>
+      <WmTable :data="arRows" size="small" empty-title="没有执行任何接入操作">
+        <WmColumn label="域名" min-width="170"><template #default="{ row }"><span class="wm-mono">{{ row.domain }}</span></template></WmColumn>
+        <WmColumn label="DNS 解析" min-width="220"><template #default="{ row }"><span class="wm-mono">{{ row.dns }}</span></template></WmColumn>
+        <WmColumn label="CDN" min-width="200"><template #default="{ row }">{{ row.cdn }}</template></WmColumn>
+        <WmColumn label="状态" width="90">
+          <template #default="{ row }"><WmStatusPill :label="row.ok ? '成功' : '失败'" :tone="row.ok ? 'success' : 'danger'" :dot="false" /></template>
+        </WmColumn>
+      </WmTable>
+      <p class="hint" style="margin-top: 8px">执行顺序：创建站点（nginx -t 校验）→ 开通 CDN 站点（如选）→ 写 DNS 解析。失败项可在站点行「CDN」管理弹窗重试；解析明细见「域名解析 → 解析日志」。</p>
+    </a-modal>
+
     <!-- NGINX 配置文件 -->
     <a-modal v-model:open="confDlg" title="Nginx 配置文件（conf.d / sites-enabled）" width="680px" :footer="null">
       <WmTable :data="confList" size="small" empty-title="没有配置文件">
@@ -212,7 +336,10 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from '../antd-compat'
 import { Delete, ArrowDown, Box } from '../antd-compat'
+import { useRouter } from 'vue-router'
 import api from '../api'
+
+const router = useRouter()
 
 // 类型显示：subtype 优先（Java/Node/...），否则按 type
 const typeLabel = (row: any) => {
@@ -282,13 +409,137 @@ const certs = ref<any[]>([])
 const dnsAccounts = ref<any[]>([])
 const dnsProviders = ref<any[]>([])
 const dnsProviderName = (id: string) => dnsProviders.value.find((p: any) => p.id === id)?.name || id
+
+// ---- 域名接入（直接解析 / CDN 加速）：密钥在「系统设置 → 接入与扩展」手动配置 ----
+const cdnStatus = ref<any>({})
+const cdnMap = ref<Record<number, any[]>>({})
+const cdnCfg = reactive({ package_id: null as any, origin_addr: '', origin_protocol: 'follow', force_https: true, dns_account_id: 0 as any })
+const cdnApplying = ref(false)
+const cdnRefreshing = ref(false)
+
+// ---- SSL 证书自动申请（DNS-01 验证，复用「域名接入」所选 DNS 账户） ----
+const AUTO_CERT = '__auto__'
+const certEmail = ref(localStorage.getItem('wm_acme_email') || '')
+const arCert = ref<{ ok: boolean; text: string } | null>(null)
+
+// 站点域名中可签发证书的部分（泛域名保留，纯 IP 跳过——DNS-01 不支持 IP）
+function certDomains(): string[] {
+  const out: string[] = []
+  for (const d of (form.domains || '').toLowerCase().split(/[ ,;\n]+/)) {
+    const t = d.trim()
+    if (!t || !t.includes('.')) continue
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(t) || t.includes(':')) continue
+    if (!out.includes(t)) out.push(t)
+  }
+  return out
+}
+
+const accessModeHint = computed(() => ({
+  direct: '保存站点后将把绑定域名（不含泛域名）的 A 记录指向服务器公网 IP；已存在的 CNAME 会自动移除以避免冲突。',
+  cdn: '流程：保存站点 → 开通 CDN 站点（回源本机、自动绑定站点证书）→ 将加速域名 CNAME 到 CDN 分配值（自动移除同名 A 记录）。',
+  none: '不自动写解析；稍后可在站点行「CDN」弹窗应用配置，或手动到 DNS 服务商添加解析。'
+} as any)[form.access_mode] || '')
+
+// 已购套餐下拉：按基础套餐 ID（package_id，开通接口认它）去重，过滤已过期，取到期最晚的一条
+// 注意：响应里 id 是用户实例 ID（19/24/28...），传给开通接口会 403「非您拥有」
+const cdnPackages = computed(() => {
+  const byPid = new Map<number, any>()
+  for (const p of ((cdnStatus.value as any).packages || []) as any[]) {
+    if (!p || p.package_id == null) continue
+    if (p.expires_at && new Date(p.expires_at) <= new Date()) continue
+    const prev = byPid.get(p.package_id)
+    if (!prev || String(p.expires_at || '') > String(prev.expires_at || '')) byPid.set(p.package_id, p)
+  }
+  return Array.from(byPid.values())
+})
+function pkgLabel(p: any) {
+  const remain = p.traffic_remain_gb == null ? '' : Number(p.traffic_remain_gb) < 0 ? '流量不限' : `剩 ${p.traffic_remain_gb}GB`
+  const exp = p.expires_at ? `，至 ${String(p.expires_at).slice(0, 10)}` : ''
+  return `${p.package_name}（${remain}${exp}）`
+}
+
+async function loadCdnStatus() {
+  try { cdnStatus.value = (await api.get('/cdn/status')) as any } catch { cdnStatus.value = {} }
+}
+
+async function loadCdnMap() {
+  try {
+    const list = (await api.get('/cdn/bindings')) as any[]
+    const m: Record<number, any[]> = {}
+    for (const b of list || []) (m[b.site_id] = m[b.site_id] || []).push(b)
+    cdnMap.value = m
+  } catch { cdnMap.value = {} }
+}
+
+// 跳设置页配置密钥（关闭当前弹层，配置完回来重开即可）
+function goCdnSetting() {
+  dlg.value = false
+  cdnDlg.value = false
+  router.push('/setting?tab=access')
+}
+
+function cdnPayload() {
+  return {
+    package_id: cdnCfg.package_id || 0,
+    origin_addr: cdnCfg.origin_addr.trim(),
+    origin_protocol: cdnCfg.origin_protocol,
+    force_https: cdnCfg.force_https,
+    dns_account_id: cdnCfg.dns_account_id || 0
+  }
+}
+
+// ---- 域名接入结果弹窗 ----
+const ACTION_CN: Record<string, string> = { create: '新建', update: '已更新', skip: '无变更', delete: '已删除', failed: '失败' }
+const arDlg = ref(false)
+const arRows = ref<any[]>([])
+
+// 逐域名结果表：direct=A 记录结果；cdn=CDN 开通 + CNAME 解析合并展示（只填充，弹窗由流程末尾统一打开）
+function buildAccessRows(kind: 'direct' | 'cdn', r: any) {
+  const rows: any[] = []
+  if (kind === 'direct') {
+    for (const it of (r || []) as any[]) {
+      rows.push({
+        domain: it.domain,
+        dns: it.status === 'success' ? `A → ${it.value}（${ACTION_CN[it.action] || it.action}）` : `失败：${it.message || '未知错误'}`,
+        cdn: '—', ok: it.status === 'success', msg: ''
+      })
+    }
+  } else {
+    const items = (r?.items || []) as any[]
+    const dns = (r?.dns || []) as any[]
+    for (const it of items) {
+      // 清理冲突的 delete 记录排在前，展示时优先取真正的解析行
+      const d = dns.find((x: any) => x.domain === it.domain && x.action !== 'delete') || dns.find((x: any) => x.domain === it.domain)
+      const cdnTxt = it.action === 'failed' ? `开通失败：${it.error}` : it.action === 'created' ? `已开通 → ${it.cname}` : it.action === 'exists' ? '已开通（此前已建）' : '—'
+      let dnsTxt = '未执行（未选 DNS 账户，需手动配置 CNAME）'
+      if (d) dnsTxt = d.status === 'success' ? `CNAME → ${d.value}（${ACTION_CN[d.action] || d.action}）` : `失败：${d.message || '未知错误'}`
+      rows.push({ domain: it.domain, dns: dnsTxt, cdn: cdnTxt, ok: it.action !== 'failed' && (!d || d.status === 'success'), msg: (it.warnings || []).join('；') })
+    }
+  }
+  arRows.value = rows
+}
 const loading = ref(false)
 const dlg = ref(false)
 const saving = ref(false)
 const installing = ref(false)
 
-const emptyForm = () => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [] as any[], ssl_cert: '', force_https: false, dns_account_id: 0 as any })
+const emptyForm = () => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [] as any[], ssl_cert: '', force_https: false, dns_account_id: 0 as any, access_mode: 'direct' })
 const form = reactive(emptyForm())
+
+// 网站根目录：统一锚定 /www/wwwroot，按站点标识自动填充；用户手动改过即不再覆盖
+const ROOT_BASE = '/www/wwwroot'
+const rootAuto = ref('')
+const rootTouched = ref(false)
+watch(() => [form.name, form.type], ([n, t]: any) => {
+  if (form.id || rootTouched.value) return
+  if ((t === 'static' || t === 'php') && n) {
+    form.root = `${ROOT_BASE}/${n}`
+    rootAuto.value = form.root
+  }
+})
+watch(() => form.root, (v) => {
+  rootTouched.value = v !== rootAuto.value
+})
 const certBase = ref('')
 const dlgTitle = computed(() => {
   const base = form.id ? '编辑站点' : '创建站点'
@@ -355,6 +606,8 @@ async function load() {
     } catch {
       dnsProviders.value = []
     }
+    loadCdnMap()
+    loadCdnStatus()
   } finally {
     loading.value = false
   }
@@ -365,6 +618,11 @@ const CATE_NAME: Record<string, string> = { html: 'HTML项目', php: 'PHP项目'
 function openCreate(cate?: string) {
   Object.assign(form, emptyForm())
   form.extra = []
+  rootTouched.value = false
+  rootAuto.value = ''
+  Object.assign(cdnCfg, { package_id: null, origin_addr: '', origin_protocol: 'follow', force_https: true, dns_account_id: 0 })
+  form.access_mode = dnsAccounts.value.length ? 'direct' : 'none'
+  loadCdnStatus()
   if (cate && cate !== 'all') {
     if (cate === 'html') form.type = 'static'
     else if (cate === 'php') form.type = 'php'
@@ -378,6 +636,8 @@ function openCreate(cate?: string) {
 
 function openEdit(row: any) {
   const s = row
+  rootTouched.value = true // 编辑模式不自动覆盖已有根目录
+  rootAuto.value = ''
   let extra: any[] = []
   try {
     extra = s.locations ? JSON.parse(s.locations) : []
@@ -388,7 +648,9 @@ function openEdit(row: any) {
     id: s.id, name: s.name, type: s.type, sub_type: s.sub_type || '', domains: s.domains, root: s.root,
     php_socket: s.php_socket, upstream: s.upstream,
     ssl_cert: s.ssl_cert ? s.ssl_cert.replace(/.*certs-managed\//, '').replace(/\/fullchain\.pem$/, '') : '',
-    force_https: s.force_https, extra, dns_account_id: s.dns_account_id || 0
+    force_https: s.force_https, extra, dns_account_id: s.dns_account_id || 0,
+    // 接入方式回填：已有 CDN 绑定 → cdn；记过 DNS 账户 → direct；否则 none
+    access_mode: s.access_mode || ((cdnMap.value[s.id] || []).length ? 'cdn' : (s.dns_account_id ? 'direct' : 'none'))
   })
   const known = phpOptions.value.find((p) => p.value === form.php_socket)
   phpChoice.value = known ? known.value : form.php_socket ? PHP_CUSTOM : ''
@@ -397,25 +659,109 @@ function openEdit(row: any) {
 
 function payload() {
   const locations = form.extra.filter((l) => l.prefix && l.target)
-  const certPath = form.ssl_cert ? `/opt/hanyuxin/data/certs-managed/${form.ssl_cert}/fullchain.pem` : ''
-  const keyPath = form.ssl_cert ? `/opt/hanyuxin/data/certs-managed/${form.ssl_cert}/privkey.pem` : ''
+  // 自动申请选项先以 HTTP 站点落库，签发成功后再回填证书路径
+  const certDomain = form.ssl_cert === AUTO_CERT ? '' : form.ssl_cert
+  const certPath = certDomain ? `/opt/hanyuxin/data/certs-managed/${certDomain}/fullchain.pem` : ''
+  const keyPath = certDomain ? `/opt/hanyuxin/data/certs-managed/${certDomain}/privkey.pem` : ''
   return {
     name: form.name, type: form.type, sub_type: form.type === 'proxy' ? form.sub_type : '', domains: form.domains, root: form.root,
     php_socket: form.php_socket, upstream: form.upstream,
     locations: JSON.stringify(locations),
     ssl_cert: certPath, ssl_key: keyPath, force_https: form.force_https,
-    dns_account_id: form.dns_account_id || 0
+    // 解析由「域名接入」流程在建站完成后同步执行（后端见 access_mode 兼容守卫）
+    dns_account_id: form.access_mode === 'none' ? 0 : (form.dns_account_id || 0),
+    access_mode: form.access_mode
   }
 }
 
 async function save() {
+  // 接入前置校验（不阻断站点保存本身的字段校验）
+  const autoCert = form.ssl_cert === AUTO_CERT
+  if (form.access_mode === 'direct' && !form.dns_account_id) {
+    ElMessage.warning('直接接入需要选择 DNS 账户，或改选其他接入方式')
+    return
+  }
+  if (autoCert && !form.dns_account_id) {
+    ElMessage.warning('自动申请证书需要 DNS 账户（DNS-01 验证）：请在「域名接入」处选择')
+    return
+  }
+  if (form.access_mode === 'cdn' && !cdnStatus.value.valid) {
+    ElMessage.warning('CDN API 密钥未配置或已失效：请到「系统设置 → 接入与扩展」配置后再选择 CDN 加速')
+    return
+  }
   saving.value = true
+  arCert.value = null
   try {
+    let siteId = form.id
     if (form.id) await api.put(`/sites/${form.id}`, payload())
-    else await api.post('/sites', payload())
+    else siteId = ((await api.post('/sites', payload())) as any).id
     dlg.value = false
     ElMessage.success('已保存并重载 Nginx')
     load()
+    // 域名接入流程（同步执行）：站点已建 → （CDN）开通 CDN 站点 → 写 DNS 解析 → （自动证书）DNS-01 签发
+    if (form.access_mode === 'direct') {
+      try {
+        const r: any = await api.post('/dns/resolve-site', { site_id: siteId, dns_account_id: form.dns_account_id })
+        buildAccessRows('direct', r)
+      } catch (e: any) {
+        ElMessage.warning(`站点已保存，但解析执行失败：${e?.message || e}。可在站点行「CDN」弹窗或「域名解析」页重试`)
+      }
+    } else if (form.access_mode === 'cdn') {
+      cdnCfg.dns_account_id = form.dns_account_id || 0
+      try {
+        const r: any = await api.post(`/cdn/sites/${siteId}`, cdnPayload())
+        buildAccessRows('cdn', r)
+      } catch (e: any) {
+        ElMessage.warning(`站点已保存，但 CDN 接入失败：${e?.message || e}。可在站点行「CDN」弹窗重试`)
+      }
+    }
+    // 自动申请证书（DNS-01，所有接入方式均可；签发成功回填站点 SSL 路径并重载）
+    if (autoCert) {
+      const cdoms = certDomains()
+      if (!cdoms.length) {
+        arCert.value = { ok: false, text: '证书自动签发跳过：站点没有可签发的域名（纯 IP 不支持 DNS 验证）' }
+      } else {
+        // 签发与绑定分步报错：签发成功的证书已落盘，绑定失败可到站点编辑的 SSL 下拉重选
+        let issued: any = null
+        try {
+          issued = await api.post('/certs/issue-account', {
+            domains: cdoms, email: certEmail.value.trim(), dns_account_id: form.dns_account_id
+          }, { timeout: 360000 })
+          if (certEmail.value.trim()) localStorage.setItem('wm_acme_email', certEmail.value.trim())
+        } catch (e: any) {
+          arCert.value = { ok: false, text: `证书自动签发失败：${e?.message || e}。站点仍可 HTTP 访问；可在「SSL 证书」页重试签发后到站点编辑绑定` }
+        }
+        if (issued?.dir) {
+          try {
+            const p2 = { ...payload(), ssl_cert: (issued.dir as string) + '/fullchain.pem', ssl_key: (issued.dir as string) + '/privkey.pem' }
+            await api.put(`/sites/${siteId}`, p2)
+            arCert.value = { ok: true, text: `已为 ${cdoms.join('、')} 自动签发 Let's Encrypt 证书（DNS 验证 · 自动续期）并绑定站点` }
+          } catch (e: any) {
+            arCert.value = { ok: false, text: `证书已签发成功，但绑定站点失败：${e?.message || e}。证书已存于「SSL 证书」页，到站点编辑的 SSL 证书下拉选择后保存即可` }
+          }
+        }
+      }
+    }
+    // 证书链路同步：站点有证书且与 CDN 相关（CDN 接入或已有绑定）→ 自动上传绑定到边缘
+    // （手动选证书与自动签发统一走这里；上传按域名幂等，续期/换证书后重跑即可）
+    const certInUse = autoCert ? !!arCert.value?.ok : !!payload().ssl_cert
+    if (certInUse && (form.access_mode === 'cdn' || (cdnMap.value[siteId] || []).length)) {
+      try {
+        const pr: any = await api.post(`/cdn/sites/${siteId}/push-cert`, {}, { timeout: 180000 })
+        const fails = ((pr?.items || []) as any[]).filter((x: any) => x.ok === false)
+        if (fails.length) {
+          const msg = `CDN 边缘证书推送失败 ${fails.length} 个（${fails.map((x: any) => x.domain).join('、')}），可在站点行「CDN」弹窗重试`
+          if (arCert.value) arCert.value.text += '；' + msg
+          else ElMessage.warning(msg)
+        }
+      } catch (e: any) {
+        const msg = `CDN 边缘证书推送失败：${e?.message || e}（可在站点行「CDN」弹窗重试）`
+        if (arCert.value) arCert.value.text += '；' + msg
+        else ElMessage.warning(msg)
+      }
+    }
+    if (arRows.value.length || arCert.value) arDlg.value = true
+    loadCdnMap()
   } finally {
     saving.value = false
   }
@@ -427,13 +773,22 @@ async function toggle(row: any) {
 }
 
 async function del(row: any) {
+  const hasCdn = (cdnMap.value[row.id] || []).length > 0
+  const cdnNote = hasCdn ? '；该站点在恒枢云的 CDN 站点不会自动删除，请先用「CDN」操作清理' : ''
+  const root = String(row.root || '').replace(/\/+$/, '')
+  const filesInBase = (row.type === 'static' || row.type === 'php') && root.startsWith('/www/wwwroot/') && root.length > '/www/wwwroot/'.length
+  const msg = filesInBase
+    ? `确认删除站点「${row.name}」？（将移除 Nginx 配置并删除网站文件 ${root}，不可恢复${cdnNote}）`
+    : `确认删除站点「${row.name}」？（仅移除 Nginx 配置与面板记录；根目录不在 /www/wwwroot 下，网站文件保持不动${cdnNote}）`
   try {
-    await ElMessageBox.confirm(`确认删除站点「${row.name}」？（仅移除 Nginx 配置，不删除网站文件）`, '删除站点', { type: 'warning' })
+    await ElMessageBox.confirm(msg, '删除站点', { type: 'warning' })
   } catch {
     return
   }
-  await api.delete(`/sites/${row.id}`)
+  const r: any = await api.delete(`/sites/${row.id}`, { params: filesInBase ? { files: 1 } : {} })
+  if (r?.warn) ElMessage.warning(r.warn)
   load()
+  loadCdnMap()
 }
 
 const logDlg = ref(false)
@@ -442,11 +797,22 @@ const logType = ref('access')
 const logContent = ref('')
 
 async function viewLog(row: any, type: string) {
-  const d: any = await api.get(`/sites/${row.id}/log`, { params: { type, lines: 200 } })
+  // 先开弹窗占位再拉内容（后端已改为原生读文件尾，秒回）
   logSite.value = row.name
   logType.value = type
-  logContent.value = d.content
+  logContent.value = '加载中…'
   logDlg.value = true
+  try {
+    const d: any = await api.get(`/sites/${row.id}/log`, { params: { type, lines: 300 } })
+    logContent.value = d.content
+  } catch {
+    logDlg.value = false
+  }
+}
+
+// 根目录跳转文件管理
+function openRoot(row: any) {
+  router.push('/files?path=' + encodeURIComponent(String(row.root || '')))
 }
 
 async function reloadNginx() {
@@ -554,15 +920,77 @@ async function installNginx() {
   }
 }
 
-// 选择证书时展示提示基础路径
+// 选择证书时展示提示基础路径（自动申请选项无固定路径）
 watch(
   () => form.ssl_cert,
   (v) => {
-    certBase.value = v ? `opt/hanyuxin/data/certs-managed/${v}` : ''
+    certBase.value = v && v !== AUTO_CERT ? `opt/hanyuxin/data/certs-managed/${v}` : ''
   }
 )
 
 onMounted(load)
+
+// ---- CDN 加速管理（恒枢云） ----
+const cdnDlg = ref(false)
+const cdnSite = ref<any>(null)
+const cdnBindings = ref<any[]>([])
+const cdnSyncAccount = ref(0 as any)
+
+function openCdn(row: any) {
+  cdnSite.value = row
+  cdnDlg.value = true
+  cdnSyncAccount.value = 0
+  loadSiteCdnBindings()
+  if (!cdnStatus.value.configured || !cdnStatus.value.valid) loadCdnStatus()
+}
+
+async function loadSiteCdnBindings() {
+  const sid = cdnSite.value?.id
+  if (!sid) return
+  try { cdnBindings.value = (await api.get(`/cdn/sites/${sid}`)) as any[] } catch { cdnBindings.value = [] }
+}
+
+async function applyCdnCfg() {
+  if (!cdnSite.value?.id) return
+  cdnApplying.value = true
+  try {
+    const r: any = await api.post(`/cdn/sites/${cdnSite.value.id}`, cdnPayload())
+    buildAccessRows('cdn', r)
+    arDlg.value = true
+    loadSiteCdnBindings()
+    loadCdnMap()
+  } finally { cdnApplying.value = false }
+}
+
+async function syncCname() {
+  if (!cdnSyncAccount.value) { ElMessage.warning('请先选择 DNS 账户'); return }
+  const r: any = await api.post(`/cdn/sites/${cdnSite.value.id}/cname`, { dns_account_id: cdnSyncAccount.value })
+  const failed = r?.failed || 0
+  if (failed) {
+    ElMessage.warning(`已同步 ${r?.synced ?? 0} 个域名，其中失败 ${failed} 个（明细见「域名解析 → 解析日志」）`)
+  } else {
+    ElMessage.success(`已同步 ${r?.synced ?? 0} 个域名的 CNAME 解析`)
+  }
+}
+
+async function refreshCdnCache() {
+  cdnRefreshing.value = true
+  try {
+    const r: any = await api.post(`/cdn/sites/${cdnSite.value.id}/refresh`, {})
+    ElMessage.success(`已提交 ${r?.count ?? 0} 条 URL 刷新请求`)
+  } finally { cdnRefreshing.value = false }
+}
+
+async function destroyCdn() {
+  try {
+    await ElMessageBox.confirm('将删除恒枢云侧的 CDN 站点并清除绑定记录（不可撤销）。删除后请自行把域名解析改回 A 记录指向服务器 IP，否则域名无法访问。', '删除 CDN 站点', { type: 'warning' })
+  } catch { return }
+  const r: any = await api.delete(`/cdn/sites/${cdnSite.value.id}`)
+  if (r?.errors?.length) ElMessage.warning('部分删除失败：' + r.errors.join('；'))
+  else ElMessage.success('已删除 CDN 站点')
+  loadSiteCdnBindings()
+  loadCdnMap()
+}
 
 // ---- 站点数据备份 ----
 const bakDlg = ref(false)
@@ -654,6 +1082,10 @@ async function uploadRestore() {
 
 <style scoped>
 .sub-filter { width: 168px; }
+
+/* 根目录跳转链接 */
+.root-link { cursor: pointer; color: var(--wm-ink-3, #8a8f99); text-decoration: none; }
+.root-link:hover { color: var(--wm-primary, #0f766e); }
 
 /* 备份上传 */
 .bak-upload { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
