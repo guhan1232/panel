@@ -19,6 +19,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/modules/cdn"
 	dnsm "cnb.cool/hanyuxin/panel/internal/modules/dns"
 )
 
@@ -419,6 +420,9 @@ func (m *Module) remove(c *gin.Context) {
 			warn = "根目录不在 " + siteRootBase + " 下，未删除网站文件"
 		}
 	}
+	// 删除链路（尽力而为，不阻断站点移除）：恒枢云 CDN 站点 + 接入解析记录
+	_, cdnErrs := cdn.DestroyForSite(m.db, s.ID)
+	dnsm.RemoveForSite(m.db, s.DnsAccountID, s.Name, splitDomains(s.Domains))
 	_ = os.Remove(confPath(s.Name, true))
 	_ = os.Remove(confPath(s.Name, false))
 	m.db.Delete(&s)
@@ -426,7 +430,7 @@ func (m *Module) remove(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	core.OK(c, gin.H{"warn": warn})
+	core.OK(c, gin.H{"warn": warn, "cdn_errors": cdnErrs})
 }
 
 func (m *Module) toggle(c *gin.Context) {

@@ -773,20 +773,21 @@ async function toggle(row: any) {
 }
 
 async function del(row: any) {
-  const hasCdn = (cdnMap.value[row.id] || []).length > 0
-  const cdnNote = hasCdn ? '；该站点在恒枢云的 CDN 站点不会自动删除，请先用「CDN」操作清理' : ''
   const root = String(row.root || '').replace(/\/+$/, '')
   const filesInBase = (row.type === 'static' || row.type === 'php') && root.startsWith('/www/wwwroot/') && root.length > '/www/wwwroot/'.length
   const msg = filesInBase
-    ? `确认删除站点「${row.name}」？（将移除 Nginx 配置并删除网站文件 ${root}，不可恢复${cdnNote}）`
-    : `确认删除站点「${row.name}」？（仅移除 Nginx 配置与面板记录；根目录不在 /www/wwwroot 下，网站文件保持不动${cdnNote}）`
+    ? `确认删除站点「${row.name}」？（将删除网站文件 ${root}、移除 Nginx 配置，并自动清理 DNS 解析记录与恒枢云 CDN 站点，不可恢复）`
+    : `确认删除站点「${row.name}」？（移除 Nginx 配置，自动清理 DNS 解析记录与恒枢云 CDN 站点；根目录不在 /www/wwwroot 下，网站文件保持不动）`
   try {
     await ElMessageBox.confirm(msg, '删除站点', { type: 'warning' })
   } catch {
     return
   }
   const r: any = await api.delete(`/sites/${row.id}`, { params: filesInBase ? { files: 1 } : {} })
-  if (r?.warn) ElMessage.warning(r.warn)
+  const warns: string[] = []
+  if (r?.warn) warns.push(r.warn)
+  if (r?.cdn_errors?.length) warns.push('恒枢云 CDN 清理：' + (r.cdn_errors as string[]).join('；'))
+  if (warns.length) ElMessage.warning(warns.join('；'))
   load()
   loadCdnMap()
 }

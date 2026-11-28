@@ -521,16 +521,20 @@ func (m *Module) refresh(c *gin.Context) {
 // 密钥失效/删除失败时仅删本地绑定并逐条返回原因。
 func (m *Module) destroy(c *gin.Context) {
 	siteID, _ := strconv.Atoi(c.Param("siteID"))
+	deleted, errs := DestroyForSite(m.db, uint(siteID))
+	core.OK(c, gin.H{"deleted": deleted, "errors": errs})
+}
+
+// DestroyForSite 删除链路的可复用入口：删除面板站点对应的全部恒枢云 CDN 站点并清除本地绑定。
+// 供 CDN 管理端点与网站删除链路共用。未配置密钥时仅清本地绑定并把原因计入 errs。
+func DestroyForSite(db *gorm.DB, siteID uint) (deleted int, errs []string) {
+	m := New(db, "")
 	var list []CdnSite
 	m.db.Where("site_id = ?", siteID).Find(&list)
 	if len(list) == 0 {
-		core.OK(c, gin.H{"deleted": 0})
-		return
+		return 0, nil
 	}
-	var errs []string
-	deleted := 0
-	key := m.apiKey()
-	if key != "" {
+	if key := m.apiKey(); key != "" {
 		cl := NewClient(key)
 		for _, b := range list {
 			if b.CdnSiteID <= 0 {
@@ -546,7 +550,7 @@ func (m *Module) destroy(c *gin.Context) {
 		errs = append(errs, "未配置 API 密钥，恒枢云侧站点未删除（需在控制台手动处理）")
 	}
 	m.db.Where("site_id = ?", siteID).Delete(&CdnSite{})
-	core.OK(c, gin.H{"deleted": deleted, "errors": errs})
+	return deleted, errs
 }
 
 // ---- 辅助 ----

@@ -321,6 +321,64 @@ func CnameForSiteAsync(db *gorm.DB, accountID uint, site string, pairs []CnamePa
 	go CnameForSite(db, accountID, site, cp)
 }
 
+// RemoveForSite 删除站点的接入解析记录（删除网站链路调用）：对每个绑定域名删除
+// 同名 A/AAAA/CNAME 记录（直连与 CDN 接入写入的都可能存在）。accountID>0 只用该账户；
+// 否则遍历全部 DNS 账户（记录在哪个账户的 zone 下就在哪删，zone 不在该账户属正常跳过）。
+// 尽力而为：结果写解析日志并返回，失败不阻断删除。
+func RemoveForSite(db *gorm.DB, accountID uint, site string, domains []string) []ResolveItem {
+	m := New(db, "")
+	var items []ResolveItem
+	var accounts []DnsAccount
+	if accountID > 0 {
+		if a, err := m.loadAccount(int(accountID)); err == nil {
+			accounts = append(accounts, *a)
+		} else {
+			slog.Warn("网站删除清理解析：账户不存在", "site", site, "err", err)
+		}
+	} else {
+		m.db.Order("id ASC").Find(&accounts)
+	}
+	for i := range accounts {
+		a := &accounts[i]
+		p, err := m.providerFor(a)
+		if err != nil {
+			continue // 凭据失效等：跳过该账户
+		}
+		for _, d := range domains {
+			d = strings.ToLower(strings.TrimSpace(d))
+			if d == "" || !strings.Contains(d, ".") || net.ParseIP(d) != nil || strings.HasPrefix(d, "*.") {
+				continue
+			}
+			zone, _, full, err := zoneFor(p, d)
+			if err != nil {
+				continue // zone 不在该账户：正常（换下一账户）
+			}
+			recs, err := p.ListRecords(zone)
+			if err != nil {
+				slog.Warn("网站删除清理解析：查询记录失败", "site", site, "domain", d, "provider", a.Provider, "err", err)
+				continue
+			}
+			for j := range recs {
+				rt := strings.ToUpper(recs[j].Type)
+				if rt != "A" && rt != "AAAA" && rt != "CNAME" {
+					continue
+				}
+				if cleanName(recs[j].Name) != full {
+					continue
+				}
+				if err := p.DeleteRecord(zone, recs[j].ID); err != nil {
+					m.log(a.Provider, site, d, rt, recs[j].Value, "delete", "failed", err.Error())
+					items = append(items, ResolveItem{Domain: d, Type: rt, Value: recs[j].Value, Action: "delete", Status: "failed", Message: err.Error()})
+				} else {
+					m.log(a.Provider, site, d, rt, recs[j].Value, "delete", "success", "删除网站，清理接入解析")
+					items = append(items, ResolveItem{Domain: d, Type: rt, Value: recs[j].Value, Action: "delete", Status: "success"})
+				}
+			}
+		}
+	}
+	return items
+}
+
 // siteRef sites 表只读投影（域名接入同步解析用，避免反向依赖 website 模块）。
 type siteRef struct {
 	ID      uint   `gorm:"primaryKey"`
