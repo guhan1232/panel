@@ -3,6 +3,7 @@
 package website
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,6 +27,14 @@ const confDir = "/etc/nginx/conf.d"
 // siteRootBase 新建站点根目录的统一基础目录（前端按站点名自动填充，后端新建强制锚定；
 // 「同步系统站点」导入与编辑既有站点不受限）。
 const siteRootBase = "/www/wwwroot"
+
+// 占位符页面模板：新建站点开箱可访问，用户部署正式内容时删除/替换即可（已有同名文件绝不覆盖）。
+//
+//go:embed placeholders/index.html
+var placeholderIndex string
+
+//go:embed placeholders/404.html
+var placeholder404 string
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$`)
 
@@ -307,6 +316,9 @@ func (m *Module) create(c *gin.Context) {
 			return
 		}
 		_ = os.MkdirAll(root, 0o755) // 尽力而为：目录建好 nginx 才能直接服务
+		// 占位符页面（index.html/404.html）：开箱可访问，部署正式内容时删除/替换即可
+		writePlaceholder(filepath.Join(root, "index.html"), placeholderIndex)
+		writePlaceholder(filepath.Join(root, "404.html"), placeholder404)
 	}
 	if err := m.db.Create(&s).Error; err != nil {
 		core.Err(c, 500, err.Error())
@@ -513,6 +525,14 @@ func (m *Module) siteLog(c *gin.Context) {
 		return
 	}
 	core.OK(c, gin.H{"path": path, "content": out})
+}
+
+// writePlaceholder 写入占位符文件；目标已存在（用户内容或上次占位）一律跳过，绝不覆盖。
+func writePlaceholder(path, content string) {
+	if _, err := os.Stat(path); err == nil {
+		return
+	}
+	_ = os.WriteFile(path, []byte(content), 0o644)
 }
 
 // tailFile Go 原生读文件末尾（替代 fork tail 子进程，日志弹窗秒开）：

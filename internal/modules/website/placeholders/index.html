@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#070d18">
+<meta name="robots" content="noindex">
+<meta name="description" content="NGINX 部署成功，网站已就绪，可以开始配置使用了。">
+<title>NGINX 部署成功 · 网站已就绪</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23009639'/%3E%3Ctext x='16' y='22.5' font-family='Arial,sans-serif' font-size='17' font-weight='bold' text-anchor='middle' fill='%23ffffff'%3EN%3C/text%3E%3C/svg%3E">
+<style>
+:root{
+  --bg0:#070d18;
+  --bg1:#0c1526;
+  --ink:#eef3fb;
+  --muted:#93a4bd;
+  --line:rgba(255,255,255,.10);
+  --green:#00c853;
+  --green-deep:#009639;
+  --mono:"SFMono-Regular",Consolas,Menlo,monospace;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  min-height:100vh;
+  min-height:100dvh;
+  display:flex;align-items:center;justify-content:center;
+  padding:max(24px,env(safe-area-inset-top)) 24px max(24px,env(safe-area-inset-bottom));
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Source Han Sans SC",sans-serif;
+  color:var(--ink);
+  background:
+    radial-gradient(1100px 620px at 78% -12%,rgba(0,200,83,.15),transparent 62%),
+    radial-gradient(900px 560px at 8% 112%,rgba(0,150,57,.12),transparent 58%),
+    linear-gradient(180deg,var(--bg0),var(--bg1));
+  -webkit-font-smoothing:antialiased;
+}
+body::before{
+  content:"";position:fixed;inset:0;pointer-events:none;
+  background-image:
+    linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);
+  background-size:44px 44px;
+  -webkit-mask-image:radial-gradient(75% 70% at 50% 45%,#000 30%,transparent 100%);
+          mask-image:radial-gradient(75% 70% at 50% 45%,#000 30%,transparent 100%);
+}
+.card{
+  position:relative;
+  width:min(640px,100%);
+  background:rgba(255,255,255,.045);
+  border:1px solid var(--line);
+  border-radius:20px;
+  padding:42px 44px 30px;
+  text-align:center;
+  backdrop-filter:blur(10px);
+  -webkit-backdrop-filter:blur(10px);
+  box-shadow:0 24px 70px rgba(2,8,20,.55);
+}
+.brand{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:28px}
+.logo{
+  width:30px;height:30px;border-radius:8px;flex:none;
+  background:linear-gradient(135deg,var(--green),var(--green-deep));
+  display:flex;align-items:center;justify-content:center;
+  font-size:16px;font-weight:800;color:#fff;
+  box-shadow:0 4px 14px rgba(0,200,83,.35);
+}
+.brand-name{font-size:15px;font-weight:800;letter-spacing:.16em}
+.tag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:3px 10px;letter-spacing:.12em}
+.check{position:relative;width:86px;margin:4px auto 20px}
+.check::before{
+  content:"";position:absolute;inset:-22px;border-radius:50%;
+  background:radial-gradient(closest-side,rgba(0,200,83,.20),transparent);
+}
+.ring{
+  fill:none;stroke:var(--green);stroke-width:3.5;stroke-linecap:round;
+  stroke-dasharray:170;stroke-dashoffset:170;
+  animation:draw .8s cubic-bezier(.65,0,.35,1) .15s forwards;
+  filter:drop-shadow(0 0 6px rgba(0,200,83,.45));
+}
+.tick{
+  fill:none;stroke:var(--green);stroke-width:5;stroke-linecap:round;stroke-linejoin:round;
+  stroke-dasharray:40;stroke-dashoffset:40;
+  animation:draw .45s ease .85s forwards;
+}
+@keyframes draw{to{stroke-dashoffset:0}}
+h1{font-size:clamp(25px,6vw,33px);font-weight:800;letter-spacing:.01em}
+.sub{margin:12px auto 0;max-width:44ch;color:var(--muted);font-size:clamp(14px,3.4vw,15.5px);line-height:1.75}
+.meta{list-style:none;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:26px 0 4px}
+.meta li{
+  min-width:0;background:rgba(255,255,255,.03);
+  border:1px solid var(--line);border-radius:12px;
+  padding:12px 10px;display:flex;flex-direction:column;gap:6px;
+}
+.k{font-size:11px;color:var(--muted);letter-spacing:.08em}
+.v{font-family:var(--mono);font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ok{color:var(--green)}
+.steps{list-style:none;text-align:left;max-width:460px;margin:20px auto 0;display:flex;flex-direction:column;gap:11px}
+.steps li{
+  display:flex;gap:12px;align-items:flex-start;
+  background:rgba(255,255,255,.03);
+  border:1px solid var(--line);border-radius:12px;
+  padding:13px 15px;
+}
+.no{
+  flex:none;width:22px;height:22px;margin-top:1px;border-radius:50%;
+  background:rgba(0,200,83,.15);color:var(--green);
+  font-size:12px;font-weight:700;
+  display:flex;align-items:center;justify-content:center;
+}
+.steps b{display:block;font-size:14px;margin-bottom:4px}
+.steps small{display:block;color:var(--muted);font-size:12.5px;line-height:1.65}
+.steps code{font-family:var(--mono);font-size:11.5px;background:rgba(255,255,255,.08);border-radius:5px;padding:1px 5px}
+.foot{margin-top:26px;padding-top:16px;border-top:1px dashed var(--line);color:var(--muted);font-size:12px}
+@media (max-width:520px){
+  .card{padding:32px 22px 24px}
+  .meta{grid-template-columns:1fr 1fr}
+  .meta li:first-child{grid-column:1/-1}
+}
+@media (max-width:380px){
+  .meta{grid-template-columns:1fr}
+  .meta li:first-child{grid-column:auto}
+}
+@media (prefers-reduced-motion:reduce){
+  .ring,.tick{animation:none;stroke-dashoffset:0}
+}
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="brand">
+    <span class="logo">N</span>
+    <span class="brand-name">NGINX</span>
+    <span class="tag">WEB SERVER</span>
+  </div>
+
+  <div class="check" role="img" aria-label="部署成功">
+    <svg viewBox="0 0 72 72" width="86" height="86" aria-hidden="true">
+      <circle class="ring" cx="36" cy="36" r="27"/>
+      <path class="tick" d="M23 37.5l9.5 9.5L49 27"/>
+    </svg>
+  </div>
+
+  <h1>部署成功，网站已就绪</h1>
+  <p class="sub">NGINX 服务已正常运行，静态站点部署完成，现在可以开始配置你的网站了。</p>
+
+  <ul class="meta">
+    <li><span class="k">当前访问</span><span class="v" id="host">localhost</span></li>
+    <li><span class="k">WEB 服务</span><span class="v">NGINX</span></li>
+    <li><span class="k">页面状态</span><span class="v ok">200 OK</span></li>
+  </ul>
+
+  <ol class="steps">
+    <li>
+      <span class="no">1</span>
+      <div>
+        <b>上传站点文件</b>
+        <small>把页面与静态资源放入网站根目录，例如 <code>/usr/share/nginx/html</code></small>
+      </div>
+    </li>
+    <li>
+      <span class="no">2</span>
+      <div>
+        <b>配置站点</b>
+        <small>在 server 块中设置域名、端口、root 与 <code>error_page 404 /404.html</code></small>
+      </div>
+    </li>
+    <li>
+      <span class="no">3</span>
+      <div>
+        <b>校验并重载</b>
+        <small>执行 <code>nginx -t</code> 检查配置，再 <code>nginx -s reload</code> 平滑生效</small>
+      </div>
+    </li>
+  </ol>
+
+  <p class="foot">本页为部署默认首页 · 正式上线时用你的 index.html 替换即可</p>
+</main>
+<script>
+(function(){document.getElementById('host').textContent=location.host||'localhost';})();
+</script>
+</body>
+</html>
