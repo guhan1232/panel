@@ -27,6 +27,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/modules/cron"
 	"cnb.cool/hanyuxin/panel/internal/modules/dashboard"
 	"cnb.cool/hanyuxin/panel/internal/modules/dbmgr"
+	"cnb.cool/hanyuxin/panel/internal/modules/cdn"
 	"cnb.cool/hanyuxin/panel/internal/modules/dns"
 	"cnb.cool/hanyuxin/panel/internal/modules/filem"
 	"cnb.cool/hanyuxin/panel/internal/modules/firewall"
@@ -157,6 +158,14 @@ func main() {
 		slog.Error("域名解析模块启动失败", "err", err)
 	}
 	dnsMod.Register(protected)
+
+	// CDN 加速（恒枢云 SCDN）：网站一键上 CDN，依赖 DNS 模块做 CNAME 自动解析
+	cdnMod := cdn.New(db, cfg.DataDir)
+	cdnMod.InitCrypt(cfg)
+	if err := cdnMod.Start(); err != nil {
+		slog.Error("CDN 模块启动失败", "err", err)
+	}
+	cdnMod.Register(protected)
 
 	// P1 模块
 	auditMod.Start()

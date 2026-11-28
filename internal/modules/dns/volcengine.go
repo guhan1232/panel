@@ -27,6 +27,9 @@ func buildVolcengine(fields map[string]string) (Provider, error) {
 }
 
 func vcErr(op string, err error) error {
+	if err == nil {
+		return nil
+	}
 	return fmt.Errorf("%s: %v", op, err)
 }
 

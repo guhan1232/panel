@@ -37,6 +37,9 @@ func buildAWS(fields map[string]string) (Provider, error) {
 }
 
 func awsErr(op string, err error) error {
+	if err == nil {
+		return nil
+	}
 	return fmt.Errorf("%s: %v", op, err)
 }
 

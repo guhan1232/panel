@@ -52,11 +52,15 @@ import (
 	"github.com/go-acme/lego/v4/providers/dns/porkbun"
 	"github.com/go-acme/lego/v4/providers/dns/route53"
 	"github.com/go-acme/lego/v4/providers/dns/tencentcloud"
+	"github.com/go-acme/lego/v4/providers/dns/volcengine"
 	"github.com/go-acme/lego/v4/providers/dns/westcn"
 	"github.com/go-acme/lego/v4/registration"
 	"gorm.io/gorm"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/modules/cdn"
+	dnsm "cnb.cool/hanyuxin/panel/internal/modules/dns"
 	"cnb.cool/hanyuxin/panel/internal/notify"
 )
 
@@ -111,6 +115,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/upload", m.upload)
 	g.DELETE("/:domain", m.remove)
 	g.POST("/issue", m.issue)
+	g.POST("/issue-account", m.issueAccount)
 }
 
 func (m *Module) Start() {
@@ -199,7 +204,32 @@ func (m *Module) saveCert(domain string, certPEM, keyPEM []byte, meta certMeta) 
 	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
 		return "", err
 	}
+	m.afterCertChain(dir)
 	return dir, nil
+}
+
+// afterCertChain 证书落盘后的链路同步（尽力而为，失败仅记日志不阻断）：
+// ① nginx reload——站点内存中的旧证书立即换新（此前续期只换文件不重载，站点会一直用旧证书到过期）；
+// ② 引用该证书的站点若已接入恒枢云 CDN，自动把新证书推送绑定到边缘。
+func (m *Module) afterCertChain(certDir string) {
+	if _, _, err := execx.Run("cert-chain", 30*time.Second, "nginx", "-s", "reload"); err != nil {
+		slog.Warn("证书更新后 nginx reload 未成功（nginx 未运行属正常，启动后配置即生效）", "err", err)
+	}
+	fp := filepath.Join(certDir, "fullchain.pem")
+	var ids []uint
+	if err := m.db.Table("sites").Where("ssl_cert = ?", fp).Pluck("id", &ids); err != nil {
+		return
+	}
+	for _, id := range ids {
+		items, err := cdn.PushCertForSite(m.db, id)
+		if err != nil {
+			slog.Warn("证书更新后推送 CDN 边缘失败", "site", id, "err", err)
+			continue
+		}
+		if len(items) > 0 {
+			slog.Info("证书更新后已推送 CDN 边缘", "site", id, "pushed", len(items))
+		}
+	}
 }
 
 // dnsCfg DNS-01 挑战的 DNS 服务商凭据。
@@ -330,6 +360,10 @@ var DNS_PROVIDERS = []dnsSpec{
 	{ID: "baiducloud", Name: "百度智能云 DNS", Fields: []dnsFieldSpec{
 		{Key: "access_key", Label: "Access Key ID", Env: "BAIDUCLOUD_ACCESS_KEY_ID", Required: true},
 		{Key: "secret_key", Label: "Secret Access Key", Env: "BAIDUCLOUD_SECRET_ACCESS_KEY", Secret: true, Required: true},
+	}},
+	{ID: "volcengine", Name: "火山引擎云解析 DNS", Fields: []dnsFieldSpec{
+		{Key: "access_key", Label: "Access Key ID", Env: "VOLC_ACCESSKEY", Required: true},
+		{Key: "secret_key", Label: "Secret Access Key", Env: "VOLC_SECRETKEY", Secret: true, Required: true},
 	}},
 	{ID: "cloudflare", Name: "Cloudflare", Fields: []dnsFieldSpec{
 		{Key: "api_token", Label: "API Token", Env: "CF_DNS_API_TOKEN", Secret: true, Required: true},
@@ -480,6 +514,8 @@ func buildDNSProvider(id string, cfg *dnsCfg, vals map[string]string) (challenge
 			return huaweicloud.NewDNSProvider()
 		case "baiducloud":
 			return baiducloud.NewDNSProvider()
+		case "volcengine":
+			return volcengine.NewDNSProvider()
 		case "westcn":
 			return westcn.NewDNSProvider()
 		case "azuredns":
@@ -893,7 +929,109 @@ func (m *Module) issue(c *gin.Context) {
 		core.Err(c, 500, issueErr.Error())
 		return
 	}
-	core.OK(c, gin.H{"domain": req.Domains[0], "dir": dir})
+	core.OK(c, gin.H{"domain": req.Domains[0], "dir": absPath(dir)})
+}
+
+// ---- 建站自动签发（复用域名解析模块账户，DNS-01 验证） ----
+
+// dnsAccountToLego 「域名解析」模块账户凭据 → lego DNS 服务商（重叠厂商键名映射，
+// 对齐 cert 模块 dnsSpec.Fields 键名）。仅签发期间注入进程环境，凭据不落盘。
+func dnsAccountToLego(provider string, f map[string]string) (string, map[string]string, error) {
+	g := func(k string) string { return strings.TrimSpace(f[k]) }
+	switch provider {
+	case "aliyun":
+		return "alidns", map[string]string{"api_key": g("access_key"), "api_secret": g("secret_key")}, nil
+	case "tencentcloud":
+		return "tencentcloud", map[string]string{"secret_id": g("secret_id"), "secret_key": g("secret_key")}, nil
+	case "huaweicloud":
+		m := map[string]string{"access_key": g("access_key"), "secret_key": g("secret_key")}
+		if v := g("region"); v != "" {
+			m["region"] = v
+		} else {
+			m["region"] = "cn-north-4" // lego 华为云 provider 必填 region（缺省报 HUAWEICLOUD_REGION missing），与解析模块默认一致
+		}
+		return "huaweicloud", m, nil
+	case "baiducloud":
+		return "baiducloud", map[string]string{"access_key": g("access_key"), "secret_key": g("secret_key")}, nil
+	case "volcengine":
+		return "volcengine", map[string]string{"access_key": g("access_key"), "secret_key": g("secret_key")}, nil
+	case "cloudflare":
+		return "cloudflare", map[string]string{"api_token": g("api_token")}, nil
+	case "route53":
+		m := map[string]string{"access_key": g("access_key"), "secret_key": g("secret_key")}
+		if v := g("region"); v != "" {
+			m["region"] = v
+		}
+		return "route53", m, nil
+	case "azure":
+		return "azuredns", map[string]string{
+			"tenant_id": g("tenant_id"), "client_id": g("client_id"),
+			"client_secret": g("client_secret"), "subscription_id": g("subscription_id"),
+		}, nil
+	}
+	return "", nil, fmt.Errorf("DNS 服务商 %s 暂不支持证书自动签发（京东云等可在「SSL 证书」页手动签发）", provider)
+}
+
+// issueAccount 建站流程自动签发：用「域名解析」模块的 DNS 账户凭据走 DNS-01 验证申请
+// Let's Encrypt 证书——不占 80/443（nginx 不停机）、支持泛域名、与接入方式无关
+// （CDN 加速下域名解析指向 CDN 也同样可用）。签发后凭据存 certMeta 供自动续期沿用。
+func (m *Module) issueAccount(c *gin.Context) {
+	var req struct {
+		Domains      []string `binding:"required"`
+		Email        string   `json:"email"`
+		DnsAccountID uint     `json:"dns_account_id" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	var domains []string
+	for _, d := range req.Domains {
+		d = strings.ToLower(strings.TrimSpace(d))
+		if d == "" || net.ParseIP(d) != nil {
+			continue // DNS-01 不支持 IP 记录（IP 证书仅 HTTP-01/TLS-ALPN-01）
+		}
+		domains = append(domains, d)
+	}
+	if len(domains) == 0 {
+		core.Err(c, 400, "没有可签发的域名（DNS 验证不支持 IP，泛域名请写 *.example.com）")
+		return
+	}
+	if err := validDomains(domains); err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	providerID, fields, err := dnsm.New(m.db, "").AccountCredentials(req.DnsAccountID)
+	if err != nil {
+		core.Err(c, 400, "读取 DNS 账户失败: "+err.Error())
+		return
+	}
+	legoID, vals, err := dnsAccountToLego(providerID, fields)
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	dns := &dnsCfg{Provider: legoID, Fields: vals}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
+	defer cancel()
+	done := make(chan struct{})
+	var dir string
+	var issueErr error
+	go func() {
+		defer close(done)
+		dir, issueErr = m.issueDomains("letsencrypt", domains, strings.TrimSpace(req.Email), false, dns, "", "", "dns01")
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		core.Err(c, 500, "签发超时（DNS 记录生效较慢时可能发生，可稍后重试）")
+		return
+	}
+	if issueErr != nil {
+		core.Err(c, 500, issueErr.Error())
+		return
+	}
+	core.OK(c, gin.H{"domain": domains[0], "dir": absPath(dir), "domains": domains})
 }
 
 // ---- 到期监控与自动续期 ----

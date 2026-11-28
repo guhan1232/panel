@@ -34,6 +34,8 @@ const (
 	KPanelName      = "panel_name"           // 自定义面板名称（空 = 默认「寒语馨面板」）
 	KSessionPolicy  = "session_auto_kick"    // 在线会话自动踢出策略（JSON：不登录/不在线超时分钟，0=不启用）
 
+	KCdnKey = "cdn_hscdn_key" // 恒枢云 SCDN API 密钥（AES-GCM 加密后的 hex，空 = 未配置 CDN）
+
 	KAIConfig    = "ai_config_json"    // AI 大模型接入配置（OpenAI 兼容协议，漏洞扫描等模块共用）
 	KVulnScanCfg = "vulnscan_cfg_json" // 漏洞扫描自动扫描配置（开关/频率/上次自动扫描时间）
 

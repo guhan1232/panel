@@ -36,6 +36,9 @@ func buildHuawei(fields map[string]string) (Provider, error) {
 func i32(v int32) *int32 { return &v }
 
 func hwErr(op string, err error) error {
+	if err == nil {
+		return nil // 成功也走这里：不判 nil 会把 nil 包成「操作: <nil>」假错误
+	}
 	if det, ok := err.(fmt.Stringer); ok {
 		return fmt.Errorf("%s: %s", op, det.String())
 	}

@@ -146,6 +146,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.PUT("/accounts/:id/records/:rid", m.updateRecord)
 	g.DELETE("/accounts/:id/records/:rid", m.deleteRecord)
 	g.POST("/resolve", m.manualResolve)
+	g.POST("/resolve-site", m.resolveSite)
 	g.GET("/logs", m.logs)
 	g.DELETE("/logs", m.clearLogs)
 }
@@ -198,6 +199,19 @@ func (m *Module) loadAccount(id int) (*DnsAccount, error) {
 		return nil, fmt.Errorf("账户不存在")
 	}
 	return &a, nil
+}
+
+// AccountCredentials 解密返回 DNS 账户凭据（证书 DNS-01 自动签发等跨模块用途；
+// 调用方自行映射到目标服务商，凭据不得落盘或回传前端）。
+func (m *Module) AccountCredentials(accountID uint) (provider string, fields map[string]string, err error) {
+	a, err := m.loadAccount(int(accountID))
+	if err != nil {
+		return "", nil, err
+	}
+	if spec := FindProvider(a.Provider); spec == nil || !spec.Supported {
+		return "", nil, fmt.Errorf("不支持的 DNS 服务商: %s", a.Provider)
+	}
+	return a.Provider, m.accountFields(a), nil
 }
 
 // ---- 账户 CRUD ----
@@ -518,6 +532,26 @@ func (m *Module) manualResolve(c *gin.Context) {
 		core.Err(c, 500, err.Error())
 		return
 	}
+	core.OK(c, res)
+}
+
+// resolveSite 站点域名接入解析（同步，网站建站流程调用）：对站点绑定域名
+// upsert A 记录指向服务器公网 IP（先清理同名 CNAME 冲突），逐域名返回结果。
+func (m *Module) resolveSite(c *gin.Context) {
+	var req struct {
+		SiteID       uint `json:"site_id" binding:"required"`
+		DnsAccountID uint `json:"dns_account_id" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	var s siteRef
+	if err := m.db.First(&s, req.SiteID).Error; err != nil {
+		core.Err(c, 404, "站点不存在")
+		return
+	}
+	res := ResolveForSiteSync(m.db, req.DnsAccountID, s.Name, splitSiteDomains(s.Domains))
 	core.OK(c, res)
 }
 

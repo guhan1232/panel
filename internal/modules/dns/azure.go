@@ -33,6 +33,9 @@ func buildAzure(fields map[string]string) (Provider, error) {
 }
 
 func azErr(op string, err error) error {
+	if err == nil {
+		return nil
+	}
 	return fmt.Errorf("%s: %v", op, err)
 }
 

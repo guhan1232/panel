@@ -5,6 +5,7 @@ package website
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,6 +22,10 @@ import (
 )
 
 const confDir = "/etc/nginx/conf.d"
+
+// siteRootBase 新建站点根目录的统一基础目录（前端按站点名自动填充，后端新建强制锚定；
+// 「同步系统站点」导入与编辑既有站点不受限）。
+const siteRootBase = "/www/wwwroot"
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$`)
 
@@ -39,6 +44,7 @@ type Site struct {
 	SubType    string    `json:"sub_type"` // 分类：html|php|proxy|java|node|go|python|dotnet|other（Tab 区分）
 	ForceHTTPS bool      `json:"force_https"`
 	DnsAccountID uint    `gorm:"default:0" json:"dns_account_id"` // 建站/改站自动解析用的 DNS 账户（0=不解析）
+	AccessMode string    `gorm:"size:8" json:"access_mode"`       // 域名接入模式：direct|cdn|none（''=旧调用方未声明，后端自动异步解析）
 	Enabled    bool      `json:"enabled"`
 	System     bool      `json:"system"`  // 系统站点（面板反代等），不在网站页显示
 	CreatedAt  time.Time `json:"created_at"`
@@ -270,6 +276,11 @@ func (m *Module) validate(s *Site) error {
 	if (s.SSLCert == "") != (s.SSLKey == "") {
 		return fmt.Errorf("证书与私钥需同时提供")
 	}
+	switch s.AccessMode {
+	case "", "direct", "cdn", "none":
+	default:
+		return fmt.Errorf("接入方式非法")
+	}
 	return nil
 }
 
@@ -288,6 +299,15 @@ func (m *Module) create(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
+	// 新建站点根目录统一锚定 /www/wwwroot 下（导入站点与编辑不受限），并自动创建目录
+	if s.Type == "static" || s.Type == "php" {
+		root := filepath.Clean(s.Root)
+		if !strings.HasPrefix(root, siteRootBase+"/") || len(root) <= len(siteRootBase)+1 {
+			core.Err(c, 400, "网站根目录需位于 "+siteRootBase+" 下（如 /www/wwwroot/站点标识）")
+			return
+		}
+		_ = os.MkdirAll(root, 0o755) // 尽力而为：目录建好 nginx 才能直接服务
+	}
 	if err := m.db.Create(&s).Error; err != nil {
 		core.Err(c, 500, err.Error())
 		return
@@ -303,8 +323,11 @@ func (m *Module) create(c *gin.Context) {
 	}
 	// 站点启用 80/443 对外服务：放行防火墙（未装防火墙时静默跳过）
 	openWebPorts()
-	// 自动解析：按所选 DNS 账户将绑定域名 A 记录指向公网 IP（异步，失败不阻断）
-	dnsm.ResolveForSiteAsync(m.db, s.DnsAccountID, s.Name, splitDomains(s.Domains))
+	// 自动解析：仅旧调用方（未声明接入模式）保留建站后异步解析；
+	// Web 流程声明了 access_mode，由前端建站完成后调 /dns/resolve-site 同步解析并反馈结果
+	if s.DnsAccountID > 0 && s.AccessMode == "" {
+		dnsm.ResolveForSiteAsync(m.db, s.DnsAccountID, s.Name, splitDomains(s.Domains))
+	}
 	core.OK(c, s)
 }
 
@@ -336,6 +359,7 @@ func (m *Module) update(c *gin.Context) {
 	s.Upstream, s.Locations, s.Domains = req.Upstream, req.Locations, req.Domains
 	s.SSLCert, s.SSLKey, s.ForceHTTPS = req.SSLCert, req.SSLKey, req.ForceHTTPS
 	s.DnsAccountID = req.DnsAccountID
+	s.AccessMode = req.AccessMode
 	if err := m.validate(&s); err != nil {
 		core.Err(c, 400, err.Error())
 		return
@@ -356,8 +380,10 @@ func (m *Module) update(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	// 域名变更时同样触发自动解析
-	dnsm.ResolveForSiteAsync(m.db, s.DnsAccountID, s.Name, splitDomains(s.Domains))
+	// 域名变更时自动解析（仅旧调用方；Web 流程声明 access_mode 由同步接入接管）
+	if s.DnsAccountID > 0 && s.AccessMode == "" {
+		dnsm.ResolveForSiteAsync(m.db, s.DnsAccountID, s.Name, splitDomains(s.Domains))
+	}
 	core.OK(c, s)
 }
 
@@ -368,6 +394,19 @@ func (m *Module) remove(c *gin.Context) {
 		core.Err(c, 404, "站点不存在")
 		return
 	}
+	// files=1：同时删除网站文件。仅限锚定目录 /www/wwwroot 下的根目录（导入站点等
+	// 任意路径一律不动，防误删）；删除失败不阻断站点移除，原因随响应带回。
+	var warn string
+	if c.Query("files") == "1" && (s.Type == "static" || s.Type == "php") && s.Root != "" {
+		root := filepath.Clean(s.Root)
+		if strings.HasPrefix(root, siteRootBase+"/") && len(root) > len(siteRootBase)+1 {
+			if err := os.RemoveAll(root); err != nil {
+				warn = "网站文件删除失败: " + err.Error()
+			}
+		} else {
+			warn = "根目录不在 " + siteRootBase + " 下，未删除网站文件"
+		}
+	}
 	_ = os.Remove(confPath(s.Name, true))
 	_ = os.Remove(confPath(s.Name, false))
 	m.db.Delete(&s)
@@ -375,7 +414,7 @@ func (m *Module) remove(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	core.OK(c, nil)
+	core.OK(c, gin.H{"warn": warn})
 }
 
 func (m *Module) toggle(c *gin.Context) {
@@ -459,19 +498,66 @@ func (m *Module) siteLog(c *gin.Context) {
 		core.Err(c, 404, "站点不存在")
 		return
 	}
-	lines := c.DefaultQuery("lines", "100")
-	if n, err := strconv.Atoi(lines); err != nil || n < 1 || n > 1000 {
-		lines = "100"
+	n, _ := strconv.Atoi(c.DefaultQuery("lines", "100"))
+	if n < 1 || n > 1000 {
+		n = 100
 	}
 	kind := c.DefaultQuery("type", "access")
 	if kind != "access" && kind != "error" {
 		kind = "access"
 	}
 	path := fmt.Sprintf("/var/log/nginx/hanyuxin_%s.%s.log", s.Name, kind)
-	out, _, err := execx.Run("website", 15*time.Second, "tail", "-n", lines, path)
-	if err != nil && out == "" {
+	out, err := tailFile(path, n)
+	if err != nil {
 		core.Err(c, 404, "日志文件不存在或不可读: "+path)
 		return
 	}
 	core.OK(c, gin.H{"path": path, "content": out})
+}
+
+// tailFile Go 原生读文件末尾（替代 fork tail 子进程，日志弹窗秒开）：
+// 最多回读 1MB，返回最后 n 行；文件更大时丢弃可能被截断的首行并标注。
+func tailFile(path string, n int) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	const maxRead = int64(1 << 20)
+	read := st.Size()
+	if read > maxRead {
+		read = maxRead
+	}
+	text := ""
+	if read > 0 {
+		buf := make([]byte, read)
+		if _, err := f.ReadAt(buf, st.Size()-read); err != nil && err != io.EOF {
+			return "", err
+		}
+		text = strings.TrimRight(string(buf), "\n")
+	}
+	if text == "" {
+		return "", nil
+	}
+	lines := strings.Split(text, "\n")
+	truncated := int64(read) < st.Size()
+	if truncated {
+		if len(lines) > 1 {
+			lines = lines[1:] // 首行多半被截断，丢弃
+		} else {
+			lines = []string{"…"}
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	out := strings.Join(lines, "\n")
+	if truncated {
+		out = "…（日志较大，仅显示末尾部分）\n" + out
+	}
+	return out, nil
 }
