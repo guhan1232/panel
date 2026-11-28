@@ -214,25 +214,30 @@ fun TerminalScreen(server: ServerInfo) {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        // ---- 标题行：状态 pill + 重连 ----
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("终端", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Surface(shape = RoundedCornerShape(8.dp), color = if (connected) Color(0xFF16A34A).copy(alpha = 0.12f) else MaterialTheme.colorScheme.error.copy(alpha = 0.10f)) {
-                Text(
-                    status, fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                    color = if (connected) Color(0xFF16A34A) else MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            if (!connected) {
-                IconButton(onClick = { reconnectTick++ }) {
-                    Icon(Icons.Outlined.Refresh, "重连", modifier = Modifier.size(20.dp))
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // ---- 页头（工行风）：标题 + 副标题位 = 状态 pill + 重连 ----
+        BankPageHeader(
+            title = "终端",
+            subtitle = "服务器命令行",
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = if (connected) Color(0xFF16A34A).copy(alpha = 0.12f) else MaterialTheme.colorScheme.error.copy(alpha = 0.10f)) {
+                        Text(
+                            status, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                            color = if (connected) Color(0xFF16A34A) else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (!connected) {
+                        Spacer(Modifier.width(6.dp))
+                        IconButton(onClick = { reconnectTick++ }) {
+                            Icon(Icons.Outlined.Refresh, "重连", modifier = Modifier.size(20.dp))
+                        }
+                    }
                 }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
+            },
+        )
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
 
         // ---- 连接目标 chips：本机 / SSH 主机收藏 ----
         Row(
@@ -353,6 +358,7 @@ fun TerminalScreen(server: ServerInfo) {
                     histIdx = -1
                 },
             ) { Text("执行", fontWeight = FontWeight.Bold) }
+        }
         }
     }
 }

@@ -30,8 +30,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.draw.clip
-import androidx.compose.material3.TabRow
-import androidx.compose.material3.Tab
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.outlined.Add
@@ -507,12 +505,15 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("消息中心", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
-            TextButton(onClick = onClose) { Text("关闭") }
-        }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        BankPageHeader(
+            "消息中心",
+            "告警规则与触发事件",
+            trailing = {
+                IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                TextButton(onClick = onClose) { Text("关闭") }
+            },
+        )
         ErrorBanner(err)
         Column(Modifier.padding(horizontal = 16.dp)) {
             Segmented(listOf("告警规则", "触发历史"), tab, onSelect = { tab = it })

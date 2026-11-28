@@ -144,18 +144,21 @@ fun FilesScreen(server: ServerInfo) {
         }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { path = parentOf(path) }, enabled = path != "/") {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "上级")
-            }
-            Text(path, fontSize = 13.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), maxLines = 2)
-            if (busy || uploading || downloading != null) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
-            IconButton(onClick = { dlgMkdir = true }) { Icon(Icons.Outlined.CreateNewFolder, "新建目录") }
-            IconButton(onClick = { uploadLauncher.launch("*/*") }, enabled = !uploading && downloading == null) { Icon(Icons.Outlined.CloudUpload, "上传") }
-        }
-        Spacer(Modifier.height(8.dp))
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        BankPageHeader(
+            title = "文件管理",
+            subtitle = path,
+            trailing = {
+                if (busy || uploading || downloading != null) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                IconButton(onClick = { path = parentOf(path) }, enabled = path != "/") {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "上级")
+                }
+                IconButton(onClick = { reload++ }) { Icon(Icons.Outlined.Refresh, "刷新") }
+                IconButton(onClick = { dlgMkdir = true }) { Icon(Icons.Outlined.CreateNewFolder, "新建目录") }
+                IconButton(onClick = { uploadLauncher.launch("*/*") }, enabled = !uploading && downloading == null) { Icon(Icons.Outlined.CloudUpload, "上传") }
+            },
+        )
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         ErrorBanner(err)
         val l = listing
         when {
@@ -189,6 +192,7 @@ fun FilesScreen(server: ServerInfo) {
                     }
                 }
             }
+        }
         }
     }
 

@@ -23,8 +23,8 @@ android {
         applicationId = "cn.hanyuxin.panel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.5.2"
+        versionCode = 29
+        versionName = "1.5.3"
     }
 
     if (ksFile.exists()) {
