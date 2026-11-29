@@ -23,7 +23,7 @@
   --wm-accent: #3a97b5;
   --wm-accent-soft: #dcf2fa;
 
-  --wm-ground: #8fcb68;
+  --wm-ground: #efe8d5;
   --wm-surface: #fffbef;
   --wm-surface-2: #fbf2d7;
   --wm-surface-3: #f3e8c8;
@@ -105,7 +105,7 @@ html.dark {
   --wm-accent: #95dcef;
   --wm-accent-soft: rgba(149, 220, 239, 0.12);
 
-  --wm-ground: #131c0d;
+  --wm-ground: #1a1712;
   --wm-surface: #1f2b16;
   --wm-surface-2: #26341b;
   --wm-surface-3: #2f4021;
@@ -180,7 +180,7 @@ a { color: inherit; text-decoration: none; }
    品牌深色侧栏 + 顶部动作条 + 内容区。折叠状态由用户手动控制并持久化。 */
 .wm-shell {
   display: flex; height: 100vh; height: 100dvh; overflow: hidden;
-  background: var(--wm-ground);
+  background: transparent; /* 背景由 body 统一承载（--wm-app-bg 或默认奶油渐变） */
 }
 
 .wm-sider {
@@ -601,9 +601,8 @@ html.dark .dash-hero {
 /* ---------- Login ------------------------------------------------------ */
 .login-bg {
   min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px;
-  background:
-    radial-gradient(720px 340px at 18% -6%, var(--wm-primary-ring), transparent 68%),
-    var(--wm-ground);
+  background: var(--wm-app-bg, linear-gradient(180deg, #f6f0dd 0%, #eae3cf 100%));
+  background-attachment: fixed;
 }
 .login-shell { width: 100%; max-width: 920px; display: grid; grid-template-columns: 1fr 400px; background: var(--wm-surface); border: 1px solid var(--wm-line); border-radius: var(--wm-r-xl); box-shadow: var(--wm-shadow-3); overflow: hidden; }
 .login-aside { padding: 44px 40px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden; background: linear-gradient(158deg, #0c1a29 0%, #0d2132 55%, #0e2a30 100%); color: #f0f5fb; }
