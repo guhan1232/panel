@@ -147,3 +147,37 @@ azapp:
             [ "$VCODE2" = "200" ] || [ "$VCODE2" = "201" ] || { echo "❌ VERIFY 返回 $VCODE2: VERSION.json"; exit 1; }
             CHECK=$(curl -sS -w "\nHTTP:%{http_code}" -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/tags/app-release") || { echo "❌ 自检查询失败"; exit 1; }
             echo "== 自检 REL 尾部: $(echo "$CHECK" | tail -c 500)"
+
+        - name: 清理旧 APK 附件（只保留最新版）
+          script: |
+            VER=$(cat /workspace/dist/VERSION)
+            KEEP="hanyuxin-panel-$VER.apk"
+            command -v curl >/dev/null 2>&1 || { apt-get update -qq >/dev/null; apt-get install -y -qq curl >/dev/null; }
+            command -v jq >/dev/null 2>&1 || { apt-get update -qq >/dev/null; apt-get install -y -qq jq >/dev/null; }
+            REL=$(curl -sS -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/tags/app-release") || { echo "⚠️ 清理跳过：获取 Release 失败"; exit 0; }
+            REL_ID=$(echo "$REL" | jq -r '.id // empty')
+            if [ -z "$REL_ID" ]; then echo "⚠️ 清理跳过：未解析到 release id"; exit 0; fi
+            echo "release id: $REL_ID · 保留: $KEEP"
+            echo "$REL" | jq -r '.assets[]? | "\(.id)\t\(.name)"' > /tmp/assets.tsv
+            DELETED=0
+            while IFS=$'\t' read -r A_ID A_NAME; do
+              [ -n "$A_ID" ] || continue
+              case "$A_NAME" in
+                "$KEEP"|VERSION.json)
+                  echo "保留: $A_NAME"
+                  ;;
+                hanyuxin-panel-*.apk)
+                  C=$(curl -sS -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/$REL_ID/assets/$A_ID") || C="ERR"
+                  if [ "$C" = "200" ] || [ "$C" = "204" ]; then
+                    echo "🗑️ 已删旧版: $A_NAME (id=$A_ID)"
+                    DELETED=$((DELETED+1))
+                  else
+                    echo "⚠️ 删除失败(HTTP:$C): $A_NAME (id=$A_ID)，跳过"
+                  fi
+                  ;;
+                *)
+                  echo "保留: $A_NAME"
+                  ;;
+              esac
+            done < /tmp/assets.tsv
+            echo "✅ 清理完成：删除 $DELETED 个旧 APK 附件，仅保留最新版 $KEEP"
