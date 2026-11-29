@@ -303,7 +303,7 @@ func TestApplyDockerMirror(t *testing.T) {
 }
 
 func TestApplyGitHubMirror(t *testing.T) {
-	u := "https://github.com/caddyserver/caddy/releases/download/v2.8.4/caddy_2.8.4_linux_amd64.tar.gz"
+	u := "https://github.com/fatedier/frp/releases/download/v0.61.1/frp_0.61.1_linux_amd64.tar.gz"
 	want := "https://ghfast.top/" + u
 	if got := applyGitHubMirror(u, "https://ghfast.top/"); got != want {
 		t.Errorf("applyGitHubMirror = %q, want %q", got, want)
@@ -462,7 +462,7 @@ func TestCrossPlatformVersionParsers(t *testing.T) {
 }
 
 func TestSoftwareStoreVersionContracts(t *testing.T) {
-	want := []string{"nginx-pkg", "mysql", "mariadb", "redis-pkg", "postgresql-pkg", "memcached-pkg", "caddy", "minio", "node_exporter", "frps"}
+	want := []string{"nginx-pkg", "mysql", "mariadb", "redis-pkg", "postgresql-pkg", "minio", "frps"}
 	for _, key := range want {
 		var got *Template
 		for i := range templates {

@@ -41,23 +41,27 @@
           </header>
           <div class="ops-panel__body">
             <div class="ops-card-grid" v-if="filteredTemplates.length">
-              <article v-for="t in filteredTemplates" :key="t.key" class="store-card">
-                <div class="store-card__head">
+              <article v-for="t in filteredTemplates" :key="t.key" class="store-card store-card--market">
+                <div class="store-card__top">
                   <span class="store-card__avatar" :class="{ 'store-card__avatar--local': t.source === 'local' }">{{ t.icon || (t.name || '?').slice(0, 1) }}</span>
-                  <div class="store-card__title">
-                    <b class="wm-truncate">{{ t.name }}</b>
-                    <span v-if="t.version" class="store-card__ver">v{{ t.version }}</span>
-                  </div>
+                  <span class="store-card__badge" :class="{
+                    'store-card__badge--builtin': t.source === 'builtin',
+                    'store-card__badge--local': t.source === 'local',
+                    'store-card__badge--remote': t.source !== 'builtin' && t.source !== 'local'
+                  }">{{ sourceLabel(t) }}</span>
                 </div>
-                <p class="store-card__desc">{{ t.desc || '（暂无描述）' }}</p>
+                <div class="store-card__title">
+                  <b class="wm-truncate">{{ t.name }}</b>
+                  <span v-if="t.version" class="store-card__ver">v{{ t.version }}</span>
+                </div>
                 <div class="store-card__tags">
                   <WmStatusPill :label="kindLabel(t.kind)" :tone="t.kind === 'package' ? 'success' : t.kind === 'native' ? 'warning' : 'info'" :dot="false" outline />
-                  <WmStatusPill :label="sourceLabel(t)" :tone="t.source === 'builtin' ? 'success' : t.source === 'local' ? 'warning' : 'processing'" :dot="false" outline />
                   <WmStatusPill v-if="t.category" :label="t.category" tone="neutral" :dot="false" outline />
                 </div>
+                <p class="store-card__desc">{{ t.desc || '（暂无描述）' }}</p>
                 <div class="store-card__foot">
-                  <a-button type="primary" size="small" @click="openInstall(t)">安装</a-button>
-                  <a-button v-if="t.source === 'local'" size="small" @click="editScript(String(t.key).replace('custom:', ''))">编辑</a-button>
+                  <div class="store-card__install"><a-button type="primary" block @click="openInstall(t)">安装</a-button></div>
+                  <a-button v-if="t.source === 'local'" @click="editScript(String(t.key).replace('custom:', ''))">编辑</a-button>
                 </div>
               </article>
             </div>
@@ -162,7 +166,7 @@
           <header class="ops-panel__head">
             <div>
               <h3 class="ops-panel__title">GitHub 加速</h3>
-              <p class="ops-panel__desc">国内服务器直连 GitHub Release 下载常失败；配置 ghproxy 风格加速前缀后，安装 GitHub 类应用（caddy / node_exporter / frp / ddns-go 等）自动拼接加速。「自动」模式优先使用此处配置；留空 = 不启用，回退内置公共加速源。</p>
+              <p class="ops-panel__desc">国内服务器直连 GitHub Release 下载常失败；配置 ghproxy 风格加速前缀后，安装 GitHub 类应用（frp / MinIO 等）自动拼接加速。「自动」模式优先使用此处配置；留空 = 不启用，回退内置公共加速源。</p>
             </div>
           </header>
           <div class="ops-panel__body">
@@ -1181,6 +1185,65 @@ onMounted(() => loadAll())
 </script>
 
 <style scoped>
+/* 应用商店卡片：大图标 + 来源角标 + 标签上移 + 全宽安装按钮（仅应用商店 Tab） */
+.store-card--market .store-card__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.store-card--market .store-card__avatar {
+  width: 48px; height: 48px; flex: 0 0 48px;
+  font-size: 20px;
+}
+.store-card__badge {
+  display: inline-block;
+  max-width: 88px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.store-card__badge--builtin { background: var(--wm-primary-soft); color: var(--wm-success); }
+.store-card__badge--local { background: var(--wm-warning-soft); color: var(--wm-warning); }
+.store-card__badge--remote { background: var(--wm-info-soft); color: var(--wm-info); }
+.store-card--market .store-card__title {
+  flex: none;
+  margin-top: 12px;
+}
+.store-card--market .store-card__title b {
+  font-size: 15px;
+  max-width: 100%;
+}
+.store-card--market .store-card__tags {
+  margin: 8px 0 0;
+  min-height: 22px;
+}
+.store-card--market .store-card__desc {
+  flex: 0 0 auto;
+  min-height: 0;
+  margin: 8px 0 0;
+  line-height: 1.6;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.store-card--market .store-card__foot {
+  margin-top: auto;
+  padding-top: 16px;
+  border-top: 0;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+}
+.store-card__install { flex: 1 1 0; min-width: 0; }
+.store-card__install :deep(.ant-btn) { width: 100%; }
+
 .login-sec {
   display: flex;
   flex-direction: column;

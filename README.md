@@ -74,7 +74,7 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/install.sh | b
 | ⚡ CDN 加速 | 对接恒枢云 SCDN 开放 API：建站时一键开通 CDN 站点；证书签发与续期后自动上传到边缘；回源地址严格取 IPv4；密钥加密存储，设置页 / 域名解析页 / 建站表单三处均可配置 |
 | 🗄 数据库 | MySQL / PostgreSQL 建库、建用户、授权；MySQL / MariaDB 一键安装与卸载、root 认证自动修复；dump 备份 / 恢复 / 下载 |
 | 🧩 运行时管理 | PHP / Python / Node 多版本独立安装、切换默认版本、卸载；PHP 走发行版仓库装 FPM 并自动 `pm=ondemand` 轻量调优 |
-| 🛒 软件商店 | 三类交付：**容器编排模板**（19 个，WordPress、Halo、Flarum、Discuz!、Vaultwarden、Uptime Kuma、Grafana、Portainer 等，参数表单化一键部署）、**原生二进制**（Caddy、MinIO、node_exporter、FRP、ReTunnel，全版本可选）、**系统包**（Nginx、MySQL、MariaDB、Redis、PostgreSQL、Memcached，系统源 + 官方仓库多版本，经镜像站下载）。另有脚本应用仓库（官方仓库在 `jiaoben` 分支，默认接入、自动同步：启动 / 每 30 分钟条件刷新 / 打开商店即检查更新，清单更新后自动生成本地安装目录）；自定义脚本包可上传或从仓库直链拉取，支持登录信息回显与安装后放行端口；系统软件源一键换国内镜像（换前探测，可恢复） |
+| 🛒 软件商店 | 三类交付：**容器编排模板**（19 个，WordPress、Halo、Flarum、Discuz!、Vaultwarden、Uptime Kuma、Grafana、Portainer 等，参数表单化一键部署）、**原生二进制**（MinIO、FRP、ReTunnel，全版本可选）、**系统包**（Nginx、MySQL、MariaDB、Redis、PostgreSQL，系统源 + 官方仓库多版本，经镜像站下载）。另有脚本应用仓库（官方仓库在 `jiaoben` 分支，默认接入、自动同步：启动 / 每 30 分钟条件刷新 / 打开商店即检查更新，清单更新后自动生成本地安装目录）；自定义脚本包可上传或从仓库直链拉取，支持登录信息回显与安装后放行端口；系统软件源一键换国内镜像（换前探测，可恢复） |
 | 🐳 Docker | 应用 / 总览 / 容器 / 镜像 / Compose / 网络 / 存储卷 / 仓库 / 设置 9 个页签；Docker 一键安装；容器详情抽屉（实时监控、日志、数据卷、反向代理、Web 终端）；Compose 检查更新、资源限额、数据备份恢复、拓扑与更新历史 |
 | 🖥 终端 | 多标签本机 Shell / SSH / 容器内终端；SSH 主机收藏（密码或私钥，凭据 AES-GCM 加密）；多款配色主题；空闲自动断开；操作全程审计 |
 

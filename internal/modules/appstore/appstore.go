@@ -1219,66 +1219,6 @@ volumes:
 		},
 	},
 	{
-		Key: "memcached-pkg", Name: "Memcached", DefaultVersion: "distro", Desc: "内存缓存（经系统镜像源安装）", Kind: "package",
-		Params: []Param{},
-		VersionList: func() ([]AppVersion, error) {
-			return memcachedVersions(), nil
-		},
-		Pkg: func(distro string) ([]string, string, error) {
-			return []string{"memcached"}, "memcached", nil
-		},
-		PkgInstallVer: func(ver, distro, srcID string) (pre []string, pkgs []string, post []string, unit string, note string, err error) {
-			if distro != "apt" {
-				return nil, []string{"memcached"}, nil, "memcached", "发行版源（dnf/yum 暂不锁定历史包版本）", nil
-			}
-			if !aptVersionAvailable("memcached", ver) {
-				return nil, nil, nil, "", "", fmt.Errorf("Memcached %s 不在当前 apt 软件包索引中，请先刷新版本列表", ver)
-			}
-			pkgs = []string{"memcached=" + ver}
-			unit = "memcached"
-			note = "Memcached " + ver + "（发行版源）"
-			if msrc, ok := aptMirrorSource(srcID); ok {
-				note += " → " + msrc.Name
-			} else if srcID == "official" || srcID == "" || srcID == "auto" {
-				note += " → 官方源"
-			}
-			return nil, pkgs, nil, unit, note, nil
-		},
-	},
-	{
-		Key: "caddy", Name: "Caddy", DefaultVersion: "2.8.4", Desc: "Web 服务器，自动 HTTPS（原生，GitHub 全版本可选）", Kind: "native",
-		Params: []Param{{Key: "port", Label: "HTTP 端口", Def: "2015", Required: true}},
-		VersionList: func() ([]AppVersion, error) {
-			return ghVerList("caddyserver/caddy"), nil
-		},
-		NativeVersionURL: func(ver, goarch string) (string, error) {
-			return fmt.Sprintf("https://github.com/caddyserver/caddy/releases/download/v%s/caddy_%s_linux_%s.tar.gz", ver, ver, goarch), nil
-		},
-		Native: &NativeSpec{
-			URLs: map[string]string{
-				"amd64": "https://github.com/caddyserver/caddy/releases/download/v2.8.4/caddy_2.8.4_linux_amd64.tar.gz",
-				"arm64": "https://github.com/caddyserver/caddy/releases/download/v2.8.4/caddy_2.8.4_linux_arm64.tar.gz",
-			},
-			Archive: true, InArchive: "caddy", Binary: "caddy",
-			Dirs: []string{"www"},
-			Args: func(p map[string]string) []string { return []string{"run", "--config", "Caddyfile"} },
-			Files: func(name string, p map[string]string) map[string]string {
-				port, _ := portOf(p, "port", "2015")
-				return map[string]string{
-					"Caddyfile": fmt.Sprintf(`{
-	admin off
-}
-
-:%s {
-	root * ./www
-	file_server
-}
-`, port),
-				}
-			},
-		},
-	},
-	{
 		Key: "minio", Name: "MinIO", DefaultVersion: "latest", Desc: "S3 兼容对象存储（原生，RELEASE 版）", Kind: "native",
 		Params: []Param{
 			{Key: "port", Label: "API 端口", Def: "9000", Required: true},
@@ -1321,27 +1261,6 @@ volumes:
 				api, _ := portOf(p, "port", "9000")
 				console, _ := portOf(p, "console_port", "9001")
 				return []string{"server", "./data", "--address", ":" + api, "--console-address", ":" + console}
-			},
-		},
-	},
-	{
-		Key: "node_exporter", Name: "node_exporter", DefaultVersion: "1.8.2", Desc: "Prometheus 主机指标采集（原生，GitHub 全版本可选）", Kind: "native",
-		Params: []Param{{Key: "port", Label: "监听端口", Def: "9100", Required: true}},
-		VersionList: func() ([]AppVersion, error) {
-			return ghVerList("prometheus/node_exporter"), nil
-		},
-		NativeVersionURL: func(ver, goarch string) (string, error) {
-			return fmt.Sprintf("https://github.com/prometheus/node_exporter/releases/download/v%s/node_exporter-%s.linux-%s.tar.gz", ver, ver, goarch), nil
-		},
-		Native: &NativeSpec{
-			URLs: map[string]string{
-				"amd64": "https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.linux-amd64.tar.gz",
-				"arm64": "https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.linux-arm64.tar.gz",
-			},
-			Archive: true, InArchive: "node_exporter-{ver}.linux-{arch}/node_exporter", Binary: "node_exporter",
-			Args: func(p map[string]string) []string {
-				port, _ := portOf(p, "port", "9100")
-				return []string{"--web.listen-address", ":" + port}
 			},
 		},
 	},
@@ -2751,7 +2670,6 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 	}
 	var pkgs []string
 	var srcNote string
-	useAptMirror := false
 	if version != "" && version != "distro" {
 		// 版本路由：系统镜像源内的版本 → pin 系统源；不在系统源 → 官方仓库版本走镜像站定向安装
 		inSystem := false
@@ -2786,7 +2704,6 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 			}
 			pkgs, unit = pk, u
 			srcNote = note
-			useAptMirror = tpl.Key == "memcached-pkg" && distro == "apt"
 			defer func() {
 				for _, cmd := range post {
 					_, _, _ = execx.RunShell("appstore:pkg", 10*time.Minute, cmd)
@@ -2805,14 +2722,7 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 	switch distro {
 	case "apt":
 		aptBase := "systemctl stop unattended-upgrades || true; DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y " + strings.Join(pkgs, " ") + "; rc=$?; systemctl start unattended-upgrades || true; exit $rc"
-		if useAptMirror {
-			msrc, ok := aptMirrorSource("auto")
-			if ok {
-				installCmd = aptMirrorInstallShell(msrc, pkgs)
-			} else {
-				installCmd = aptBase
-			}
-		} else if strings.HasPrefix(srcNote, "mirror:") {
+		if strings.HasPrefix(srcNote, "mirror:") {
 			msrc, _ := aptMirrorSource("auto")
 			installCmd = aptMirrorInstallShell(msrc, pkgs)
 		} else {
@@ -3468,25 +3378,6 @@ func aptVersionAvailable(pkg, version string) bool {
 		}
 	}
 	return false
-}
-
-// memcachedVersions 返回当前发行版 apt 索引中可锁定安装的 Memcached 版本。
-func memcachedVersions() []AppVersion {
-	out := []AppVersion{{Version: "distro", Note: "发行版最新"}}
-	if detectPkgManager() == "apt" {
-		raw, _, err := execx.Run("appstore", 20*time.Second, "apt-cache", "madison", "memcached")
-		if err == nil {
-			for _, v := range parseAptMadisonVersions(raw) {
-				out = append(out, AppVersion{Version: v, Note: "发行版精确包版本"})
-			}
-		}
-	}
-	if len(out) == 1 {
-		for _, v := range githubVersionList("memcached/memcached") {
-			out = append(out, AppVersion{Version: v, Note: "Memcached 官方发布版本"})
-		}
-	}
-	return out
 }
 
 func redisArchiveVersions() []string {
