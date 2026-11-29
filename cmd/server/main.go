@@ -269,6 +269,8 @@ func main() {
 // referer 泄露与脚本注入面（CSP）。script-src 需 'unsafe-inline'：index.html 的
 // 主题预载内联脚本（防暗色模式首屏闪烁）hash 随构建变化，无法用固定 hash/nonce
 // 白名单——脚本注入面由 connect-src/base-uri/object-src/frame-ancestors 收紧兜底。
+// style-src/font-src 白名单 Google Fonts（动森圆体字）；img-src 放行任意 https
+// 图片（管理员可配外链背景图——仅图片面，脚本注入不受影响）。
 // HSTS 仅在 TLS 启用时下发（关闭 TLS 时下发会导致 HTTP 访问被浏览器强制跳转）。
 func securityHeaders(tlsEnabled bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -277,8 +279,9 @@ func securityHeaders(tlsEnabled bool) gin.HandlerFunc {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy",
-			"default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; "+
-				"style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
+			"default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob: https:; "+
+				"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "+
+				"frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
 		if tlsEnabled {
 			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
