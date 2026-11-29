@@ -12,71 +12,73 @@
    ========================================================================= */
 
 :root {
-  --wm-primary: #0d9488;
-  --wm-primary-hover: #0f766e;
-  --wm-primary-active: #115e59;
-  --wm-primary-soft: #d3f4ee;
-  --wm-primary-line: #99f6e4;
-  --wm-primary-ring: rgba(13, 148, 136, 0.15);
+  /* Animal Crossing 主题：奶油圆角卡 · 草地底 · 无硬描边软投影 · 圆体字 */
+  --wm-primary: #6fbf5a;
+  --wm-primary-hover: #5aa846;
+  --wm-primary-active: #4f9440;
+  --wm-primary-soft: #e2f5d5;
+  --wm-primary-line: #bfe3ac;
+  --wm-primary-ring: rgba(111, 191, 90, 0.22);
   --wm-primary-contrast: #ffffff;
-  --wm-accent: #0d9488;
-  --wm-accent-soft: #d3f4ee;
+  --wm-accent: #3a97b5;
+  --wm-accent-soft: #dcf2fa;
 
-  --wm-ground: #f4f6f9;
-  --wm-surface: #ffffff;
-  --wm-surface-2: #f7f9fc;
-  --wm-surface-3: #edf1f6;
-  --wm-ink: #17212f;
-  --wm-ink-2: #55647a;
-  --wm-ink-3: #8fa0b3;
-  --wm-line: #e6ebf1;
-  --wm-line-strong: #d6dee8;
+  --wm-ground: #8fcb68;
+  --wm-surface: #fffbef;
+  --wm-surface-2: #fbf2d7;
+  --wm-surface-3: #f3e8c8;
+  --wm-ink: #6b5940;
+  --wm-ink-2: #8a7658;
+  --wm-ink-3: #b0a184;
+  --wm-line: #ecdcbc;
+  --wm-line-strong: #d9c9a3;
 
-  /* 侧栏：品牌深色（亮色主题下同样成立） */
-  --wm-sider: #0c1a29;
-  --wm-sider-bg: linear-gradient(180deg, #0c1a29 0%, #0d2132 100%);
-  --wm-sider-ink: #ecf2fa;
-  --wm-sider-ink-2: #a7b7cb;
-  --wm-sider-ink-3: #64809b;
-  --wm-sider-line: rgba(255, 255, 255, 0.08);
-  --wm-sider-hover: rgba(255, 255, 255, 0.07);
-  --wm-sider-active: rgba(45, 212, 191, 0.16);
-  --wm-sider-active-ink: #6ee9db;
-  --wm-sider-active-line: rgba(45, 212, 191, 0.38);
+  /* 侧栏：奶油木质 */
+  --wm-sider: #fffbef;
+  --wm-sider-bg: linear-gradient(180deg, #fffbef 0%, #fbf2d7 100%);
+  --wm-sider-ink: #6b5940;
+  --wm-sider-ink-2: #8a7658;
+  --wm-sider-ink-3: #b0a184;
+  --wm-sider-line: rgba(122, 101, 71, 0.14);
+  --wm-sider-hover: rgba(122, 101, 71, 0.08);
+  --wm-sider-active: #6fbf5a;
+  --wm-sider-active-ink: #ffffff;
+  --wm-sider-active-line: transparent;
 
-  --wm-success: #16a34a;
-  --wm-success-soft: #ecf9f0;
-  --wm-warning: #d97706;
-  --wm-warning-soft: #fdf6e7;
-  --wm-danger: #dc2626;
-  --wm-danger-soft: #fdeeee;
-  --wm-info: #0d9488;
-  --wm-info-soft: #e8f7f5;
-  --wm-neutral: #55647a;
-  --wm-neutral-soft: #f0f3f7;
+  --wm-success: #4f9440;
+  --wm-success-soft: #e2f5d5;
+  --wm-warning: #d1802a;
+  --wm-warning-soft: #fdf0d8;
+  --wm-danger: #d16878;
+  --wm-danger-soft: #fde4e8;
+  --wm-info: #3a97b5;
+  --wm-info-soft: #dcf2fa;
+  --wm-neutral: #8a7658;
+  --wm-neutral-soft: #fbf2d7;
 
-  --wm-r-sm: 6px;
-  --wm-r-md: 9px;
-  --wm-r-lg: 14px;
-  --wm-r-xl: 18px;
+  --wm-r-sm: 10px;
+  --wm-r-md: 16px;
+  --wm-r-lg: 20px;
+  --wm-r-xl: 24px;
   --wm-s1: 4px; --wm-s2: 8px; --wm-s3: 12px; --wm-s4: 16px;
   --wm-s5: 20px; --wm-s6: 24px; --wm-s8: 32px; --wm-s12: 48px;
 
-  --wm-shadow-1: 0 1px 2px rgba(16, 24, 40, 0.05);
-  --wm-shadow-2: 0 6px 16px -4px rgba(16, 24, 40, 0.1), 0 2px 5px -2px rgba(16, 24, 40, 0.05);
-  --wm-shadow-3: 0 16px 32px -8px rgba(16, 24, 40, 0.16), 0 4px 10px -4px rgba(16, 24, 40, 0.06);
+  /* 动森签名：无描边硬偏移投影 */
+  --wm-shadow-1: 0 3px 0 rgba(122, 101, 71, 0.16);
+  --wm-shadow-2: 0 5px 0 rgba(122, 101, 71, 0.2), 0 10px 16px rgba(70, 100, 40, 0.12);
+  --wm-shadow-3: 0 8px 0 rgba(122, 101, 71, 0.22), 0 16px 28px rgba(70, 100, 40, 0.18);
 
-  /* 彩色模块色板：菜单/卡片图标体系（soft 半透明底，双主题通用） */
-  --wm-p-blue: #3b82f6;   --wm-p-blue-soft: rgba(59, 130, 246, 0.14);
-  --wm-p-green: #22c55e;  --wm-p-green-soft: rgba(34, 197, 94, 0.14);
-  --wm-p-orange: #f59e0b; --wm-p-orange-soft: rgba(245, 158, 11, 0.15);
-  --wm-p-violet: #8b5cf6; --wm-p-violet-soft: rgba(139, 92, 246, 0.14);
-  --wm-p-cyan: #06b6d4;   --wm-p-cyan-soft: rgba(6, 182, 212, 0.14);
-  --wm-p-red: #ef4444;    --wm-p-red-soft: rgba(239, 68, 68, 0.13);
-  --wm-p-amber: #d97706;  --wm-p-amber-soft: rgba(217, 119, 6, 0.15);
-  --wm-p-pink: #ec4899;   --wm-p-pink-soft: rgba(236, 72, 153, 0.14);
-  --wm-p-indigo: #6366f1; --wm-p-indigo-soft: rgba(99, 102, 241, 0.14);
-  --wm-p-teal: #14b8a6;   --wm-p-teal-soft: rgba(20, 184, 166, 0.14);
+  /* 彩色模块色板：动森暖色调（soft 半透明底，双主题通用） */
+  --wm-p-blue: #3a97b5;   --wm-p-blue-soft: rgba(58, 151, 181, 0.16);
+  --wm-p-green: #4f9440;  --wm-p-green-soft: rgba(111, 191, 90, 0.18);
+  --wm-p-orange: #d1802a; --wm-p-orange-soft: rgba(245, 167, 66, 0.2);
+  --wm-p-violet: #9b7fc2; --wm-p-violet-soft: rgba(155, 127, 194, 0.16);
+  --wm-p-cyan: #2aa5c9;   --wm-p-cyan-soft: rgba(42, 165, 201, 0.16);
+  --wm-p-red: #d16878;    --wm-p-red-soft: rgba(242, 144, 158, 0.16);
+  --wm-p-amber: #c1841f;  --wm-p-amber-soft: rgba(255, 212, 94, 0.22);
+  --wm-p-pink: #d16878;   --wm-p-pink-soft: rgba(242, 144, 158, 0.16);
+  --wm-p-indigo: #7f8ac2; --wm-p-indigo-soft: rgba(127, 138, 194, 0.16);
+  --wm-p-teal: #4aa88a;   --wm-p-teal-soft: rgba(74, 168, 138, 0.16);
 
   --wm-dur-fast: 160ms;
   --wm-ease: cubic-bezier(0.4, 0, 0.2, 1);
@@ -85,54 +87,55 @@
   --wm-topbar-h: 56px;
   --wm-content-max: 1440px;
 
-  --wm-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --wm-font-sans: "M PLUS Rounded 1c", "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --wm-font-mono: "SFMono-Regular", "Cascadia Code", Consolas, "Liberation Mono", Menlo, monospace;
-  --wm-code-bg: #0d1526;
+  --wm-code-bg: #4a3d2c;
 }
 
 html.dark {
-  --wm-primary: #2dd4bf;
-  --wm-primary-hover: #5eead4;
-  --wm-primary-active: #14b8a6;
-  --wm-primary-soft: rgba(45, 212, 191, 0.13);
-  --wm-primary-line: rgba(45, 212, 191, 0.35);
-  --wm-primary-ring: rgba(45, 212, 191, 0.18);
-  --wm-primary-contrast: #04211d;
-  --wm-accent: #2dd4bf;
-  --wm-accent-soft: rgba(45, 212, 191, 0.13);
+  /* 夜晚岛屿：深苔绿 + 奶油文字 */
+  --wm-primary: #9ad985;
+  --wm-primary-hover: #b3e69c;
+  --wm-primary-active: #7bc75f;
+  --wm-primary-soft: rgba(154, 216, 133, 0.14);
+  --wm-primary-line: rgba(154, 216, 133, 0.4);
+  --wm-primary-ring: rgba(154, 216, 133, 0.2);
+  --wm-primary-contrast: #1d2b12;
+  --wm-accent: #95dcef;
+  --wm-accent-soft: rgba(149, 220, 239, 0.12);
 
-  --wm-ground: #0b0f17;
-  --wm-surface: #121926;
-  --wm-surface-2: #18202f;
-  --wm-surface-3: #212b3d;
-  --wm-ink: #e9eef6;
-  --wm-ink-2: #9dabc1;
-  --wm-ink-3: #67788f;
-  --wm-line: #222c3e;
-  --wm-line-strong: #2e3a51;
+  --wm-ground: #131c0d;
+  --wm-surface: #1f2b16;
+  --wm-surface-2: #26341b;
+  --wm-surface-3: #2f4021;
+  --wm-ink: #f2ecd9;
+  --wm-ink-2: #c9bd9d;
+  --wm-ink-3: #8d8468;
+  --wm-line: rgba(232, 217, 176, 0.14);
+  --wm-line-strong: rgba(232, 217, 176, 0.24);
 
-  --wm-sider: #0a0f1a;
-  --wm-sider-bg: linear-gradient(180deg, #0a0f1a 0%, #0c1725 100%);
-  --wm-sider-ink: #e9eef6;
-  --wm-sider-ink-2: #9dabc1;
-  --wm-sider-ink-3: #5d7189;
-  --wm-sider-line: rgba(255, 255, 255, 0.06);
-  --wm-sider-hover: rgba(255, 255, 255, 0.055);
-  --wm-sider-active: rgba(45, 212, 191, 0.14);
-  --wm-sider-active-ink: #5eead4;
-  --wm-sider-active-line: rgba(45, 212, 191, 0.35);
+  --wm-sider: #18220f;
+  --wm-sider-bg: linear-gradient(180deg, #18220f 0%, #141d0d 100%);
+  --wm-sider-ink: #f2ecd9;
+  --wm-sider-ink-2: #c9bd9d;
+  --wm-sider-ink-3: #8d8468;
+  --wm-sider-line: rgba(232, 217, 176, 0.1);
+  --wm-sider-hover: rgba(232, 217, 176, 0.08);
+  --wm-sider-active: #5aa846;
+  --wm-sider-active-ink: #ffffff;
+  --wm-sider-active-line: transparent;
 
-  --wm-success: #34d399; --wm-success-soft: rgba(52, 211, 153, 0.1);
-  --wm-warning: #fbbf24; --wm-warning-soft: rgba(251, 191, 36, 0.1);
-  --wm-danger: #f87171; --wm-danger-soft: rgba(248, 113, 113, 0.1);
-  --wm-info: #2dd4bf; --wm-info-soft: rgba(45, 212, 191, 0.1);
-  --wm-neutral: #9dabc1;
-  --wm-neutral-soft: #18202f;
-  --wm-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --wm-shadow-2: 0 6px 16px -4px rgba(0, 0, 0, 0.5);
-  --wm-shadow-3: 0 16px 32px -8px rgba(0, 0, 0, 0.6);
-  --wm-code-bg: #0a0f1c;
+  --wm-success: #9ad985; --wm-success-soft: rgba(154, 216, 133, 0.12);
+  --wm-warning: #ffc97e; --wm-warning-soft: rgba(255, 201, 126, 0.12);
+  --wm-danger: #ffbcc6; --wm-danger-soft: rgba(242, 144, 158, 0.14);
+  --wm-info: #95dcef; --wm-info-soft: rgba(149, 220, 239, 0.12);
+  --wm-neutral: #c9bd9d;
+  --wm-neutral-soft: #26341b;
+  --wm-shadow-1: 0 3px 0 rgba(0, 0, 0, 0.35);
+  --wm-shadow-2: 0 5px 0 rgba(0, 0, 0, 0.4), 0 10px 16px rgba(0, 0, 0, 0.3);
+  --wm-shadow-3: 0 8px 0 rgba(0, 0, 0, 0.45), 0 16px 28px rgba(0, 0, 0, 0.4);
+  --wm-code-bg: #10190b;
   color-scheme: dark;
 }
 
@@ -142,11 +145,27 @@ html, body, #app { height: 100%; margin: 0; padding: 0; }
 body {
   font-family: var(--wm-font-sans);
   font-size: 14px;
+  font-weight: 600;
   line-height: 1.5715;
   color: var(--wm-ink);
-  background: var(--wm-ground);
+  background: linear-gradient(180deg, #a9d97c 0%, #8fcb68 46%, #7bbd58 100%);
+  background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
 }
+/* 草地波点（亮色） */
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: .5;
+  background:
+    radial-gradient(circle 26px at 12% 18%, rgba(255, 255, 255, 0.14) 0 26px, transparent 27px),
+    radial-gradient(circle 20px at 78% 9%, rgba(255, 255, 255, 0.12) 0 20px, transparent 21px),
+    radial-gradient(circle 30px at 90% 62%, rgba(255, 255, 255, 0.1) 0 30px, transparent 31px),
+    radial-gradient(circle 22px at 6% 76%, rgba(255, 255, 255, 0.12) 0 22px, transparent 23px),
+    radial-gradient(circle 18px at 46% 40%, rgba(255, 255, 255, 0.09) 0 18px, transparent 19px),
+    radial-gradient(circle 24px at 62% 88%, rgba(255, 255, 255, 0.11) 0 24px, transparent 25px);
+}
+#app { position: relative; z-index: 1; }
+html.dark body { background: linear-gradient(180deg, #1a2712 0%, #16210f 46%, #111a0b 100%); }
+html.dark body::before { opacity: .25; }
 h1, h2, h3, h4, p { margin: 0; }
 a { color: inherit; text-decoration: none; }
 :focus-visible { outline: 2px solid var(--wm-primary); outline-offset: 2px; }
@@ -888,3 +907,156 @@ html.dark .dash-hero {
   .ant-table-wrapper .ant-table { overflow-x: auto; }
   .ant-form-item .ant-form-item-control { min-width: 0; }
 }
+
+/* ============================================================================
+   Animal Crossing 风格签名覆盖（ac- 视觉语言映射到 wm/antd 组件）
+   胶囊按钮按下下沉 · 奶油虚线分隔 · 绿头表格 · 叶旋 loading · 无硬描边
+   ============================================================================ */
+
+/* 按钮：胶囊 + 硬投影 + 按下下沉 */
+.ant-btn { border-radius: 999px; font-weight: 700; box-shadow: 0 3px 0 rgba(122, 101, 71, 0.18); transition: transform 90ms ease, box-shadow 90ms ease; }
+.ant-btn:not(.ant-btn-link):not(.ant-btn-text):active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(122, 101, 71, 0.18); }
+.ant-btn-primary { box-shadow: 0 3px 0 var(--wm-primary-active); }
+.ant-btn-primary:active { box-shadow: 0 1px 0 var(--wm-primary-active); }
+.ant-btn-link, .ant-btn-text, .ant-btn-color-danger.ant-btn-text { box-shadow: none; }
+html.dark .ant-btn:not(.ant-btn-link):not(.ant-btn-text) { box-shadow: 0 3px 0 rgba(0, 0, 0, 0.32); }
+
+/* 输入/选择：奶油底 + 聚焦绿光环（圆角由 antd token 提供） */
+.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-picker,
+.ant-select:not(.ant-select-customize-input) .ant-select-selector,
+.ant-input-number-group-wrapper, .ant-input-password {
+  background: var(--wm-surface);
+}
+.ant-input::placeholder, .ant-select-selection-placeholder { color: var(--wm-ink-3); }
+.ant-input:focus, .ant-input-affix-wrapper-focused, .ant-input-number-focused,
+.ant-select-focused:not(.ant-select-disabled):not(.ant-select-customize-input) .ant-select-selector {
+  box-shadow: 0 0 0 4px var(--wm-primary-ring) !important;
+  border-color: var(--wm-primary) !important;
+}
+
+/* 表格：绿色表头 + 虚线行分隔 + 斑马纹 */
+.wm-table-wrap .ant-table-thead > tr > th {
+  background: var(--wm-primary);
+  color: #fff;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+html.dark .wm-table-wrap .ant-table-thead > tr > th { background: var(--wm-sider-active); color: #fff; }
+.wm-table-wrap .ant-table-tbody > tr > td { border-bottom: 2px dashed var(--wm-line); }
+.wm-table-wrap .ant-table-tbody > tr:nth-child(even) > td { background: color-mix(in srgb, var(--wm-surface-2) 55%, transparent); }
+.wm-table-wrap .ant-table-tbody > tr:hover > td { background: color-mix(in srgb, var(--wm-primary) 12%, transparent) !important; }
+
+/* 虚线分隔（表单分组 / 卡片脚部 / 列表行） */
+.wm-form-sec { border-bottom: 2px dashed var(--wm-line); }
+.wm-section__foot { border-top: 2px dashed var(--wm-line); }
+.wm-section-block { border-top: 2px dashed var(--wm-line); }
+.ops-list-row { border-bottom: 2px dashed var(--wm-line); }
+
+/* 卡片：无硬描边 + 硬投影 */
+.wm-section, .wm-stat, .store-card, .mcp-step, .cfg { border: none; }
+.wm-section { box-shadow: var(--wm-shadow-2); }
+.wm-stat { box-shadow: var(--wm-shadow-1); }
+.wm-stat:hover { box-shadow: var(--wm-shadow-2); transform: translateY(-2px); transition: transform 120ms ease, box-shadow 120ms ease; }
+
+/* 药丸标签：ac-tag 式内嵌描边 */
+.wm-pill { border: none; box-shadow: inset 0 0 0 2px rgba(122, 101, 71, 0.14); font-weight: 700; }
+.wm-pill--success { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--wm-success) 40%, transparent); }
+.wm-pill--warning { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--wm-warning) 40%, transparent); }
+.wm-pill--danger { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--wm-danger) 40%, transparent); }
+.wm-pill--info { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--wm-info) 40%, transparent); }
+
+/* 通知：奶油虚线框 */
+.wm-notice { border: 2px dashed var(--wm-line-strong); border-radius: var(--wm-r-md); background: var(--wm-surface-2); }
+.wm-notice--success { border-color: color-mix(in srgb, var(--wm-success) 45%, transparent); background: var(--wm-success-soft); }
+.wm-notice--warning { border-color: color-mix(in srgb, var(--wm-warning) 45%, transparent); background: var(--wm-warning-soft); }
+.wm-notice--danger { border-color: color-mix(in srgb, var(--wm-danger) 45%, transparent); background: var(--wm-danger-soft); }
+.wm-notice--neutral { border-color: var(--wm-line-strong); background: var(--wm-surface-2); }
+
+/* 侧栏：奶油木质 + 绿色胶囊选中 */
+.wm-shell .wm-nav .ant-menu-item { border-radius: 999px; margin: 2px 12px; width: calc(100% - 24px); font-weight: 700; }
+.wm-shell .wm-nav .ant-menu-item-selected {
+  background: var(--wm-sider-active) !important;
+  color: var(--wm-sider-active-ink) !important;
+  box-shadow: 0 3px 0 var(--wm-primary-active);
+}
+.wm-shell .wm-nav .ant-menu-item-selected .anticon { color: var(--wm-sider-active-ink) !important; }
+.wm-sider__scroll::-webkit-scrollbar-thumb { background: rgba(122, 101, 71, 0.3); }
+html.dark .wm-sider__scroll::-webkit-scrollbar-thumb { background: rgba(232, 217, 176, 0.2); }
+
+/* 顶栏：奶油毛玻璃 */
+.wm-topbar { background: color-mix(in srgb, var(--wm-surface) 82%, transparent); backdrop-filter: blur(10px); border-bottom: 2px dashed var(--wm-line); }
+html.dark .wm-topbar { background: color-mix(in srgb, var(--wm-surface) 78%, transparent); }
+
+/* 弹窗/抽屉：奶油圆角 + 绿头抽屉 */
+.ant-modal-content { border-radius: var(--wm-r-lg); box-shadow: var(--wm-shadow-3); }
+.ant-drawer-content { border-radius: var(--wm-r-lg) 0 0 var(--wm-r-lg); overflow: hidden; }
+.ant-drawer-header { background: var(--wm-primary); border-bottom: none; }
+.ant-drawer-title { color: #fff; font-weight: 800; letter-spacing: 0.02em; }
+.ant-drawer-close { color: rgba(255, 255, 255, 0.85); }
+.ant-drawer-close:hover { color: #fff; }
+html.dark .ant-drawer-header { background: var(--wm-sider-active); }
+
+/* 下拉/浮层：奶油面板 */
+.ant-select-dropdown, .ant-dropdown-menu, .ant-picker-dropdown .ant-picker-panel-container {
+  border-radius: var(--wm-r-md);
+  box-shadow: var(--wm-shadow-3);
+}
+
+/* 开关/复选：绿色（antd token 已覆盖主色，此处统一圆角手感） */
+.ant-switch { min-width: 44px; }
+.ant-switch-inner { border-radius: 999px; }
+
+/* 加载：动森叶旋 */
+.wm-loading-spin {
+  width: 24px; height: 24px; border: none; border-radius: 50% 8px 50% 50%;
+  background: linear-gradient(135deg, #9ad985, #6fbf5a 70%);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.4), 0 3px 6px rgba(60, 90, 30, 0.3);
+  animation: wm-leafspin 1.4s ease-in-out infinite;
+}
+@keyframes wm-leafspin {
+  0% { transform: rotate(-45deg); }
+  50% { transform: rotate(135deg) scale(0.88); }
+  100% { transform: rotate(315deg); }
+}
+
+/* 代码块：深木色 */
+.wm-code, .pre-output, .term-box { border-radius: var(--wm-r-md); }
+.wm-code__bar { background: rgba(255, 253, 242, 0.08); color: #e3d3ab; }
+.wm-code__copy { border-color: rgba(255, 253, 242, 0.25); color: #f4ecd4; }
+
+/* 滚动条：木质棕 */
+::-webkit-scrollbar-thumb { background: rgba(122, 101, 71, 0.35); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(122, 101, 71, 0.5); }
+
+/* 登录页：草地 + 木牌 */
+.login-bg { background: linear-gradient(180deg, #a9d97c 0%, #8fcb68 46%, #7bbd58 100%); }
+.login-bg::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .5;
+  background:
+    radial-gradient(circle 26px at 12% 18%, rgba(255, 255, 255, 0.14) 0 26px, transparent 27px),
+    radial-gradient(circle 20px at 78% 9%, rgba(255, 255, 255, 0.12) 0 20px, transparent 21px),
+    radial-gradient(circle 30px at 90% 62%, rgba(255, 255, 255, 0.1) 0 30px, transparent 31px),
+    radial-gradient(circle 22px at 6% 76%, rgba(255, 255, 255, 0.12) 0 22px, transparent 23px);
+}
+html.dark .login-bg { background: linear-gradient(180deg, #1a2712 0%, #111a0b 100%); }
+.login-shell { border: none; box-shadow: var(--wm-shadow-3); }
+.login-aside { background: linear-gradient(158deg, #5d4c36 0%, #6b5940 55%, #7a6547 100%); }
+.login-aside::after { background: radial-gradient(closest-side, rgba(255, 212, 94, 0.16), transparent 72%); }
+.login-brand__mark { background: linear-gradient(135deg, #9ad985, #6fbf5a 70%); box-shadow: 0 3px 10px -2px rgba(111, 191, 90, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.3); }
+.login-facts .anticon { color: #ffd45e; }
+.login-submit { border-radius: 999px; font-weight: 800; }
+
+/* 仪表盘英雄条：奶油绿晕 */
+.dash-hero { border: none; box-shadow: var(--wm-shadow-2); }
+.dash-hero__pulse { border: none; box-shadow: var(--wm-shadow-1); }
+
+/* 分段器/页签：圆体加粗 */
+.ant-segmented { font-weight: 700; }
+.ant-tabs-tab { font-weight: 700; }
+.ant-tabs-ink-bar { background: var(--wm-primary); }
+
+/* 菜单分组标题：小树叶感 */
+.wm-shell .wm-nav .ant-menu-item-group-title { font-weight: 800; letter-spacing: 0.12em; }
+
+/* 移动端底栏：奶油 */
+html.dark .wm-mobilebar { background: var(--wm-surface); }
