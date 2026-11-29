@@ -48,7 +48,7 @@
           <a-descriptions-item label="当前背景">
             <WmStatusPill v-if="bgCfg.mode === 'upload'" label="已上传图片" tone="success" :dot="false" />
             <WmStatusPill v-else-if="bgCfg.mode === 'url'" label="外链图片" tone="info" :dot="false" />
-            <WmStatusPill v-else label="默认（奶油底渐变）" tone="neutral" :dot="false" />
+            <WmStatusPill v-else label="默认（岛屿插画）" tone="neutral" :dot="false" />
           </a-descriptions-item>
           <a-descriptions-item v-if="bgPreview" label="预览">
             <img :src="bgPreview" alt="背景预览" style="max-width: 260px; max-height: 130px; border-radius: 12px; display: block; box-shadow: var(--wm-shadow-1)" />
@@ -68,7 +68,7 @@
           </a-form-item>
         </a-form>
         <template #footer>
-          <a-button v-if="bgCfg.mode !== 'none'" danger :loading="bgSaving" :disabled="auth.role !== 'admin'" @click="clearBg">清除背景（恢复默认）</a-button>
+          <a-button v-if="bgCfg.mode !== 'none'" danger :loading="bgSaving" :disabled="auth.role !== 'admin'" @click="clearBg">清除背景（恢复默认插画）</a-button>
           <a-button size="small" @click="loadBg">刷新</a-button>
         </template>
       </WmSectionCard>
@@ -512,7 +512,7 @@ import AppBindDialog from '../components/AppBindDialog.vue'
 import api from '../api'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '../stores/auth'
-import { useBrand } from '../stores/brand'
+import { useBrand, DEFAULT_BG_URL } from '../stores/brand'
 
 const auth = useAuth()
 const brand = useBrand()
@@ -675,8 +675,8 @@ const bgSaving = ref(false)
 
 const bgPreview = computed(() => {
   if (bgCfg.value.mode === 'upload' && bgCfg.value.url) return `${bgCfg.value.url}?v=${encodeURIComponent(bgCfg.value.v || '')}`
-  if (bgCfg.value.mode === 'url') return bgCfg.value.url
-  return ''
+  if (bgCfg.value.mode === 'url' && bgCfg.value.url) return bgCfg.value.url
+  return DEFAULT_BG_URL
 })
 
 async function loadBg() {

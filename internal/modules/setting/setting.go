@@ -1124,10 +1124,18 @@ func (m *Module) bgSave(c2 bgCfg) (bgCfg, error) {
 	return c2, nil
 }
 
+// DefaultBgURL 默认全局背景（岛屿插画，语雀 CDN 直连）。
+const DefaultBgURL = "https://cdn.nlark.com/yuque/0/2026/png/40641646/1788437506091-42ed31de-86a9-4264-be1f-5bd9d5b12004.png"
+
 // BgPublic 匿名读取背景配置（登录页 / 布局壳应用；仍受安全入口防护）。
+// mode=none 时也回传默认插画 URL，前端统一按背景图渲染。
 func (m *Module) BgPublic(c *gin.Context) {
 	c2 := m.bgLoad()
-	core.OK(c, gin.H{"mode": c2.Mode, "url": c2.URL, "v": c2.V})
+	url := c2.URL
+	if c2.Mode == "none" {
+		url = DefaultBgURL
+	}
+	core.OK(c, gin.H{"mode": c2.Mode, "url": url, "v": c2.V})
 }
 
 // bgSet 配置外链背景图（仅 admin）。
