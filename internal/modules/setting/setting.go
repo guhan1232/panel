@@ -63,6 +63,9 @@ func (m *Module) Register(api gin.IRouter) {
 	// 自定义面板名称（admin 可改；brand 为匿名可读的公开端点，见 main.go）
 	g.GET("/name", m.panelNameGet)
 	g.POST("/name", m.panelNameSet)
+	g.POST("/bg", m.bgSet)
+	g.POST("/bg-upload", m.bgUpload)
+	g.DELETE("/bg", m.bgClear)
 }
 
 // RegisterTokenAdmin 开放 API Token 管理（与 MCP Token 相互独立，鉴权规则见 internal/auth/apitoken.go）。
@@ -1090,4 +1093,154 @@ func (m *Module) panelNameSet(c *gin.Context) {
 func (m *Module) BrandPublic(c *gin.Context) {
 	name := strings.TrimSpace(core.GetSetting(m.db, core.KPanelName))
 	core.OK(c, gin.H{"name": name, "version": core.Version})
+}
+
+// ---- 背景设置：mode=none(默认奶油底)|url(外链)|upload(面板上传)，登录页与内页共用 ----
+
+// bgCfg 背景配置（settings 表 ui_bg_json）；v=变更标记用于缓存穿透。
+type bgCfg struct {
+	Mode string `json:"mode"`
+	URL  string `json:"url"`
+	V    string `json:"v,omitempty"`
+}
+
+func (m *Module) bgLoad() bgCfg {
+	raw := core.GetSetting(m.db, core.KUiBg)
+	if raw == "" {
+		return bgCfg{Mode: "none"}
+	}
+	var c bgCfg
+	if json.Unmarshal([]byte(raw), &c) != nil {
+		return bgCfg{Mode: "none"}
+	}
+	return c
+}
+
+func (m *Module) bgSave(c2 bgCfg) (bgCfg, error) {
+	raw, _ := json.Marshal(c2)
+	if err := core.SetSetting(m.db, core.KUiBg, string(raw)); err != nil {
+		return c2, err
+	}
+	return c2, nil
+}
+
+// BgPublic 匿名读取背景配置（登录页 / 布局壳应用；仍受安全入口防护）。
+func (m *Module) BgPublic(c *gin.Context) {
+	c2 := m.bgLoad()
+	core.OK(c, gin.H{"mode": c2.Mode, "url": c2.URL, "v": c2.V})
+}
+
+// bgSet 配置外链背景图（仅 admin）。
+func (m *Module) bgSet(c *gin.Context) {
+	if c.GetString("role") != "admin" {
+		core.Err(c, 403, "仅管理员可修改背景")
+		return
+	}
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	url := strings.TrimSpace(req.URL)
+	if url == "" {
+		c2, err := m.bgSave(bgCfg{Mode: "none"})
+		if err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
+		core.OK(c, gin.H{"mode": c2.Mode})
+		return
+	}
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		core.Err(c, 400, "背景图地址需以 http(s):// 开头")
+		return
+	}
+	c2, err := m.bgSave(bgCfg{Mode: "url", URL: url, V: fmt.Sprintf("%d", time.Now().Unix())})
+	if err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	core.OK(c, gin.H{"mode": c2.Mode, "url": c2.URL})
+}
+
+// bgUpload 上传背景图（仅 admin）：存 data/bg/bg.<ext>（白名单 jpg/png/webp/gif，≤8MB）。
+func (m *Module) bgUpload(c *gin.Context) {
+	if c.GetString("role") != "admin" {
+		core.Err(c, 403, "仅管理员可修改背景")
+		return
+	}
+	fh, err := c.FormFile("file")
+	if err != nil {
+		core.Err(c, 400, "缺少文件")
+		return
+	}
+	if fh.Size > 8<<20 {
+		core.Err(c, 400, "图片不能超过 8MB")
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(fh.Filename))
+	if ext == ".jpeg" {
+		ext = ".jpg"
+	}
+	if ext != ".jpg" && ext != ".png" && ext != ".webp" && ext != ".gif" {
+		core.Err(c, 400, "仅支持 jpg / png / webp / gif")
+		return
+	}
+	dir := filepath.Join(m.cfg.DataDir, "bg")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	dst := filepath.Join(dir, "bg"+ext)
+	// 清掉旧的不同扩展名残留，只保留当前一份
+	if entries, rerr := os.ReadDir(dir); rerr == nil {
+		for _, e := range entries {
+			if !e.IsDir() && e.Name() != "bg"+ext {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	if err := c.SaveUploadedFile(fh, dst); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	_ = os.Chmod(dst, 0o644)
+	c2, err := m.bgSave(bgCfg{Mode: "upload", URL: "/api/setting/bg-file", V: fmt.Sprintf("%d", time.Now().Unix())})
+	if err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	core.OK(c, gin.H{"mode": c2.Mode, "url": c2.URL})
+}
+
+// bgClear 清除背景（恢复默认奶油底；仅 admin）。
+func (m *Module) bgClear(c *gin.Context) {
+	if c.GetString("role") != "admin" {
+		core.Err(c, 403, "仅管理员可修改背景")
+		return
+	}
+	if err := core.SetSetting(m.db, core.KUiBg, ""); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	core.OK(c, gin.H{"mode": "none"})
+}
+
+// BgFile 匿名提供上传的背景图（受安全入口防护；c.File 自带 Content-Type 推断）。
+func (m *Module) BgFile(c *gin.Context) {
+	dir := filepath.Join(m.cfg.DataDir, "bg")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "bg.") {
+			c.File(filepath.Join(dir, e.Name()))
+			return
+		}
+	}
+	c.Status(http.StatusNotFound)
 }

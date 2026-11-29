@@ -8,6 +8,21 @@ export const DEFAULT_PANEL_NAME = '寒语馨面板'
 const name = ref(localStorage.getItem('wm_panel_name') || DEFAULT_PANEL_NAME)
 const loaded = ref(false)
 
+// 应用全局背景：upload/url 写入 CSS 变量（body 与登录页共用），none 恢复默认奶油底。
+export function applyBg(cfg: any) {
+  const root = document.documentElement
+  const mode = cfg?.mode || 'none'
+  const url = String(cfg?.url || '')
+  if ((mode === 'upload' || mode === 'url') && url) {
+    const full = mode === 'upload' ? `${url}?v=${encodeURIComponent(cfg?.v || '')}` : url
+    root.style.setProperty('--wm-app-bg', `url("${full}")`)
+    root.classList.add('wm-has-bg')
+  } else {
+    root.style.removeProperty('--wm-app-bg')
+    root.classList.remove('wm-has-bg')
+  }
+}
+
 export function useBrand() {
   async function load() {
     try {
@@ -19,6 +34,12 @@ export function useBrand() {
     } catch {
       /* 网络异常时保留本地缓存值 */
     }
+    try {
+      const bg: any = await api.get('/setting/bg')
+      applyBg(bg)
+    } catch {
+      /* 背景配置读取失败保持现状 */
+    }
   }
-  return { name, loaded, load, DEFAULT_PANEL_NAME }
+  return { name, loaded, load, applyBg, DEFAULT_PANEL_NAME }
 }

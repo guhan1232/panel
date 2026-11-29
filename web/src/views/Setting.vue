@@ -43,6 +43,35 @@
           <a-button type="primary" :loading="savingPanelName" :disabled="auth.role !== 'admin'" @click="savePanelName">保存名称</a-button>
         </template>
       </WmSectionCard>
+      <WmSectionCard class="setting-card" title="背景设置" description="面板全局背景（登录页与内页共用）：上传图片或填外链地址，清除后恢复默认奶油底" :icon="SettingOutlined" :palette="{ color: 'var(--wm-p-amber)', soft: 'var(--wm-p-amber-soft)' }">
+        <a-descriptions :column="1" bordered size="small">
+          <a-descriptions-item label="当前背景">
+            <WmStatusPill v-if="bgCfg.mode === 'upload'" label="已上传图片" tone="success" :dot="false" />
+            <WmStatusPill v-else-if="bgCfg.mode === 'url'" label="外链图片" tone="info" :dot="false" />
+            <WmStatusPill v-else label="默认（奶油底渐变）" tone="neutral" :dot="false" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="bgPreview" label="预览">
+            <img :src="bgPreview" alt="背景预览" style="max-width: 260px; max-height: 130px; border-radius: 12px; display: block; box-shadow: var(--wm-shadow-1)" />
+          </a-descriptions-item>
+        </a-descriptions>
+        <a-form layout="vertical" style="max-width: 560px" class="wm-mt-4">
+          <a-form-item label="上传背景图（≤8MB，jpg/png/webp/gif）" style="margin-bottom: 12px">
+            <a-upload :show-upload-list="false" accept=".jpg,.jpeg,.png,.webp,.gif" :before-upload="pickBg">
+              <a-button :loading="bgUploading" :disabled="auth.role !== 'admin'">选择图片上传…</a-button>
+            </a-upload>
+          </a-form-item>
+          <a-form-item label="或填写图片外链地址" style="margin-bottom: 0">
+            <div style="display: flex; gap: 8px">
+              <a-input v-model:value="bgUrl" placeholder="https://…/background.jpg" style="flex: 1" :disabled="auth.role !== 'admin'" />
+              <a-button :loading="bgSaving" :disabled="auth.role !== 'admin'" @click="saveBgUrl">应用外链</a-button>
+            </div>
+          </a-form-item>
+        </a-form>
+        <template #footer>
+          <a-button v-if="bgCfg.mode !== 'none'" danger :loading="bgSaving" :disabled="auth.role !== 'admin'" @click="clearBg">清除背景（恢复默认）</a-button>
+          <a-button size="small" @click="loadBg">刷新</a-button>
+        </template>
+      </WmSectionCard>
       <WmSectionCard class="setting-card" title="账号信息" description="修改登录用户名；初始随机用户名建议尽快改为易记名称">
         <a-form layout="vertical" style="max-width: 440px">
           <a-form-item label="当前用户名"><span class="wm-mono"><b>{{ auth.username }}</b></span></a-form-item>
@@ -637,6 +666,54 @@ async function saveAppConfig() {
 
 // ---- 面板名称（自定义品牌名）----
 const panelNameForm = ref(brand.name.value)
+
+// ---- 背景设置（全局背景图：上传/外链/清除）----
+const bgCfg = ref<any>({ mode: 'none' })
+const bgUrl = ref('')
+const bgUploading = ref(false)
+const bgSaving = ref(false)
+
+const bgPreview = computed(() => {
+  if (bgCfg.value.mode === 'upload' && bgCfg.value.url) return `${bgCfg.value.url}?v=${encodeURIComponent(bgCfg.value.v || '')}`
+  if (bgCfg.value.mode === 'url') return bgCfg.value.url
+  return ''
+})
+
+async function loadBg() {
+  try { bgCfg.value = (await api.get('/setting/bg')) as any } catch { bgCfg.value = { mode: 'none' } }
+}
+
+function pickBg(f: File) {
+  bgUploading.value = true
+  const fd = new FormData()
+  fd.append('file', f)
+  api.post('/setting/bg-upload', fd, { timeout: 120000, headers: { 'Content-Type': 'multipart/form-data' } })
+    .then(() => { ElMessage.success('背景已更新'); return Promise.all([loadBg(), brand.load()]) })
+    .finally(() => { bgUploading.value = false })
+  return false
+}
+
+async function saveBgUrl() {
+  bgSaving.value = true
+  try {
+    await api.post('/setting/bg', { url: bgUrl.value.trim() })
+    ElMessage.success('背景已更新')
+    await Promise.all([loadBg(), brand.load()])
+  } finally { bgSaving.value = false }
+}
+
+async function clearBg() {
+  try {
+    await ElMessageBox.confirm('清除后恢复默认奶油底渐变，继续？', '清除背景', { type: 'warning' })
+  } catch { return }
+  bgSaving.value = true
+  try {
+    await api.delete('/setting/bg')
+    ElMessage.success('已恢复默认背景')
+    bgUrl.value = ''
+    await Promise.all([loadBg(), brand.load()])
+  } finally { bgSaving.value = false }
+}
 const savingPanelName = ref(false)
 
 async function savePanelName() {
@@ -1042,6 +1119,7 @@ onMounted(async () => {
   loadAppConfig()
   loadSysSrc()
   loadCdnStatus()
+  loadBg()
   if (auth.role === 'admin') loadTokens()
   checkUpgrade().catch(() => {})
   try {

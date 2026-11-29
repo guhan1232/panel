@@ -148,24 +148,14 @@ body {
   font-weight: 600;
   line-height: 1.5715;
   color: var(--wm-ink);
-  background: linear-gradient(180deg, #a9d97c 0%, #8fcb68 46%, #7bbd58 100%);
+  background: var(--wm-app-bg, linear-gradient(180deg, #f6f0dd 0%, #eae3cf 100%));
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
 }
-/* 草地波点（亮色） */
-body::before {
-  content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: .5;
-  background:
-    radial-gradient(circle 26px at 12% 18%, rgba(255, 255, 255, 0.14) 0 26px, transparent 27px),
-    radial-gradient(circle 20px at 78% 9%, rgba(255, 255, 255, 0.12) 0 20px, transparent 21px),
-    radial-gradient(circle 30px at 90% 62%, rgba(255, 255, 255, 0.1) 0 30px, transparent 31px),
-    radial-gradient(circle 22px at 6% 76%, rgba(255, 255, 255, 0.12) 0 22px, transparent 23px),
-    radial-gradient(circle 18px at 46% 40%, rgba(255, 255, 255, 0.09) 0 18px, transparent 19px),
-    radial-gradient(circle 24px at 62% 88%, rgba(255, 255, 255, 0.11) 0 24px, transparent 25px);
-}
 #app { position: relative; z-index: 1; }
-html.dark body { background: linear-gradient(180deg, #1a2712 0%, #16210f 46%, #111a0b 100%); }
-html.dark body::before { opacity: .25; }
+html.dark body { background: var(--wm-app-bg, linear-gradient(180deg, #191611 0%, #12100c 100%)); }
+/* 自定义背景图：铺满 + 禁用 attachment 视差问题 */
+html.wm-has-bg body { background-size: cover; background-position: center; }
 h1, h2, h3, h4, p { margin: 0; }
 a { color: inherit; text-decoration: none; }
 :focus-visible { outline: 2px solid var(--wm-primary); outline-offset: 2px; }
@@ -1028,17 +1018,10 @@ html.dark .ant-drawer-header { background: var(--wm-sider-active); }
 ::-webkit-scrollbar-thumb { background: rgba(122, 101, 71, 0.35); border-radius: 999px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(122, 101, 71, 0.5); }
 
-/* 登录页：草地 + 木牌 */
-.login-bg { background: linear-gradient(180deg, #a9d97c 0%, #8fcb68 46%, #7bbd58 100%); }
-.login-bg::before {
-  content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .5;
-  background:
-    radial-gradient(circle 26px at 12% 18%, rgba(255, 255, 255, 0.14) 0 26px, transparent 27px),
-    radial-gradient(circle 20px at 78% 9%, rgba(255, 255, 255, 0.12) 0 20px, transparent 21px),
-    radial-gradient(circle 30px at 90% 62%, rgba(255, 255, 255, 0.1) 0 30px, transparent 31px),
-    radial-gradient(circle 22px at 6% 76%, rgba(255, 255, 255, 0.12) 0 22px, transparent 23px);
-}
-html.dark .login-bg { background: linear-gradient(180deg, #1a2712 0%, #111a0b 100%); }
+/* 登录页：跟随全局背景（默认奶油底） + 木牌 */
+.login-bg { background: var(--wm-app-bg, linear-gradient(180deg, #f6f0dd 0%, #eae3cf 100%)); background-attachment: fixed; }
+html.wm-has-bg .login-bg { background-size: cover; background-position: center; }
+html.dark .login-bg { background: var(--wm-app-bg, linear-gradient(180deg, #191611 0%, #12100c 100%)); }
 .login-shell { border: none; box-shadow: var(--wm-shadow-3); }
 .login-aside { background: linear-gradient(158deg, #5d4c36 0%, #6b5940 55%, #7a6547 100%); }
 .login-aside::after { background: radial-gradient(closest-side, rgba(255, 212, 94, 0.16), transparent 72%); }

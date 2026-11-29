@@ -149,6 +149,9 @@ func main() {
 	settingMod.RegisterTokenAdmin(protectedAdmin)
 	// 面板品牌名：登录页/布局壳匿名可读（仍受安全入口防护）
 	api.GET("/setting/brand", settingMod.BrandPublic)
+	// 全局背景配置与背景图文件：登录页/内页共用，匿名可读（仍受安全入口防护）
+	api.GET("/setting/bg", settingMod.BgPublic)
+	api.GET("/setting/bg-file", settingMod.BgFile)
 	certMod.Register(protected)
 
 	// 域名解析（多云服务商解析账户/记录管理 + 网站自动解析）
