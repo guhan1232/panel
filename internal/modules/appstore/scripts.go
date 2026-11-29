@@ -25,14 +25,15 @@ var scriptNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,62}$`)
 
 // ScriptMeta 三方脚本包元数据（商店展示 + 参数表单声明）。
 type ScriptMeta struct {
-	Name     string  `json:"name"`     // 包 key（小写字母数字_-）
-	Title    string  `json:"title"`    // 显示名
+	Name     string  `json:"name"`  // 包 key（小写字母数字_-）
+	Title    string  `json:"title"` // 显示名
 	Desc     string  `json:"desc"`
 	Version  string  `json:"version"`
 	Category string  `json:"category"` // 分类（前端聚合筛选）
 	Icon     string  `json:"icon"`     // 图标（emoji/单字，可空）
 	Params   []Param `json:"params"`   // 参数声明（安装时表单）
 	Updated  string  `json:"updated"`
+	Managed  bool    `json:"managed,omitempty"` // 仓库源同步生成的托管包（本地脚本列表不重复展示）
 }
 
 func (m *Module) scriptsDir() string {
@@ -62,7 +63,7 @@ func readScriptMeta(dir, name string) ScriptMeta {
 
 // migrateLegacyScript 旧单文件 <name>.sh 迁移为目录式脚本包（一次性，成功后删除旧文件）。
 // 仅对有 meta.json 目录包冲突场景外的情况生效——平铺文件若是仓库脚本安装留下的执行快照
-//（数据库存在同名 script 实例），保持快照原样不迁移（迁移会产生幽灵本地脚本包）。
+// （数据库存在同名 script 实例），保持快照原样不迁移（迁移会产生幽灵本地脚本包）。
 func (m *Module) migrateLegacyScript(name string) {
 	old := filepath.Join(m.scriptsDir(), name+".sh")
 	if _, err := os.Stat(old); err != nil {
@@ -226,6 +227,68 @@ func tailStr(s string, n int) string {
 	return "..." + s[len(s)-n:]
 }
 
+// syncScriptPkgDirs 将仓库源清单中的脚本类应用同步为本地安装目录
+// data/appstore/scripts/<key>/{install.sh, meta.json}（meta 带 managed 标记）。
+//   - force=true（清单有更新/手动刷新）：重新拉取脚本并覆盖托管目录，源分支的脚本更新随之落地；
+//   - force=false：仅补建缺失的目录（全部就位时不产生任何下载）。
+//
+// 用户自建同名脚本包（meta 无 managed 标记）一律不触碰。单个应用失败仅记日志，不影响其他应用。
+func (m *Module) syncScriptPkgDirs(defs []remoteApp, force bool) {
+	for _, def := range defs {
+		if def.Kind != "script" || strings.TrimSpace(def.Script) == "" {
+			continue
+		}
+		m.materializeScriptPkg(def, force)
+	}
+}
+
+// materializeScriptPkg 为单个脚本应用生成/更新本地安装目录（见 syncScriptPkgDirs）。
+func (m *Module) materializeScriptPkg(def remoteApp, force bool) {
+	if !nameRe.MatchString(def.Key) {
+		return
+	}
+	dir := m.scriptPkgDir(def.Key)
+	metaPath := filepath.Join(dir, "meta.json")
+	haveMeta := false
+	if b, err := os.ReadFile(metaPath); err == nil {
+		haveMeta = true
+		var meta ScriptMeta
+		if json.Unmarshal(b, &meta) == nil && !meta.Managed {
+			return // 用户自建同名脚本包，不触碰
+		}
+	}
+	if haveMeta && !force {
+		if _, err := os.Stat(filepath.Join(dir, "install.sh")); err == nil {
+			return // 已就位且清单无更新，跳过（避免每次刷新重复下载）
+		}
+	}
+	content, err := resolveScriptContent(def.Script)
+	if err != nil {
+		slog.Warn("脚本应用安装目录生成失败", "app", def.Key, "err", err.Error())
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		slog.Warn("脚本应用安装目录创建失败", "app", def.Key, "err", err.Error())
+		return
+	}
+	// 内容无变化时不重写（避免无谓落盘）
+	if b, rerr := os.ReadFile(filepath.Join(dir, "install.sh")); rerr == nil && string(b) == content {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(dir, "install.sh"), []byte(content), 0o700); err != nil {
+		slog.Warn("脚本应用安装目录写入失败", "app", def.Key, "err", err.Error())
+		return
+	}
+	meta := ScriptMeta{
+		Name: def.Key, Title: def.Name, Desc: def.Desc, Version: def.Version,
+		Category: def.Category, Icon: def.Icon, Params: def.Params,
+		Updated: time.Now().Format("2006-01-02 15:04"), Managed: true,
+	}
+	raw, _ := json.Marshal(meta)
+	_ = os.WriteFile(metaPath, raw, 0o600)
+	slog.Info("脚本应用本地安装目录已同步", "app", def.Key, "dir", dir)
+}
+
 // CaptureRun 包装 cmd 运行并捕获合并输出。
 func CaptureRun(cmd *exec.Cmd, timeout time.Duration) ([]byte, error) {
 	done := make(chan error, 1)
@@ -261,6 +324,10 @@ func (m *Module) listCustomScripts(c *gin.Context) {
 			name := e.Name()
 			m.migrateLegacyScript(name)
 			pkgDir := m.scriptPkgDir(name)
+			// 仓库源同步生成的托管脚本包不在「脚本管理」重复展示（商店清单里已有同名应用）
+			if meta := readScriptMeta(pkgDir, name); meta.Managed {
+				continue
+			}
 			content, err := os.ReadFile(filepath.Join(pkgDir, "install.sh"))
 			if err != nil {
 				continue

@@ -1,6 +1,9 @@
 package appstore
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -38,6 +41,55 @@ func TestMigrateSourceURLs(t *testing.T) {
 	}
 	if migrateSourceURLs(list4) {
 		t.Fatal("无需迁移时不应改动")
+	}
+}
+
+// TestMaterializeScriptPkg 仓库源同步生成脚本应用本地安装目录：
+// 内嵌脚本清单免网络即可物化；托管目录 force 覆盖、用户自建同名包不触碰。
+func TestMaterializeScriptPkg(t *testing.T) {
+	dir := t.TempDir()
+	m := &Module{dataDir: dir}
+	def := remoteApp{
+		Key: "demo-app", Name: "演示应用", Desc: "演示", Kind: "script", Version: "1.0.0",
+		Category: "运维工具", Icon: "🧪",
+		Params: []Param{{Key: "port", Label: "端口", Def: "8080"}},
+		Script: "#!/bin/bash\necho v1",
+	}
+	m.syncScriptPkgDirs([]remoteApp{def}, false)
+	pkgDir := m.scriptPkgDir("demo-app")
+	content, err := os.ReadFile(filepath.Join(pkgDir, "install.sh"))
+	if err != nil {
+		t.Fatalf("安装目录未生成: %v", err)
+	}
+	if string(content) != "#!/bin/bash\necho v1" {
+		t.Errorf("脚本内容不符: %q", string(content))
+	}
+	raw, _ := os.ReadFile(filepath.Join(pkgDir, "meta.json"))
+	var meta ScriptMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatalf("meta.json 解析失败: %v", err)
+	}
+	if !meta.Managed || meta.Name != "demo-app" || meta.Title != "演示应用" || meta.Version != "1.0.0" || len(meta.Params) != 1 {
+		t.Errorf("托管 meta 不符: %+v", meta)
+	}
+
+	// 清单更新（脚本内容变化）→ force 同步覆盖
+	def.Script = "#!/bin/bash\necho v2"
+	m.syncScriptPkgDirs([]remoteApp{def}, true)
+	content, _ = os.ReadFile(filepath.Join(pkgDir, "install.sh"))
+	if string(content) != "#!/bin/bash\necho v2" {
+		t.Errorf("force 更新未生效: %q", string(content))
+	}
+
+	// 用户自建同名包（无 managed 标记）→ force 也不触碰
+	userMeta := ScriptMeta{Name: "demo-app", Title: "我的包", Managed: false}
+	ub, _ := json.Marshal(userMeta)
+	_ = os.WriteFile(filepath.Join(pkgDir, "meta.json"), ub, 0o600)
+	_ = os.WriteFile(filepath.Join(pkgDir, "install.sh"), []byte("#!/bin/bash\necho mine"), 0o700)
+	m.syncScriptPkgDirs([]remoteApp{def}, true)
+	content, _ = os.ReadFile(filepath.Join(pkgDir, "install.sh"))
+	if string(content) != "#!/bin/bash\necho mine" {
+		t.Errorf("用户自建包不应被覆盖: %q", string(content))
 	}
 }
 

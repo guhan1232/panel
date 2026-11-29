@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -1513,6 +1514,9 @@ type Module struct {
 	db      *gorm.DB
 	dataDir string
 	srcMu   sync.Mutex // N27：源清单读-改-写串行化（后台刷新与增删改并发时后写覆盖先写）
+	// 清单刷新并发闸：定时/访问触发的后台刷新共用，TryLock 防止并发重复拉取
+	refreshMu   sync.Mutex
+	lastRefresh atomic.Int64 // 最近一次自动刷新开始时间（unix 秒，0=从未）
 }
 
 func New(db *gorm.DB, dataDir string) *Module {
@@ -1900,6 +1904,8 @@ func (m *Module) listVersions(c *gin.Context) {
 }
 
 func (m *Module) listTemplates(c *gin.Context) {
+	// 打开商店即检查源更新：距上次自动刷新超过 5 分钟时后台补刷（脚本仓库 push 后无需等定时器）
+	m.maybeSyncOnView()
 	// 模板的 Gen/Native 为函数字段，JSON 不支持，输出 DTO；
 	// 合并顺序：内置 → 仓库源（多源按序去重）→ 本地三方脚本包（custom: 前缀）
 	ghAccel := core.GetSetting(m.db, core.KGithubAccel)
@@ -1954,6 +1960,10 @@ func (m *Module) customScriptList() []gin.H {
 			continue
 		}
 		name := e.Name()
+		// 仓库源同步生成的托管脚本包不在「本地脚本」重复展示（商店清单里已有同名应用）
+		if meta := readScriptMeta(m.scriptPkgDir(name), name); meta.Managed {
+			continue
+		}
 		t := m.customTemplate(name)
 		if t == nil {
 			continue

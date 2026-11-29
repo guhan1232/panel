@@ -132,6 +132,8 @@ type AppSource struct {
 	Cache   []remoteApp `json:"cache"`   // 最近一次成功拉取的清单
 	Updated string      `json:"updated"` // 最近成功刷新时间
 	Err     string      `json:"err"`     // 最近一次刷新失败原因（空 = 正常）
+	ETag    string      `json:"etag"`    // 清单条件请求凭证（Last-Modified 同）；服务端支持时自动刷新近乎零开销
+	LastMod string      `json:"last_mod"`
 }
 
 // loadSources 读取源列表；空且无旧单源时注入内置默认源（启动迁移）。
@@ -302,21 +304,8 @@ func validateRemoteDefs(defs []remoteApp) error {
 	return nil
 }
 
-func fetchCatalog(url string) ([]remoteApp, error) {
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogSize))
-	if err != nil {
-		return nil, err
-	}
-	// 兼容两种格式：裸数组 或 {"apps":[...]}（jiaoben 仓库清单格式）
+// parseCatalog 清单 JSON 解析与校验（兼容裸数组与 {"apps":[...]} 两种格式，jiaoben 仓库为后者）。
+func parseCatalog(data []byte) ([]remoteApp, error) {
 	var wrapper struct {
 		Apps []remoteApp
 	}
@@ -330,6 +319,61 @@ func fetchCatalog(url string) ([]remoteApp, error) {
 		return nil, err
 	}
 	return defs, nil
+}
+
+// catalogFetch 一次清单拉取结果（支持条件请求）。
+type catalogFetch struct {
+	defs        []remoteApp
+	notModified bool   // 服务端返回 304：清单无变化，沿用现有缓存
+	etag        string // 响应 ETag（供下次 If-None-Match）
+	lastMod     string // 响应 Last-Modified（供下次 If-Modified-Since）
+}
+
+// fetchCatalogCond 条件请求拉取清单：携带 ETag / Last-Modified，服务端清单未变化时 304 直接复用缓存。
+// 服务端不支持条件请求时自动退化为全量拉取（与 fetchCatalog 行为一致），对刷新频率无感知负担。
+func fetchCatalogCond(url, etag, lastMod string) (catalogFetch, error) {
+	client := &http.Client{Timeout: 20 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return catalogFetch{}, err
+	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	if lastMod != "" {
+		req.Header.Set("If-Modified-Since", lastMod)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return catalogFetch{}, err
+	}
+	defer resp.Body.Close()
+	out := catalogFetch{etag: resp.Header.Get("ETag"), lastMod: resp.Header.Get("Last-Modified")}
+	if resp.StatusCode == http.StatusNotModified {
+		out.notModified = true
+		return out, nil
+	}
+	if resp.StatusCode != 200 {
+		return catalogFetch{}, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogSize))
+	if err != nil {
+		return catalogFetch{}, err
+	}
+	defs, err := parseCatalog(data)
+	if err != nil {
+		return catalogFetch{}, err
+	}
+	out.defs = defs
+	return out, nil
+}
+
+func fetchCatalog(url string) ([]remoteApp, error) {
+	res, err := fetchCatalogCond(url, "", "")
+	if err != nil {
+		return nil, err
+	}
+	return res.defs, nil
 }
 
 // candidateCatalogURLs 清单地址候选：用户可直接填 git 仓库地址，按常见托管平台
@@ -346,7 +390,7 @@ func candidateCatalogURLs(u string) []string {
 		u + "/-/git/raw/jiaoben/catalog.json",      // CNB jiaoben 分支约定（寒语馨脚本仓库形态）
 		u + "/-/raw/main/catalog.json",             // GitLab / Gitea
 		u + "/-/raw/master/catalog.json",
-		u + "/raw/main/catalog.json",  // GitHub blob raw 形态
+		u + "/raw/main/catalog.json", // GitHub blob raw 形态
 		u + "/raw/master/catalog.json",
 	}
 	// GitHub 仓库地址（github.com/<owner>/<repo>）走 raw.githubusercontent.com
@@ -445,6 +489,7 @@ func (m *Module) addSource(c *gin.Context) {
 		return
 	}
 	slog.Info("仓库源已添加", "name", src.Name, "url", url, "apps", len(defs), "by", c.GetString("user"))
+	go m.syncScriptPkgDirs(defs, true) // 后台生成脚本应用本地安装目录
 	core.OK(c, sourceDTO(src))
 }
 
@@ -583,8 +628,10 @@ func (m *Module) refreshSource(c *gin.Context) {
 		return
 	}
 	slog.Info("仓库源已刷新", "name", name, "apps", len(defs), "by", c.GetString("user"))
+	go m.syncScriptPkgDirs(defs, true) // 后台生成/更新脚本应用本地安装目录
 	core.OK(c, sourceDTO(AppSource{ID: id, Name: name, URL: srcURL, Enabled: enabled, Cache: defs, Updated: time.Now().Format("2006-01-02 15:04")}))
 }
+
 // EnsureDefaultSource 启动时加载/初始化源列表（含旧单源迁移），失败静默。
 func (m *Module) EnsureDefaultSource() {
 	list := m.loadSources()
@@ -599,38 +646,69 @@ func (m *Module) EnsureDefaultSource() {
 	go m.autoRefreshSources()
 }
 
-// autoRefreshSources 启动后 10 秒首刷，之后每 6 小时刷新全部启用源（脚本仓库 push 即生效的落地）。
+// autoRefreshSources 启动后 10 秒首刷，之后每 30 分钟条件刷新全部启用源
+// （ETag / Last-Modified 条件请求，仓库无更新时近乎零开销）。
+// 脚本仓库 push 后最多 30 分钟自动生效；打开商店页面还有兜底补刷（maybeSyncOnView），
+// 清单更新后同步为脚本应用自动生成本地安装目录（syncScriptPkgDirs）。
 func (m *Module) autoRefreshSources() {
 	time.Sleep(10 * time.Second)
 	m.refreshEnabledSources("启动")
-	t := time.NewTicker(6 * time.Hour)
+	t := time.NewTicker(30 * time.Minute)
 	defer t.Stop()
 	for range t.C {
 		m.refreshEnabledSources("定时")
 	}
 }
 
+// viewRefreshGap 打开商店页面的兜底补刷间隔：距上次自动刷新超过该值才触发。
+const viewRefreshGap = 5 * time.Minute
+
+// maybeSyncOnView 打开商店（GET /apps/templates）时触发源刷新：脚本仓库刚 push 过时
+// 无需等待 30 分钟定时器，打开页面即可看到最新应用（后台执行，不阻塞响应）。
+func (m *Module) maybeSyncOnView() {
+	if time.Since(time.Unix(m.lastRefresh.Load(), 0)) < viewRefreshGap {
+		return
+	}
+	go m.refreshEnabledSources("访问")
+}
+
 // refreshEnabledSources 拉取全部启用源清单并写回缓存；失败记录到源 Err，不影响其他源。
 // N27：拉取在锁外批量完成后一次性持锁写回，避免与增删改并发时后写覆盖先写。
+// 并发闸：TryLock 防止定时刷新与页面访问补刷并发重复拉取（正在刷新时本次直接跳过）。
+// 条件请求：携带上次 ETag / Last-Modified，服务端未变化时 304 沿用缓存。
+// 清单更新后同步为脚本应用生成本地安装目录（data/appstore/scripts/<key>/）。
 func (m *Module) refreshEnabledSources(via string) {
-	type fetchResult struct {
-		defs []remoteApp
-		err  error
+	if !m.refreshMu.TryLock() {
+		return
 	}
-	snapshot := map[string]string{}
+	defer m.refreshMu.Unlock()
+	m.lastRefresh.Store(time.Now().Unix())
+	type fetchResult struct {
+		defs          []remoteApp
+		notModified   bool
+		etag, lastMod string
+		err           error
+	}
+	type matJob struct {
+		name  string
+		defs  []remoteApp
+		force bool
+	}
+	snapshot := map[string][3]string{} // id → {url, etag, lastMod}
 	m.withSources(func(list []AppSource) ([]AppSource, bool) {
 		for _, s := range list {
 			if s.Enabled {
-				snapshot[s.ID] = s.URL
+				snapshot[s.ID] = [3]string{s.URL, s.ETag, s.LastMod}
 			}
 		}
 		return nil, false // 只读快照
 	})
 	results := map[string]fetchResult{}
-	for id, url := range snapshot {
-		defs, err := fetchCatalog(url)
-		results[id] = fetchResult{defs: defs, err: err}
+	for id, c := range snapshot {
+		res, err := fetchCatalogCond(c[0], c[1], c[2])
+		results[id] = fetchResult{defs: res.defs, notModified: res.notModified, etag: res.etag, lastMod: res.lastMod, err: err}
 	}
+	var jobs []matJob
 	m.withSources(func(list []AppSource) ([]AppSource, bool) {
 		for i := range list {
 			r, active := results[list[i].ID]
@@ -642,15 +720,30 @@ func (m *Module) refreshEnabledSources(via string) {
 				list[i].Err = r.err.Error()
 				continue
 			}
-			if !sameCatalog(list[i].Cache, r.defs) {
+			list[i].Updated = time.Now().Format("2006-01-02 15:04")
+			list[i].Err = ""
+			if r.notModified {
+				// 304：清单无变化，沿用缓存；仍补建缺失的脚本安装目录（如用户手动删除过）
+				if len(list[i].Cache) > 0 {
+					jobs = append(jobs, matJob{name: list[i].Name, defs: list[i].Cache})
+				}
+				continue
+			}
+			changed := !sameCatalog(list[i].Cache, r.defs)
+			if changed {
 				slog.Info("应用源清单有更新", "via", via, "name", list[i].Name, "apps", len(r.defs))
 			}
 			list[i].Cache = r.defs
-			list[i].Updated = time.Now().Format("2006-01-02 15:04")
-			list[i].Err = ""
+			list[i].ETag = r.etag
+			list[i].LastMod = r.lastMod
+			jobs = append(jobs, matJob{name: list[i].Name, defs: r.defs, force: changed})
 		}
 		return list, true
 	})
+	// 安装目录物化含脚本下载，锁外执行（失败不影响清单缓存）
+	for _, j := range jobs {
+		m.syncScriptPkgDirs(j.defs, j.force)
+	}
 }
 
 // sameCatalog 比较两份清单内容是否一致（SourceID/SourceName 不序列化，不影响比较）。
