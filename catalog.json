@@ -60,6 +60,22 @@
       }
     },
     {
+      "key": "disk-mount",
+      "name": "硬盘挂载与持久化",
+      "desc": "将数据盘挂载到指定目录并写入 /etc/fstab（UUID + nofail）实现开机持久化。仅空盘（无分区表且无文件系统）才格式化，已有文件系统直接挂载不改动数据。自动区分 Debian/Ubuntu（apt）、RHEL 系（dnf/yum）、openSUSE（zypper）、Arch（pacman）安装 mkfs 工具；支持 ext4/xfs。会修改 /etc/fstab（写入前自动备份），幂等可重复执行。",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "运维工具",
+      "icon": "💽",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/disk-mount.sh",
+      "params": [
+        { "key": "disk", "label": "目标设备（如 /dev/vdb 或分区 /dev/vdb1）", "def": "", "required": true },
+        { "key": "mount_point", "label": "挂载点（如 /data）", "def": "/data", "required": true },
+        { "key": "fs_type", "label": "文件系统（ext4/xfs，仅空盘格式化时生效）", "def": "ext4" },
+        { "key": "options", "label": "挂载参数（fstab 第 4 列）", "def": "defaults,nofail" }
+      ]
+    },
+    {
       "key": "bind-dns-panel",
       "name": "BIND DNS 运维面板",
       "desc": "BIND 集中运维后台（Node.js 22 + Fastify + Vue3）：域名/解析记录/DNSSEC/主备节点/监控告警。调用仓库官方安装器部署到 /opt/bind-panel（systemd 单元 bind-panel，默认端口 16723），装后商店「登录信息」直接查看地址与账号，端口自动放行（ufw/firewalld；云服务器安全组需自行放行）；卸载应用不删服务，服务器侧可用仓库自带 uninstall.sh。",
