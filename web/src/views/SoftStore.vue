@@ -19,7 +19,7 @@
       <div class="ops-commandbar__group ops-commandbar__group--end">
         <a-button v-if="storeTab === 'apps'" size="small" type="primary" ghost @click="openScriptDlg()">上传脚本</a-button>
         <a-button v-if="storeTab === 'sources'" size="small" type="primary" @click="openSrcDlg()">添加仓库源</a-button>
-        <a-button size="small" @click="loadAll"><ReloadOutlined />刷新</a-button>
+        <a-button size="small" :loading="refreshing" @click="refreshAllSources"><ReloadOutlined />刷新</a-button>
       </div>
     </section>
 
@@ -653,6 +653,7 @@ const srcEditing = ref(false)
 const srcSaving = ref(false)
 const srcForm = reactive({ id: '', name: '', url: '' })
 const refreshingId = ref('')
+const refreshing = ref(false) // 顶部「刷新」：从仓库更新全部脚本期间显示加载态
 
 function openSrcDlg(s?: any) {
   srcEditing.value = !!s
@@ -695,6 +696,24 @@ async function refreshSource(s: any) {
     loadAll()
   } finally {
     refreshingId.value = ''
+  }
+}
+
+// 顶部「刷新」：一次点击即从全部启用仓库源重新拉取清单并更新脚本，再回读界面数据。
+async function refreshAllSources() {
+  refreshing.value = true
+  try {
+    const r: any = (await api.post('/apps/refresh-sources', {}, { timeout: 120000 })) || {}
+    if (r?.errors?.length) {
+      ElMessage.warning(`刷新完成，但 ${r.errors.length} 个源失败：${r.errors[0]}`)
+    } else {
+      ElMessage.success(`已从仓库更新 ${r.sources} 个源、${r.apps} 个应用脚本${r.changed ? `（${r.changed} 个源清单有变化）` : ''}`)
+    }
+  } catch {
+    /* 失败提示由 api 拦截器统一展示 */
+  } finally {
+    refreshing.value = false
+    loadAll()
   }
 }
 

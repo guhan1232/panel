@@ -2,12 +2,113 @@ package appstore
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/gin-gonic/gin"
+
+	"cnb.cool/hanyuxin/panel/internal/core"
 )
+
+// TestRegisterRefreshAllRoute 新增的商店「刷新」路由不与已有 :id 通配路由冲突
+// （gin 在路由注册阶段会 panic，故用一次完整注册来验证）。
+func TestRegisterRefreshAllRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	api := r.Group("/api")
+	m := &Module{}
+	m.Register(api, api, api)
+	for _, route := range r.Routes() {
+		if route.Method == http.MethodPost && route.Path == "/api/apps/refresh-sources" {
+			return
+		}
+	}
+	t.Fatal("未注册 POST /api/apps/refresh-sources")
+}
+
+// TestRefreshSourcesForce 手动刷新（force=true）忽略 ETag 304 并强制重新物化脚本目录：
+// 仓库脚本文件已更新但 catalog.json 未变时，自动刷新沿用缓存不会覆盖脚本，手动刷新会拉回最新脚本。
+func TestRefreshSourcesForce(t *testing.T) {
+	const script = "#!/bin/bash\necho from-repo"
+	const stale = "#!/bin/bash\necho stale"
+	catalog := `[{"key":"repo-script","name":"仓库脚本","kind":"script","script":` + strconv.Quote(script) + `}]`
+	var mu sync.Mutex
+	fullFetch := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		fullFetch++
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, catalog)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	db, err := core.OpenDB(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(db, dir)
+	m.saveSources([]AppSource{{ID: "s1", Name: "测试源", URL: srv.URL + "/catalog.json", Enabled: true}})
+
+	readScript := func() string {
+		b, err := os.ReadFile(filepath.Join(m.scriptPkgDir("repo-script"), "install.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	countFetch := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return fullFetch
+	}
+
+	sum := m.refreshSources("测试", false)
+	if len(sum.Errors) != 0 || sum.Sources != 1 || sum.Apps != 1 {
+		t.Fatalf("首次刷新结果异常: %+v", sum)
+	}
+	if got := readScript(); got != script {
+		t.Fatalf("首次刷新未物化脚本: %q", got)
+	}
+
+	// 模拟托管脚本内容变旧（对应仓库脚本已 push、清单 ETag 未变）
+	if err := os.WriteFile(filepath.Join(m.scriptPkgDir("repo-script"), "install.sh"), []byte(stale), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := countFetch()
+	m.refreshSources("测试", false)
+	if countFetch() != before {
+		t.Fatal("自动刷新不应发起全量拉取（应命中 304）")
+	}
+	if got := readScript(); got != stale {
+		t.Fatalf("自动刷新不应覆盖脚本，实际: %q", got)
+	}
+
+	sum = m.refreshSources("测试", true)
+	if countFetch() != before+1 {
+		t.Fatal("手动刷新应忽略 ETag 发起一次全量拉取")
+	}
+	if len(sum.Errors) != 0 || sum.Apps != 1 {
+		t.Fatalf("手动刷新结果异常: %+v", sum)
+	}
+	if got := readScript(); got != script {
+		t.Fatalf("手动刷新应从仓库更新脚本，实际: %q", got)
+	}
+}
 
 func TestMigrateSourceURLs(t *testing.T) {
 	// 旧版单源迁移产物（无内置源）：指向旧默认地址 → 收编为内置源并更名

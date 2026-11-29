@@ -632,6 +632,18 @@ func (m *Module) refreshSource(c *gin.Context) {
 	core.OK(c, sourceDTO(AppSource{ID: id, Name: name, URL: srcURL, Enabled: enabled, Cache: defs, Updated: time.Now().Format("2006-01-02 15:04")}))
 }
 
+// refreshAllSources 手动刷新：点击商店「刷新」时一次性拉取全部启用源，并强制重新下载
+// 脚本应用（force=true），使仓库里脚本文件的改动无需改动 catalog.json 也能落地。
+// 与自动刷新共用并发闸，但阻塞等待而非跳过，保证每次点击都有明确结果返回前端。
+func (m *Module) refreshAllSources(c *gin.Context) {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	m.lastRefresh.Store(time.Now().Unix())
+	sum := m.refreshSources("手动", true)
+	slog.Info("手动刷新仓库源完成", "sources", sum.Sources, "apps", sum.Apps, "changed", sum.Changed, "errors", len(sum.Errors), "by", c.GetString("user"))
+	core.OK(c, sum)
+}
+
 // EnsureDefaultSource 启动时加载/初始化源列表（含旧单源迁移），失败静默。
 func (m *Module) EnsureDefaultSource() {
 	list := m.loadSources()
@@ -672,17 +684,32 @@ func (m *Module) maybeSyncOnView() {
 	go m.refreshEnabledSources("访问")
 }
 
-// refreshEnabledSources 拉取全部启用源清单并写回缓存；失败记录到源 Err，不影响其他源。
-// N27：拉取在锁外批量完成后一次性持锁写回，避免与增删改并发时后写覆盖先写。
-// 并发闸：TryLock 防止定时刷新与页面访问补刷并发重复拉取（正在刷新时本次直接跳过）。
-// 条件请求：携带上次 ETag / Last-Modified，服务端未变化时 304 沿用缓存。
-// 清单更新后同步为脚本应用生成本地安装目录（data/appstore/scripts/<key>/）。
+// refreshEnabledSources 自动刷新入口：TryLock 防止定时刷新与页面访问补刷并发重复拉取
+// （正在刷新时本次直接跳过）；条件请求，仓库无更新时近乎零开销。
 func (m *Module) refreshEnabledSources(via string) {
 	if !m.refreshMu.TryLock() {
 		return
 	}
 	defer m.refreshMu.Unlock()
 	m.lastRefresh.Store(time.Now().Unix())
+	m.refreshSources(via, false)
+}
+
+// refreshSummary 一次刷新的汇总结果，供手动刷新接口反馈给前端。
+type refreshSummary struct {
+	Sources int      `json:"sources"` // 启用源数量
+	Apps    int      `json:"apps"`    // 刷新后启用源的应用总数
+	Changed int      `json:"changed"` // 清单内容发生变化的源数量
+	Errors  []string `json:"errors"`  // 刷新失败的源（名称: 错误）
+}
+
+// refreshSources 拉取全部启用源清单并写回缓存；调用方须持有 refreshMu。
+// force=true（手动刷新）：不带 ETag 全量拉取并强制重下脚本，仓库脚本文件更新即可生效；
+// force=false（自动刷新）：携带 ETag / Last-Modified，服务端未变化时 304 沿用缓存，
+// 仅清单变化时重下脚本。失败记录到源 Err 与结果 Errors，不影响其他源。
+// N27：拉取在锁外批量完成后一次性持锁写回，避免与增删改并发时后写覆盖先写。
+// 清单更新后同步为脚本应用生成本地安装目录（data/appstore/scripts/<key>/）。
+func (m *Module) refreshSources(via string, force bool) refreshSummary {
 	type fetchResult struct {
 		defs          []remoteApp
 		notModified   bool
@@ -690,7 +717,6 @@ func (m *Module) refreshEnabledSources(via string) {
 		err           error
 	}
 	type matJob struct {
-		name  string
 		defs  []remoteApp
 		force bool
 	}
@@ -705,19 +731,25 @@ func (m *Module) refreshEnabledSources(via string) {
 	})
 	results := map[string]fetchResult{}
 	for id, c := range snapshot {
-		res, err := fetchCatalogCond(c[0], c[1], c[2])
+		etag, lastMod := c[1], c[2]
+		if force {
+			etag, lastMod = "", "" // 手动刷新忽略 304，避免漏掉仓库脚本文件的更新
+		}
+		res, err := fetchCatalogCond(c[0], etag, lastMod)
 		results[id] = fetchResult{defs: res.defs, notModified: res.notModified, etag: res.etag, lastMod: res.lastMod, err: err}
 	}
+	sum := refreshSummary{Sources: len(snapshot), Errors: []string{}}
 	var jobs []matJob
-	m.withSources(func(list []AppSource) ([]AppSource, bool) {
+	list := m.withSources(func(list []AppSource) ([]AppSource, bool) {
 		for i := range list {
 			r, active := results[list[i].ID]
 			if !active {
 				continue
 			}
 			if r.err != nil {
-				slog.Warn("应用源自动刷新失败", "via", via, "name", list[i].Name, "err", r.err.Error())
+				slog.Warn("应用源刷新失败", "via", via, "name", list[i].Name, "err", r.err.Error())
 				list[i].Err = r.err.Error()
+				sum.Errors = append(sum.Errors, list[i].Name+": "+r.err.Error())
 				continue
 			}
 			list[i].Updated = time.Now().Format("2006-01-02 15:04")
@@ -725,25 +757,32 @@ func (m *Module) refreshEnabledSources(via string) {
 			if r.notModified {
 				// 304：清单无变化，沿用缓存；仍补建缺失的脚本安装目录（如用户手动删除过）
 				if len(list[i].Cache) > 0 {
-					jobs = append(jobs, matJob{name: list[i].Name, defs: list[i].Cache})
+					jobs = append(jobs, matJob{defs: list[i].Cache})
 				}
 				continue
 			}
 			changed := !sameCatalog(list[i].Cache, r.defs)
 			if changed {
 				slog.Info("应用源清单有更新", "via", via, "name", list[i].Name, "apps", len(r.defs))
+				sum.Changed++
 			}
 			list[i].Cache = r.defs
 			list[i].ETag = r.etag
 			list[i].LastMod = r.lastMod
-			jobs = append(jobs, matJob{name: list[i].Name, defs: r.defs, force: changed})
+			jobs = append(jobs, matJob{defs: r.defs, force: force || changed})
 		}
 		return list, true
 	})
+	for _, s := range list {
+		if s.Enabled {
+			sum.Apps += len(s.Cache)
+		}
+	}
 	// 安装目录物化含脚本下载，锁外执行（失败不影响清单缓存）
 	for _, j := range jobs {
 		m.syncScriptPkgDirs(j.defs, j.force)
 	}
+	return sum
 }
 
 // sameCatalog 比较两份清单内容是否一致（SourceID/SourceName 不序列化，不影响比较）。
@@ -753,9 +792,10 @@ func sameCatalog(a, b []remoteApp) bool {
 	return err1 == nil && err2 == nil && string(ab) == string(bb)
 }
 
-// registerSourceRoutes 注册仓库源路由：读挂 apps 组（/api/apps/sources），写挂 admin 组。
+// registerSourceRoutes 注册仓库源路由：读与一键刷新挂 apps 组，源增删改挂 admin 组。
 func (m *Module) registerSourceRoutes(g gin.IRouter, admin gin.IRouter) {
 	g.GET("/sources", m.listSources)
+	g.POST("/refresh-sources", m.refreshAllSources) // 商店顶部「刷新」：一键从仓库更新全部脚本
 	admin.POST("/apps/sources", m.addSource)
 	admin.PUT("/apps/sources/:id", m.updateSource)
 	admin.DELETE("/apps/sources/:id", m.deleteSource)
