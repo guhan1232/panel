@@ -72,6 +72,33 @@
           <a-button size="small" @click="loadBg">刷新</a-button>
         </template>
       </WmSectionCard>
+      <WmSectionCard class="setting-card" title="侧边栏功能开关" description="按需隐藏侧边栏中的功能模块，全局生效；仪表盘与系统设置始终显示" :icon="SettingOutlined" :palette="{ color: 'var(--wm-p-violet)', soft: 'var(--wm-p-violet-soft)' }">
+        <template #actions>
+          <a-button size="small" @click="loadNavHidden">刷新</a-button>
+        </template>
+        <div class="nav-toggles">
+          <div v-for="g in navToggleGroups" :key="g.label" class="nav-toggles__group">
+            <div class="nav-toggles__label">{{ g.label }}</div>
+            <div class="nav-toggles__items">
+              <div v-for="it in g.items" :key="it.path" class="nav-toggles__item">
+                <span class="nav-toggles__name">{{ it.label }}</span>
+                <a-switch
+                  size="small"
+                  :checked="!navHidden.includes(it.path)"
+                  :disabled="auth.role !== 'admin'"
+                  @change="(v: any) => toggleNav(it.path, !!v)"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+        <WmNotice tone="info" class="wm-mt-4">开关打开=显示，关闭=隐藏；隐藏仅收起侧边栏入口，不改变接口权限，直接输入网址仍可访问对应页面。</WmNotice>
+        <template #footer>
+          <a-button type="primary" :loading="navSaving" :disabled="auth.role !== 'admin'" @click="saveNavHidden">保存显示设置</a-button>
+          <a-button :disabled="auth.role !== 'admin'" @click="resetNavHidden">全部显示</a-button>
+          <WmStatusPill v-if="auth.role !== 'admin'" label="仅管理员可修改" tone="neutral" :dot="false" outline />
+        </template>
+      </WmSectionCard>
       <WmSectionCard class="setting-card" title="账号信息" description="修改登录用户名；初始随机用户名建议尽快改为易记名称">
         <a-form layout="vertical" style="max-width: 440px">
           <a-form-item label="当前用户名"><span class="wm-mono"><b>{{ auth.username }}</b></span></a-form-item>
@@ -716,6 +743,76 @@ async function clearBg() {
 }
 const savingPanelName = ref(false)
 
+// ---- 侧边栏功能开关（隐藏导航项，全局设置；仪表盘/系统设置由后端强制保留）----
+type NavToggleItem = { path: string; label: string }
+const navToggleGroups: { label: string; items: NavToggleItem[] }[] = [
+  {
+    label: '站点与服务',
+    items: [
+      { path: '/website', label: '网站' },
+      { path: '/dns', label: '域名解析' },
+      { path: '/databases', label: '数据库' },
+      { path: '/softstore', label: '软件商店' },
+      { path: '/dockerstore', label: 'Docker 容器管理' },
+      { path: '/terminal', label: '终端' }
+    ]
+  },
+  {
+    label: '系统运维',
+    items: [
+      { path: '/cron', label: '计划任务' },
+      { path: '/alerts', label: '告警策略' },
+      { path: '/files', label: '文件管理' },
+      { path: '/proc', label: '进程管理' },
+      { path: '/tunnel', label: '隧道穿透' },
+      { path: '/nodes', label: '节点管理' },
+      { path: '/firewall', label: '防火墙' },
+      { path: '/security', label: '安全中心' },
+      { path: '/certs', label: 'SSL 证书' }
+    ]
+  },
+  {
+    label: '面板',
+    items: [
+      { path: '/audit', label: '审计日志' },
+      { path: '/notify', label: '通知与存储' },
+      { path: '/users', label: '用户管理' }
+    ]
+  }
+]
+const navHidden = ref<string[]>([])
+const navSaving = ref(false)
+
+async function loadNavHidden() {
+  try {
+    const d: any = await api.get('/setting/nav')
+    navHidden.value = d.hidden || []
+  } catch {
+    navHidden.value = []
+  }
+}
+
+function toggleNav(path: string, show: boolean) {
+  if (show) navHidden.value = navHidden.value.filter(p => p !== path)
+  else if (!navHidden.value.includes(path)) navHidden.value = [...navHidden.value, path]
+}
+
+async function saveNavHidden() {
+  navSaving.value = true
+  try {
+    const d: any = await api.post('/setting/nav', { hidden: navHidden.value })
+    navHidden.value = d.hidden || []
+    ElMessage.success('侧边栏显示设置已保存，刷新导航后生效')
+  } finally {
+    navSaving.value = false
+  }
+}
+
+async function resetNavHidden() {
+  navHidden.value = []
+  await saveNavHidden()
+}
+
 async function savePanelName() {
   savingPanelName.value = true
   try {
@@ -1120,6 +1217,7 @@ onMounted(async () => {
   loadSysSrc()
   loadCdnStatus()
   loadBg()
+  loadNavHidden()
   if (auth.role === 'admin') loadTokens()
   checkUpgrade().catch(() => {})
   try {
@@ -1340,6 +1438,26 @@ async function clearToken(target: 'api' | 'mcp') {
 .mcp-status-sep { width: 1px; height: 14px; background: var(--wm-line); margin: 0 14px; }
 .mcp-step { margin-top: 12px; }
 .st-foot-note { margin-right: auto; font-size: 12px; align-self: center; }
+
+/* 侧边栏功能开关：分组网格 + 每项名称/开关 */
+.nav-toggles { display: flex; flex-direction: column; gap: 12px; }
+.nav-toggles__label { font-size: 12px; font-weight: 600; color: var(--wm-ink-3); margin-bottom: 6px; }
+.nav-toggles__items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 6px 12px;
+}
+.nav-toggles__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--wm-line);
+  border-radius: 8px;
+  background: var(--wm-surface-2);
+}
+.nav-toggles__name { font-size: 12px; color: var(--wm-ink-2); }
 
 /* 布局：水平锚点条 + 全宽单列卡片流（大屏不留半卡空缺） */
 .setting-tabs { margin-bottom: var(--wm-s2); }

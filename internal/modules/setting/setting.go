@@ -66,6 +66,9 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/bg", m.bgSet)
 	g.POST("/bg-upload", m.bgUpload)
 	g.DELETE("/bg", m.bgClear)
+	// 侧边栏功能开关（隐藏导航项；登录会话可读，仅 admin 可改）
+	g.GET("/nav", m.navHiddenGet)
+	g.POST("/nav", m.navHiddenSet)
 }
 
 // RegisterTokenAdmin 开放 API Token 管理（与 MCP Token 相互独立，鉴权规则见 internal/auth/apitoken.go）。
@@ -1093,6 +1096,66 @@ func (m *Module) panelNameSet(c *gin.Context) {
 func (m *Module) BrandPublic(c *gin.Context) {
 	name := strings.TrimSpace(core.GetSetting(m.db, core.KPanelName))
 	core.OK(c, gin.H{"name": name, "version": core.Version})
+}
+
+// ---- 侧边栏功能开关（隐藏导航项）----
+
+// navHiddenList 读取隐藏导航项列表（JSON 数组，元素为路由 path）。
+func navHiddenList(db *gorm.DB) []string {
+	raw := strings.TrimSpace(core.GetSetting(db, core.KNavHidden))
+	if raw == "" {
+		return []string{}
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil || list == nil {
+		return []string{}
+	}
+	return list
+}
+
+// navHiddenGet 登录会话读取隐藏导航项（前端据此过滤侧边栏；全局设置对所有用户生效）。
+func (m *Module) navHiddenGet(c *gin.Context) {
+	core.OK(c, gin.H{"hidden": navHiddenList(m.db)})
+}
+
+// navHiddenSet 修改隐藏导航项（仅 admin）。仪表盘与系统设置为核心入口，服务端强制忽略，
+// 防止把自己锁在设置页外。
+func (m *Module) navHiddenSet(c *gin.Context) {
+	if c.GetString("role") != "admin" {
+		core.Err(c, 403, "仅管理员可修改侧边栏显示")
+		return
+	}
+	var req struct {
+		Hidden []string `json:"hidden"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	seen := map[string]bool{}
+	list := make([]string, 0, len(req.Hidden))
+	for _, k := range req.Hidden {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] {
+			continue
+		}
+		if k == "/dashboard" || k == "/setting" {
+			continue
+		}
+		seen[k] = true
+		list = append(list, k)
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		core.Err(c, 500, "保存失败")
+		return
+	}
+	if err := core.SetSetting(m.db, core.KNavHidden, string(b)); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	slog.Info("侧边栏显示已更新", "ip", c.ClientIP(), "hidden", strings.Join(list, ","))
+	core.OK(c, gin.H{"hidden": list})
 }
 
 // ---- 背景设置：mode=none(默认奶油底)|url(外链)|upload(面板上传)，登录页与内页共用 ----

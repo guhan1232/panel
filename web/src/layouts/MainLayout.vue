@@ -157,6 +157,7 @@ import {
   ArrowDown, SwitchButton, Menu, MoreFilled, Tunnel, Shield, Iphone, Aim
 } from '../antd-compat'
 import AppBindDialog from '../components/AppBindDialog.vue'
+import api from '../api'
 import { useAuth } from '../stores/auth'
 import { t as tr } from '../i18n'
 import { useTheme } from '../stores/theme'
@@ -192,7 +193,14 @@ const C = {
   teal: { color: 'var(--wm-p-teal)', soft: 'var(--wm-p-teal-soft)' }
 }
 
-const navGroups = computed(() => [
+const navGroups = computed(() =>
+  allNavGroups.value
+    .map(g => ({ ...g, items: g.items.filter((i: any) => !hiddenNav.value.has(i.path)) }))
+    .filter(g => g.items.length > 0)
+)
+
+// allNavGroups 完整导航（未被「侧边栏功能开关」过滤；仪表盘/系统设置不可隐藏）
+const allNavGroups = computed(() => [
   { label: tr('概览'), items: [{ path: '/dashboard', label: tr('仪表盘'), icon: Odometer, c: C.blue }] },
   {
     label: tr('站点与服务'),
@@ -230,12 +238,24 @@ const navGroups = computed(() => [
   }
 ])
 
-const mobileItems = [
-  { path: '/dashboard', label: tr('仪表盘'), icon: Odometer },
-  { path: '/website', label: tr('网站'), icon: Connection },
-  { path: '/cron', label: tr('计划任务'), icon: Timer },
-  { path: '/files', label: tr('文件'), icon: Folder }
-]
+// 侧边栏功能开关：隐藏的导航项（全局设置，系统设置页可配；加载失败保持全部显示）
+const hiddenNav = ref<Set<string>>(new Set())
+
+async function loadNavHidden() {
+  try {
+    const d: any = await api.get('/setting/nav')
+    hiddenNav.value = new Set(d.hidden || [])
+  } catch { /* 保持全部显示 */ }
+}
+
+const mobileItems = computed(() =>
+  [
+    { path: '/dashboard', label: tr('仪表盘'), icon: Odometer },
+    { path: '/website', label: tr('网站'), icon: Connection },
+    { path: '/cron', label: tr('计划任务'), icon: Timer },
+    { path: '/files', label: tr('文件'), icon: Folder }
+  ].filter(i => !hiddenNav.value.has(i.path))
+)
 
 function go(path: string) {
   router.push(path)
@@ -264,6 +284,7 @@ function onViewport(e: MediaQueryListEvent | MediaQueryList) {
 watch(() => route.fullPath, () => { drawerOpen.value = false })
 onMounted(() => {
   brand.load()
+  loadNavHidden()
   mql = window.matchMedia('(max-width: 900px)')
   onViewport(mql)
   mql.addEventListener('change', onViewport)

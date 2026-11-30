@@ -37,6 +37,8 @@ const (
 	KCdnKey = "cdn_hscdn_key" // 恒枢云 SCDN API 密钥（AES-GCM 加密后的 hex，空 = 未配置 CDN）
 	KUiBg   = "ui_bg_json"    // 全局背景配置（mode: none|url|upload；upload 文件落 data/bg/）
 
+	KNavHidden = "ui_nav_hidden_json" // 侧边栏隐藏的功能模块（JSON 字符串数组，存路由 path）
+
 	KAIConfig    = "ai_config_json"    // AI 大模型接入配置（OpenAI 兼容协议，漏洞扫描等模块共用）
 	KVulnScanCfg = "vulnscan_cfg_json" // 漏洞扫描自动扫描配置（开关/频率/上次自动扫描时间）
 
