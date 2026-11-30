@@ -68,7 +68,7 @@
       </WmStatCard>
 
       <WmStatCard label="系统环境" :text="true" :value="[host.platform, host.platform_version].filter(Boolean).join(' ') || '-'" tone="neutral" :palette="C.green" :loading="!loaded">
-        <template #icon><span class="wm-icon"><ControlFill /></span></template>
+        <template #icon><span class="wm-icon"><PlatformFill /></span></template>
         <template #sub>
           <template v-if="remote">远程节点 · {{ host.hostname || '-' }}</template>
           <template v-else>

@@ -22,7 +22,7 @@ const antTheme = computed(() => ({
     colorError: '#ff4d4f',
     colorLink: '#1668dc',
     borderRadius: 6,
-    borderRadiusLG: 8,
+    borderRadiusLG: 10,
     borderRadiusSM: 4,
     controlHeight: 32,
     fontSize: 14,

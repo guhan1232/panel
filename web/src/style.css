@@ -59,13 +59,13 @@
 
   --wm-r-sm: 4px;
   --wm-r-md: 6px;
-  --wm-r-lg: 8px;
-  --wm-r-xl: 12px;
+  --wm-r-lg: 10px;
+  --wm-r-xl: 14px;
   --wm-s1: 4px; --wm-s2: 8px; --wm-s3: 12px; --wm-s4: 16px;
   --wm-s5: 20px; --wm-s6: 24px; --wm-s8: 32px; --wm-s12: 48px;
 
   /* 控制台签名：细描边 + 轻投影 */
-  --wm-shadow-1: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --wm-shadow-1: 0 1px 3px rgba(15, 23, 42, 0.06);
   --wm-shadow-2: 0 4px 12px rgba(15, 23, 42, 0.08);
   --wm-shadow-3: 0 8px 24px rgba(15, 23, 42, 0.14);
 
@@ -86,7 +86,7 @@
   --wm-sider-w: 236px;
   --wm-sider-w-mini: 74px;
   --wm-topbar-h: 56px;
-  --wm-content-max: 1440px;
+  --wm-content-max: 1560px;
 
   --wm-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI",
     "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
@@ -975,3 +975,80 @@ html.dark .login-bg { background: var(--wm-app-bg, var(--wm-ground)); }
 
 /* 移动端底栏：白色 */
 html.dark .wm-mobilebar { background: var(--wm-surface); }
+
+/* ============================================================================
+   布局与圆角打磨
+   ============================================================================ */
+
+/* 侧栏选中项：圆角与卡片体系对齐 */
+.wm-shell .wm-nav .ant-menu-item { border-radius: 8px; }
+.wm-mobile-drawer .wm-nav .ant-menu-item { border-radius: 8px; }
+
+/* 统计卡：悬浮反馈更顺滑 */
+.wm-stat { transition: box-shadow 180ms var(--wm-ease), transform 180ms var(--wm-ease); }
+
+/* 表格圆角收口：首尾单元格跟随卡片圆角 */
+.wm-table-wrap .ant-table-container { border-radius: var(--wm-r-md); }
+
+/* 弹窗头部/底部：与卡片头部节奏一致 */
+.ant-modal-header { border-bottom: 1px solid var(--wm-line); }
+.ant-modal-footer { border-top: 1px solid var(--wm-line); }
+
+/* 卡片内图表与表格留白统一 */
+.wm-section__body--flush .wm-table-wrap .ant-table-thead > tr > th:first-child { padding-left: var(--wm-s5); }
+.wm-section__body--flush .wm-table-wrap .ant-table-thead > tr > th:last-child,
+.wm-section__body--flush .wm-table-wrap .ant-table-tbody > tr > td:last-child { padding-right: var(--wm-s5); }
+
+/* ============================================================================
+   自定义背景图模式（html.wm-has-bg）：卡片与侧栏毛玻璃质感
+   ============================================================================ */
+html.wm-has-bg .wm-sider {
+  background: color-mix(in srgb, var(--wm-surface) 86%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+html.wm-has-bg .wm-topbar {
+  background: color-mix(in srgb, var(--wm-surface) 72%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+html.wm-has-bg .wm-section,
+html.wm-has-bg .wm-stat,
+html.wm-has-bg .store-card,
+html.wm-has-bg .ops-commandbar,
+html.wm-has-bg .ops-tabs.ant-tabs-left > .ant-tabs-nav,
+html.wm-has-bg .cfg {
+  background: color-mix(in srgb, var(--wm-surface) 90%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+html.wm-has-bg .dash-hero {
+  background:
+    radial-gradient(560px 200px at 92% -70%, var(--wm-primary-ring), transparent 72%),
+    linear-gradient(118deg, color-mix(in srgb, var(--wm-primary-soft) 82%, transparent), color-mix(in srgb, var(--wm-surface) 88%, transparent) 64%);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+html.wm-has-bg .wm-mobilebar {
+  background: color-mix(in srgb, var(--wm-surface) 82%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+html.dark.wm-has-bg .wm-section,
+html.dark.wm-has-bg .wm-stat,
+html.dark.wm-has-bg .store-card,
+html.dark.wm-has-bg .ops-commandbar,
+html.dark.wm-has-bg .ops-tabs.ant-tabs-left > .ant-tabs-nav,
+html.dark.wm-has-bg .cfg {
+  background: color-mix(in srgb, var(--wm-surface) 82%, transparent);
+}
+html.dark.wm-has-bg .wm-sider,
+html.dark.wm-has-bg .wm-topbar,
+html.dark.wm-has-bg .wm-mobilebar {
+  background: color-mix(in srgb, var(--wm-surface) 76%, transparent);
+}
+html.dark.wm-has-bg .dash-hero {
+  background:
+    radial-gradient(560px 200px at 92% -70%, var(--wm-primary-ring), transparent 72%),
+    linear-gradient(118deg, rgba(60, 137, 232, 0.1), color-mix(in srgb, var(--wm-surface) 84%, transparent) 62%);
+}
