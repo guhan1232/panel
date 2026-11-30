@@ -705,8 +705,8 @@ onMounted(scan)
 .tunnel-rt-logo {
   width: 40px;
   height: 40px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #14b8a6, #0d9488 62%, #0b7c72);
+  border-radius: 8px;
+  background: linear-gradient(135deg, #4096ff, #1668dc 62%, #0958d9);
   color: #fff;
   font-weight: 700;
   display: flex;

@@ -1086,7 +1086,7 @@ async function uploadRestore() {
 
 /* 根目录跳转链接 */
 .root-link { cursor: pointer; color: var(--wm-ink-3, #8a8f99); text-decoration: none; }
-.root-link:hover { color: var(--wm-primary, #0f766e); }
+.root-link:hover { color: var(--wm-primary, #1668dc); }
 
 /* 备份上传 */
 .bak-upload { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }

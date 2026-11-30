@@ -15,19 +15,19 @@ const store = useTheme()
 const antTheme = computed(() => ({
   algorithm: store.dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
   token: {
-    colorPrimary: '#6fbf5a',
-    colorInfo: '#3a97b5',
-    colorSuccess: '#4f9440',
-    colorWarning: '#d1802a',
-    colorError: '#d16878',
-    colorLink: '#3a97b5',
-    borderRadius: 14,
-    borderRadiusLG: 20,
-    borderRadiusSM: 10,
-    controlHeight: 36,
+    colorPrimary: '#1668dc',
+    colorInfo: '#1668dc',
+    colorSuccess: '#52c41a',
+    colorWarning: '#fa8c16',
+    colorError: '#ff4d4f',
+    colorLink: '#1668dc',
+    borderRadius: 6,
+    borderRadiusLG: 8,
+    borderRadiusSM: 4,
+    controlHeight: 32,
     fontSize: 14,
     fontFamily:
-      '"M PLUS Rounded 1c", "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
+      '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
   }
 }))
 </script>
