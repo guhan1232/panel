@@ -199,10 +199,43 @@ func (c *Client) request(method, path string, payload any, query map[string]stri
 		code := resp.StatusCode
 		var data any
 		if json.Unmarshal(raw, &body) == nil {
-			if v, ok := body["detail"].(string); ok && v != "" {
-				msg = v
-			} else if v, ok := body["message"].(string); ok && v != "" {
-				msg = v
+			switch d := body["detail"].(type) {
+			case string:
+				if d != "" {
+					msg = d
+				}
+			case []any:
+				// FastAPI 校验错误列表：loc 形如 ["body","domains",0]，拼接为可读信息
+				var parts []string
+				for _, item := range d {
+					m, ok := item.(map[string]any)
+					if !ok {
+						parts = append(parts, fmt.Sprint(item))
+						continue
+					}
+					loc := ""
+					if l, ok := m["loc"].([]any); ok {
+						var ls []string
+						for _, x := range l {
+							ls = append(ls, fmt.Sprint(x))
+						}
+						loc = strings.Join(ls, ".")
+					}
+					loc = strings.TrimPrefix(loc, "body.")
+					m2, _ := m["msg"].(string)
+					if loc != "" {
+						parts = append(parts, loc+": "+m2)
+					} else {
+						parts = append(parts, m2)
+					}
+				}
+				if len(parts) > 0 {
+					msg = strings.Join(parts, "; ")
+				}
+			default:
+				if v, ok := body["message"].(string); ok && v != "" {
+					msg = v
+				}
 			}
 			if v, ok := body["code"].(float64); ok {
 				code = int(v)
