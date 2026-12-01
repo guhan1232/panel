@@ -152,8 +152,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  Odometer, Connection, Coin, Shop, Box, Monitor, Timer, Warning, Folder, Cpu,
-  Share, Lock, Stamp, Document, Bell, Avatar, Setting, Expand, Fold, Sunny, Moon,
+  Odometer, Connection, Coin, Shop, Box, Monitor, Timer, Folder, Cpu,
+  Share, Stamp, Document, Bell, Avatar, Setting, Expand, Fold, Sunny, Moon,
   ArrowDown, SwitchButton, Menu, MoreFilled, Tunnel, Shield, Iphone, Aim
 } from '../antd-compat'
 import AppBindDialog from '../components/AppBindDialog.vue'
@@ -216,13 +216,11 @@ const allNavGroups = computed(() => [
   {
     label: tr('系统运维'),
     items: [
-      { path: '/cron', label: tr('计划任务'), icon: Timer, c: C.teal },
-      { path: '/alerts', label: tr('告警策略'), icon: Warning, c: C.red },
+      { path: '/tasks', label: tr('任务告警'), icon: Timer, c: C.teal },
       { path: '/files', label: tr('文件管理'), icon: Folder, c: C.amber },
       { path: '/proc', label: tr('进程管理'), icon: Cpu, c: C.pink },
       { path: '/tunnel', label: tr('隧道穿透'), icon: Tunnel, c: C.cyan },
       { path: '/nodes', label: tr('节点管理'), icon: Share, c: C.blue },
-      { path: '/firewall', label: tr('防火墙'), icon: Lock, c: C.orange },
       { path: '/security', label: tr('安全中心'), icon: Shield, c: C.red },
       { path: '/certs', label: tr('SSL 证书'), icon: Stamp, c: C.violet }
     ]
@@ -252,7 +250,7 @@ const mobileItems = computed(() =>
   [
     { path: '/dashboard', label: tr('仪表盘'), icon: Odometer },
     { path: '/website', label: tr('网站'), icon: Connection },
-    { path: '/cron', label: tr('计划任务'), icon: Timer },
+    { path: '/tasks', label: tr('任务告警'), icon: Timer },
     { path: '/files', label: tr('文件'), icon: Folder }
   ].filter(i => !hiddenNav.value.has(i.path))
 )

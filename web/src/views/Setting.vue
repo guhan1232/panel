@@ -760,13 +760,11 @@ const navToggleGroups: { label: string; items: NavToggleItem[] }[] = [
   {
     label: '系统运维',
     items: [
-      { path: '/cron', label: '计划任务' },
-      { path: '/alerts', label: '告警策略' },
+      { path: '/tasks', label: '任务告警' },
       { path: '/files', label: '文件管理' },
       { path: '/proc', label: '进程管理' },
       { path: '/tunnel', label: '隧道穿透' },
       { path: '/nodes', label: '节点管理' },
-      { path: '/firewall', label: '防火墙' },
       { path: '/security', label: '安全中心' },
       { path: '/certs', label: 'SSL 证书' }
     ]
