@@ -15,6 +15,7 @@ const dicts: Record<string, Dict> = {
     '网站': 'Websites',
     '数据库': 'Databases',
     '软件商店': 'Software Store',
+    'MC开服': 'MC Servers',
     'Docker 容器管理': 'Docker',
     '终端': 'Terminal',
     '计划任务': 'Cron Jobs',

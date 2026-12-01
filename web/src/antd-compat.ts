@@ -23,7 +23,8 @@ import {
   DeleteOutlined, LineChartOutlined, DesktopOutlined, CloseOutlined,
   InfoCircleFilled, CheckCircleFilled, ExclamationCircleFilled,
   MobileOutlined, QrcodeOutlined, AimOutlined,
-  SearchOutlined, ReloadOutlined, DownloadOutlined, EyeOutlined
+  SearchOutlined, ReloadOutlined, DownloadOutlined, EyeOutlined,
+  RocketOutlined
 } from '@ant-design/icons-vue'
 
 export const ElMessage = {
@@ -161,7 +162,8 @@ export {
   SearchOutlined as Search,
   ReloadOutlined as Reload,
   DownloadOutlined as Download,
-  EyeOutlined as View
+  EyeOutlined as View,
+  RocketOutlined as Rocket
 }
 
 /** Lightweight `v-loading` directive replacement (no Element Plus runtime). */

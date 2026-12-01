@@ -154,7 +154,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   Odometer, Connection, Coin, Shop, Box, Monitor, Timer, Folder, Cpu,
   Share, Stamp, Document, Bell, Avatar, Setting, Expand, Fold, Sunny, Moon,
-  ArrowDown, SwitchButton, Menu, MoreFilled, Tunnel, Shield, Iphone, Aim
+  ArrowDown, SwitchButton, Menu, MoreFilled, Tunnel, Shield, Iphone, Aim, Rocket
 } from '../antd-compat'
 import AppBindDialog from '../components/AppBindDialog.vue'
 import api from '../api'
@@ -209,6 +209,7 @@ const allNavGroups = computed(() => [
       { path: '/dns', label: tr('域名解析'), icon: Aim, c: C.teal },
       { path: '/databases', label: tr('数据库'), icon: Coin, c: C.orange },
       { path: '/softstore', label: tr('软件商店'), icon: Shop, c: C.violet },
+      { path: '/mcserver', label: tr('MC开服'), icon: Rocket, c: C.pink },
       { path: '/dockerstore', label: tr('Docker 容器管理'), icon: Box, c: C.cyan },
       ...(auth.role !== 'viewer' ? [{ path: '/terminal', label: tr('终端'), icon: Monitor, c: C.indigo }] : [])
     ]

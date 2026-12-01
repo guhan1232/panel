@@ -32,6 +32,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/modules/filem"
 	"cnb.cool/hanyuxin/panel/internal/modules/firewall"
 	"cnb.cool/hanyuxin/panel/internal/modules/mcp"
+	"cnb.cool/hanyuxin/panel/internal/modules/mcserver"
 	"cnb.cool/hanyuxin/panel/internal/modules/node"
 	"cnb.cool/hanyuxin/panel/internal/modules/paidcert"
 	"cnb.cool/hanyuxin/panel/internal/modules/proc"
@@ -228,6 +229,19 @@ func main() {
 		slog.Error("安全中心模块启动失败", "err", err)
 	}
 	vulnMod.Register(protected, protectedRW, protectedAdmin)
+
+	// MC 开服（MSLX 式开服：核心下载/Java 联动/进程守护/Web 控制台），
+	// 联动计划任务（定时备份）、防火墙（放行端口）、网站（状态页反代）、运行时管理（OpenJDK）
+	mcMod := mcserver.New(db, cfg.DataDir)
+	if err := mcMod.Start(); err != nil {
+		slog.Error("MC 开服模块启动失败", "err", err)
+	}
+	mcMod.SetCron(cronMod)
+	mcMod.Register(protected, protectedRW)
+	// 控制台 WS：握手是 GET，显式限角色（同节点终端）
+	r.GET("/api/ws/mc/:id", authSvc.EntranceRequired(), authSvc.Middleware(),
+		authSvc.RequireRole(auth.RoleAdmin, auth.RoleOperator), mcMod.HandleConsoleWS)
+	defer mcMod.Shutdown()
 
 	// SPA 静态资源（嵌入前端）
 	spaFS := webui.FS()

@@ -570,6 +570,35 @@ func (m *Module) create(c *gin.Context) {
 	core.OK(c, t)
 }
 
+// CreateTask 供其他模块编程创建任务（如 MC 开服一键定时备份）：
+// 校验类型与表达式 → 入库 → 立即注册到调度器（等同前端新建）。
+func (m *Module) CreateTask(name, taskType, spec, params string) (*Task, error) {
+	if !allowedTypes[taskType] {
+		return nil, fmt.Errorf("不支持的任务类型: %s", taskType)
+	}
+	if name == "" {
+		return nil, fmt.Errorf("任务名称不能为空")
+	}
+	if _, err := parser.Parse(spec); err != nil {
+		return nil, fmt.Errorf("cron 表达式无效: %w", err)
+	}
+	t := Task{Name: nameSanitizer.ReplaceAllString(name, "_"), Type: taskType, Spec: spec,
+		Params: params, Enabled: true}
+	if err := m.db.Create(&t).Error; err != nil {
+		return nil, err
+	}
+	if _, err := m.addEntry(&t); err != nil {
+		m.db.Delete(&t)
+		return nil, err
+	}
+	return &t, nil
+}
+
+// TaskCountByName 统计同名任务数（跨模块幂等创建用）。
+func (m *Module) TaskCountByName(name string, count *int64) {
+	m.db.Model(&Task{}).Where("name = ?", nameSanitizer.ReplaceAllString(name, "_")).Count(count)
+}
+
 func (m *Module) update(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	var t Task
