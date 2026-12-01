@@ -88,6 +88,20 @@
         { "key": "port", "label": "面板端口", "def": "16723", "required": true },
         { "key": "admin_pass", "label": "管理员密码（留空自动生成）", "def": "" }
       ]
+    },
+    {
+      "key": "java-env",
+      "name": "Java 运行环境",
+      "desc": "一键安装 OpenJDK（JDK，支持 8/11/17/21/22/23/24/25，多大版本共存，幂等可重复执行）：清华 Temurin 镜像优先 → 华为云通用构建回退 → apt/dnf/yum 发行版仓库兜底；自动写入 JAVA_HOME（/etc/profile.d/hanyuxin-java.sh）并可选软链为系统默认 java/javac；卸载应用不会自动删除 /opt/java、软链与 profile 文件（发行版方式安装的请用包管理器卸载）。",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "运行环境",
+      "icon": "☕",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/java-env.sh",
+      "params": [
+        { "key": "java_major", "label": "Java 大版本（如 8/11/17/21/25）", "def": "21", "required": true },
+        { "key": "set_default", "label": "设为系统默认 java（1=是，0=否）", "def": "1" }
+      ]
     }
   ]
 }

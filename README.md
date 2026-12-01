@@ -29,7 +29,8 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
     ├── system-tune.sh
     ├── nginx-log-clean.sh
     ├── bind-dns-panel.sh
-    └── disk-mount.sh
+    ├── disk-mount.sh
+    └── java-env.sh
 ```
 
 > DDNS-GO 为 `kind: "native"` 条目（二进制 + systemd 托管），直接定义在 catalog.json，无需脚本。
@@ -52,3 +53,4 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | ddns-go-native | 多服务商动态域名解析（native·网页配置） | web_port, interval |
 | bind-dns-panel | BIND DNS 运维面板（官方安装器部署，装后回显登录信息） | port, admin_pass |
 | disk-mount | 硬盘挂载与持久化（空盘格式化 + fstab，自动区分发行版装工具） | disk, mount_point, fs_type, options |
+| java-env | Java 运行环境 OpenJDK（清华 Temurin 优先/华为云回退/发行版兜底，多大版本共存） | java_major, set_default |
