@@ -305,6 +305,88 @@
           <a-button type="primary" size="small" :loading="appSaving" @click="saveAppConfig">保存 APP 配置</a-button>
         </template>
       </WmSectionCard>
+      <WmSectionCard class="setting-card" title="第三方登录（OAuth）" description="启用后用户可在登录页用 GitHub / Gitee / Google / 自定义 OIDC 账号登录面板；首次登录需绑定面板账号，也可开启自动注册直接建号">
+        <template #actions>
+          <a-button size="small" :loading="oauthLoading" @click="loadOAuth">刷新</a-button>
+        </template>
+        <WmNotice tone="info">回调地址需与提供商控制台中所填完全一致；面板仅能通过 HTTPS（或自签证书环境）回调。密钥加密存储于面板数据库。</WmNotice>
+        <div class="wm-mt-4">
+          <a-space wrap align="center">
+            <a-checkbox v-model:checked="oauthGlobal.auto_register">自动注册（未绑定用户首次登录自动创建账号，默认关闭）</a-checkbox>
+            <a-select v-if="oauthGlobal.auto_register" v-model:value="oauthGlobal.auto_role" style="width: 150px">
+              <a-select-option value="viewer">默认角色：只读</a-select-option>
+              <a-select-option value="operator">默认角色：操作员</a-select-option>
+              <a-select-option value="admin">默认角色：管理员</a-select-option>
+            </a-select>
+          </a-space>
+          <div class="wm-text-muted" style="font-size:12px;margin-top:4px">自动注册的账号无密码（仅可经第三方登录），可在「用户管理」重置密码。</div>
+        </div>
+        <WmSectionCard v-for="p in oauthProvs" :key="p.id" class="mcp-step" :title="p.label" dense quiet>
+          <template #actions>
+            <a-switch v-model:checked="p.enabled" checked-children="启用" un-checked-children="停用" />
+          </template>
+          <a-form layout="vertical" style="max-width: 640px">
+            <a-form-item label="Client ID">
+              <a-input v-model:value="p.client_id" :placeholder="p.client_id ? '' : '提供商控制台获取'" />
+            </a-form-item>
+            <a-form-item label="Client Secret" style="margin-bottom: 0">
+              <a-input-password v-model:value="oauthSecrets[p.id]" :placeholder="p.has_secret ? '已配置，留空保持不变' : '提供商控制台获取'" autocomplete="new-password" />
+            </a-form-item>
+            <a-form-item label="授权范围（Scope）">
+              <a-input v-model:value="p.scopes" placeholder="留空使用该提供商默认值" />
+            </a-form-item>
+            <template v-if="p.id === 'oidc'">
+              <a-form-item label="授权地址（Authorization URL）">
+                <a-input v-model:value="p.auth_url" placeholder="如 https://sso.example.com/realms/main/protocol/openid-connect/auth" />
+              </a-form-item>
+              <a-form-item label="令牌地址（Token URL）">
+                <a-input v-model:value="p.token_url" placeholder="如 https://sso.example.com/.../protocol/openid-connect/token" />
+              </a-form-item>
+              <a-form-item label="用户信息地址（UserInfo URL）">
+                <a-input v-model:value="p.user_info_url" placeholder="如 https://sso.example.com/.../protocol/openid-connect/userinfo" />
+              </a-form-item>
+              <a-form-item label="唯一 ID 字段 / 显示名字段">
+                <a-input v-model:value="p.sub_field" placeholder="sub（默认）" style="width: 220px" />
+                <a-input v-model:value="p.name_field" placeholder="preferred_username（默认）" style="width: 220px; margin-left: 8px" />
+              </a-form-item>
+            </template>
+            <a-form-item label="回调地址（提供商控制台需填写此值）" style="margin-bottom: 0">
+              <a-input :value="oauthCallbackURL(p.id)" readonly>
+                <template #addon-after>
+                  <a-button type="link" size="small" @click="copyText(oauthCallbackURL(p.id))">复制</a-button>
+                </template>
+              </a-input>
+              <div class="wm-text-muted" style="font-size:12px;margin-top:4px">反代后与面板对外地址不一致时，可在下方填写覆盖地址。</div>
+            </a-form-item>
+            <a-form-item label="回调地址覆盖（Base URL，可选）">
+              <a-input v-model:value="p.base_url" placeholder="留空使用面板对外地址，如 https://panel.example.com" />
+            </a-form-item>
+          </a-form>
+        </WmSectionCard>
+        <WmSectionCard class="mcp-step" title="我的第三方账号绑定" dense quiet>
+          <span class="wm-text-muted">为当前登录账号绑定第三方身份：绑定后可在登录页直接用第三方账号登录本面板（绑定流程需在提供商处授权一次）。</span>
+          <div class="wm-mt-4">
+            <a-space wrap>
+              <a-button v-for="b in oauthBinds" :key="b.provider" type="link" @click="oauthUnbindNow(b.provider)">
+                解绑 {{ b.label }}{{ b.username ? `（${b.username}）` : '' }}
+              </a-button>
+            </a-space>
+            <div class="wm-text-muted" style="margin: 6px 0 10px">已绑定 {{ oauthBinds.length }} 个第三方账号</div>
+            <a-space wrap>
+              <a-button v-for="p in oauthEnabled" :key="'link-' + p.id"
+                :disabled="oauthBinds.some((b: any) => b.provider === p.id)"
+                @click="oauthLinkNow(p.id)">
+                {{ oauthBinds.some((b: any) => b.provider === p.id) ? `${p.label} 已绑定` : `绑定 ${p.label}` }}
+              </a-button>
+              <span v-if="!oauthEnabled.length" class="wm-text-muted">暂无已启用的第三方登录</span>
+            </a-space>
+          </div>
+        </WmSectionCard>
+        <template #footer>
+          <span class="wm-text-muted st-foot-note">保存立即生效；已配置的 Secret 留空则保持不变</span>
+          <a-button size="small" type="primary" :loading="oauthSaving" @click="saveOAuth">保存 OAuth 配置</a-button>
+        </template>
+      </WmSectionCard>
       <WmSectionCard class="setting-card" title="CDN 加速（恒枢云 SCDN）" description="网站创建时可一键接入恒枢云 CDN：自动建 CDN 站点、上传绑定证书、自动配置 CNAME 解析。先在此手动保存 API 密钥。">
         <template #actions>
           <a-button size="small" @click="loadCdnStatus">刷新</a-button>
@@ -1217,12 +1299,94 @@ onMounted(async () => {
   loadBg()
   loadNavHidden()
   if (auth.role === 'admin') loadTokens()
+  loadOAuth()
+  handleOauthBoundQuery()
   checkUpgrade().catch(() => {})
   try {
     await brand.load()
     panelNameForm.value = brand.name.value
   } catch { /* 保持本地缓存 */ }
 })
+
+// ---- 第三方登录（OAuth）：提供商配置、全局策略与当前用户绑定 ----
+const oauthLoading = ref(false)
+const oauthSaving = ref(false)
+const oauthProvs = ref<any[]>([])
+const oauthEnabled = ref<{ id: string; label: string }[]>([]) // 匿名可读，供非 admin 用户的绑定按钮
+const oauthGlobal = reactive({ auto_register: false, auto_role: 'viewer' })
+const oauthSecrets = reactive<Record<string, string>>({})
+const oauthBinds = ref<any[]>([])
+
+async function loadOAuth() {
+  oauthLoading.value = true
+  try {
+    const d: any = await api.get('/auth/oauth/config')
+    oauthProvs.value = (d.providers || []).map((p: any) => ({ ...p }))
+    oauthGlobal.auto_register = !!d.global?.auto_register
+    oauthGlobal.auto_role = d.global?.auto_role || 'viewer'
+  } catch { /* 非 admin 忽略 */ }
+  try {
+    oauthEnabled.value = (await api.get('/auth/oauth/providers')) as any
+  } catch { oauthEnabled.value = [] }
+  try {
+    oauthBinds.value = (await api.get('/auth/oauth/binds')) as any
+  } catch { oauthBinds.value = [] }
+  oauthLoading.value = false
+}
+
+async function saveOAuth() {
+  oauthSaving.value = true
+  try {
+    await api.put('/auth/oauth/config', {
+      providers: oauthProvs.value,
+      secrets: { ...oauthSecrets },
+      global: { auto_register: oauthGlobal.auto_register, auto_role: oauthGlobal.auto_role }
+    })
+    Object.keys(oauthSecrets).forEach(k => delete oauthSecrets[k])
+    ElMessage.success('OAuth 配置已保存')
+    loadOAuth()
+  } finally {
+    oauthSaving.value = false
+  }
+}
+
+function oauthCallbackURL(id: string) {
+  const p: any = oauthProvs.value.find(x => x.id === id)
+  const base = p?.base_url ? String(p.base_url).replace(/\/+$/, '') : panelOrigin
+  return `${base}/api/auth/oauth/${id}/callback`
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.warning('复制失败，请手动选择复制')
+  }
+}
+
+// 发起绑定：带当前会话跳提供商授权页，回调后绑定当前用户并回设置页
+function oauthLinkNow(id: string) {
+  window.location.href = `/api/auth/oauth/${id}/link`
+}
+
+async function oauthUnbindNow(provider: string) {
+  try {
+    await ElMessageBox.confirm(`解绑后该第三方账号将无法登录面板，继续？`, '解绑确认', { type: 'warning' })
+  } catch { return }
+  await api.post(`/auth/oauth/unbind/${provider}`)
+  ElMessage.success('已解绑')
+  loadOAuth()
+}
+
+// link 回调成功后的提示（/setting?oauth_bound=1）
+function handleOauthBoundQuery() {
+  const q = new URLSearchParams(window.location.search)
+  if (q.get('oauth_bound')) {
+    ElMessage.success('第三方账号绑定成功')
+    window.history.replaceState({}, '', window.location.pathname)
+  }
+}
 
 // ---- CDN 加速（恒枢云 SCDN）：API 密钥手动配置 ----
 const cdnStatus = ref<any>({})

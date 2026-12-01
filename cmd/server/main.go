@@ -95,6 +95,7 @@ func main() {
 	authSvc.Register(api)
 	protected := api.Group("", authSvc.Middleware())
 	authSvc.RegisterAdmin(protected) // 用户管理（仅 admin）
+	authSvc.RegisterOAuthAdmin(protected) // 第三方 OAuth 登录配置（仅 admin）
 
 	// 多节点（Agent 反连走独立端点，token 鉴权；管理面走会话权限）
 	protectedRW := protected.Group("", authSvc.RequireRole(auth.RoleAdmin, auth.RoleOperator))

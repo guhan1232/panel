@@ -38,6 +38,9 @@ const dicts: Record<string, Dict> = {
     '登录': 'Sign in',
     '两因素验证码': '2FA code',
     '6 位动态码': '6-digit code',
+    '或使用第三方账号登录': 'Or sign in with',
+    '绑定并登录': 'Link & Sign in',
+    '返回登录': 'Back to sign in',
     // 通用操作
     '启动': 'Start',
     '停止': 'Stop',

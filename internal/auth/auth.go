@@ -60,11 +60,13 @@ type Service struct {
 	// 有效窗口内重放；容量超限时按时间清理，无长期增长。
 	totpUsed map[string]int64
 	qr       *qrStore
+	oau      *oauthStore
 }
 
 func New(db *gorm.DB, cfg *config.Config) *Service {
-	s := &Service{db: db, cfg: cfg, fails: map[string][]time.Time{}, totpUsed: map[string]int64{}, qr: newQRStore()}
+	s := &Service{db: db, cfg: cfg, fails: map[string][]time.Time{}, totpUsed: map[string]int64{}, qr: newQRStore(), oau: newOAuthStore()}
 	s.startFailCleaner()
+	initOAuthCrypt(cfg)
 	return s
 }
 
@@ -195,7 +197,17 @@ func (s *Service) Register(api gin.IRouter) {
 	api.GET("/auth/qr/state", s.qrState)
 	api.POST("/auth/qr/exchange", s.qrExchange)
 	api.GET("/app/check-update", s.appCheckUpdate)
+	// 第三方 OAuth 登录（internal/auth/oauth.go）：providers/start/callback/bind 匿名
+	// （安全入口之后），link/binds/unbind 需会话（link 禁止 viewer）。
+	s.oauthStartJanitor()
+	api.GET("/auth/oauth/providers", s.oauthProviders)
+	api.GET("/auth/oauth/:id/start", s.oauthStart)
+	api.GET("/auth/oauth/:id/callback", s.oauthCallback)
+	api.POST("/auth/oauth/bind", s.oauthBind)
 	authed := api.Group("", s.Middleware())
+	authed.GET("/auth/oauth/:id/link", s.RequireRole(RoleAdmin, RoleOperator), s.oauthLink)
+	authed.GET("/auth/oauth/binds", s.oauthBinds)
+	authed.POST("/auth/oauth/unbind/:id", s.oauthUnbind)
 	authed.POST("/auth/logout", s.logout)
 	authed.GET("/auth/me", s.me)
 	authed.POST("/setting/2fa/setup", s.twoFASetup)

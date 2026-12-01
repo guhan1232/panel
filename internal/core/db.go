@@ -42,6 +42,12 @@ const (
 	KAIConfig    = "ai_config_json"    // AI 大模型接入配置（OpenAI 兼容协议，漏洞扫描等模块共用）
 	KVulnScanCfg = "vulnscan_cfg_json" // 漏洞扫描自动扫描配置（开关/频率/上次自动扫描时间）
 
+	// 第三方 OAuth 登录（internal/auth/oauth.go）：提供商配置（明文 JSON）、
+	// client_secret（AES-GCM 加密后的 hex JSON）与全局策略（自动注册/默认角色）。
+	KOAuthProviders = "oauth_providers_json"
+	KOAuthSecrets   = "oauth_secrets_json"
+	KOAuthGlobal    = "oauth_global_json"
+
 	// 移动 APP（docs/APP.md §7）：对外地址、APK 分发与自更新检查。
 	KAppPublicURL    = "app_public_url"    // 面板对外访问地址（扫码登录 qr_text 的 host；空 = 自动推导）
 	KAppApkURL       = "app_apk_url"       // Android APK 下载地址（APP 自更新 + 设置页下载入口）
@@ -118,6 +124,17 @@ type Setting struct {
 	Value string `json:"value"`
 }
 
+// OAuthIdentity 面板账号与第三方 OAuth 身份（provider + subject 唯一）的绑定关系。
+type OAuthIdentity struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	UserID    uint      `gorm:"index" json:"user_id"`
+	Provider  string    `gorm:"size:32;uniqueIndex:idx_oauth_provider_subject" json:"provider"` // github | gitee | google | oidc
+	Subject   string    `gorm:"size:128;uniqueIndex:idx_oauth_provider_subject" json:"subject"` // 提供商侧用户唯一 ID
+	Username  string    `gorm:"size:128" json:"username"`                                       // 提供商侧显示名（登录页提示用）
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 // OpenDB 打开面板 SQLite 数据库（纯 Go 驱动，CGO_ENABLED=0 可编译），并自动迁移核心表。
 // D2：DSN 级 PRAGMA（busy_timeout/synchronous/journal_mode 对池中所有连接生效），
 // 连接池限 1——面板 QPS 低，单连接消除 SQLITE_BUSY 写冲突，busy_timeout 兜底。
@@ -139,7 +156,7 @@ func OpenDB(dataDir string) (*gorm.DB, error) {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
-	if err := db.AutoMigrate(&User{}, &Session{}, &Setting{}, &TerminalLog{}); err != nil {
+	if err := db.AutoMigrate(&User{}, &Session{}, &Setting{}, &TerminalLog{}, &OAuthIdentity{}); err != nil {
 		return nil, err
 	}
 	// 审计日志已改为文件存储（data/audit/*.log，保留 7 天）；清理旧数据库表释放空间

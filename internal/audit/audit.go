@@ -93,6 +93,9 @@ var opRules = []struct {
 	desc string
 }{
 	{regexp.MustCompile(`^POST /api/auth/login$`), "用户登录"},
+	{regexp.MustCompile(`^POST /api/auth/oauth/bind$`), "OAuth 第三方账号绑定登录"},
+	{regexp.MustCompile(`^POST /api/auth/oauth/unbind/[^/]+$`), "解绑 OAuth 第三方账号"},
+	{regexp.MustCompile(`^PUT /api/auth/oauth/config$`), "修改第三方登录（OAuth）配置"},
 	{regexp.MustCompile(`^POST /api/auth/logout$`), "退出登录"},
 	{regexp.MustCompile(`^POST /api/tasks$`), "创建计划任务"},
 	{regexp.MustCompile(`^PUT /api/tasks/[^/]+$`), "修改计划任务"},

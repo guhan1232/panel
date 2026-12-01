@@ -199,6 +199,7 @@ func (s *Service) removeUser(c *gin.Context) {
 	}
 	s.db.Delete(&target)
 	s.db.Where("user_id = ?", target.ID).Delete(&core.Session{})
+	s.oauthCleanIdentities(target.ID) // 联动清理第三方 OAuth 绑定
 	slog.Info("删除用户", "username", target.Username, "by", c.GetString("user"))
 	core.OK(c, nil)
 }
