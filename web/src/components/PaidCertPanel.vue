@@ -1,35 +1,18 @@
 <template>
   <div>
-    <WmSectionCard title="付费证书 · XinSSL 账户" description="配置密钥后可购买商业 SSL 证书（扣减 XinSSL 账户余额，需先完成实名认证）" flush>
+    <WmSectionCard title="付费证书" description="购买商业 SSL 证书（DV / OV / EV），下单扣减付费接口账户余额；签发后一键导入上方证书库并部署到网站" flush>
       <template #actions>
-        <span v-if="balanceText" class="wm-text-muted wm-row-stats">余额：{{ balanceText }}</span>
-        <a-button size="small" @click="loadBalance">查余额</a-button>
-      </template>
-      <div style="padding: 16px 20px; max-width: 720px">
-        <a-form layout="vertical">
-          <a-form-item label="站点地址">
-            <a-input v-model:value="cfg.base_url" placeholder="https://www.xinssl.com" />
-            <div class="hint">XinSSL 站点根地址，默认 https://www.xinssl.com</div>
-          </a-form-item>
-          <a-form-item label="API Key（SecretKey，xssl_ 开头）" style="margin-bottom: 12px">
-            <a-input-password v-model:value="cfg.api_key" class="wm-mono" :placeholder="cfgHint" />
-            <div class="hint">在 XinSSL「开放接口」处创建；保存后自动加密落库并验证可用性。同一套密钥也可用于免费证书接口。</div>
-          </a-form-item>
-          <a-button type="primary" size="small" :loading="savingCfg" @click="saveCfg">保存并验证</a-button>
-        </a-form>
-      </div>
-    </WmSectionCard>
-
-    <WmSectionCard title="付费证书订单" description="下单即扣余额；未签发订单取消后余额退回；签发后可一键导入上方证书库并部署到网站" flush>
-      <template #actions>
-        <span class="wm-text-muted wm-row-stats">{{ orders.length }} 笔订单</span>
+        <span class="wm-text-muted wm-row-stats">
+          <template v-if="balanceText">余额：{{ balanceText }} · </template>{{ orders.length }} 笔订单
+        </span>
       </template>
       <WmToolbar>
         <template #end>
+          <a-button size="small" @click="loadBalance">查余额</a-button>
           <a-button type="primary" size="small" @click="openProducts">申请付费证书</a-button>
           <a-button size="small" @click="loadOrders">刷新</a-button>
         </template>
-        <template #note>商业证书：DV / OV / EV，支持泛域名（仅 DNS 验证）。验证完成后点「触发验证」由 CA 复核签发。</template>
+        <template #note>商业证书支持泛域名（仅 DNS 验证）；验证完成后点「触发验证」由 CA 复核签发；未签发订单取消后余额退回。</template>
       </WmToolbar>
       <WmTable :data="orders" v-loading="loading" empty-title="还没有付费证书订单" empty-description="点「申请付费证书」从产品目录选择套餐开始。">
         <WmColumn prop="order_id" label="订单号" width="130"><template #default="{ row }"><b class="wm-mono">{{ row.order_id }}</b></template></WmColumn>
@@ -60,7 +43,7 @@
     </WmSectionCard>
 
     <!-- 产品目录 -->
-    <a-drawer v-model:open="prodDlg" title="XinSSL 证书产品目录" :width="760">
+    <a-drawer v-model:open="prodDlg" title="付费证书产品目录" :width="760">
       <a-form layout="inline" style="margin-bottom: 12px">
         <a-form-item label="类型">
           <a-select v-model:value="prodFilter" style="width: 120px" @change="loadProducts">
@@ -72,7 +55,7 @@
         </a-form-item>
         <a-button size="small" :loading="loadingProducts" @click="loadProducts">刷新产品</a-button>
       </a-form>
-      <WmTable :data="products" v-loading="loadingProducts" empty-title="没有产品数据" empty-description="请确认账户已配置且已完成 XinSSL 实名认证。">
+      <WmTable :data="products" v-loading="loadingProducts" empty-title="没有产品数据" empty-description="付费接口暂时不可用，请稍后重试。">
         <WmColumn prop="id" label="ID" width="70"><template #default="{ row }"><span class="wm-mono">{{ row.id }}</span></template></WmColumn>
         <WmColumn label="名称" min-width="180"><template #default="{ row }"><b>{{ prodField(row, 'name') }}</b></template></WmColumn>
         <WmColumn label="品牌" width="110"><template #default="{ row }">{{ prodField(row, 'brand') || prodField(row, 'brand_key') }}</template></WmColumn>
@@ -219,34 +202,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from '../antd-compat'
 import api from '../api'
 
-// ---- 配置 ----
-const cfg = reactive({ base_url: '', api_key: '' })
-const cfgHint = ref('未配置')
-const savingCfg = ref(false)
+// ---- 余额（付费接口内置密钥，无需前端配置） ----
 const balanceText = ref('')
-
-async function loadCfg() {
-  try {
-    const d: any = await api.get('/paidcert/config')
-    cfg.base_url = d.base_url || ''
-    cfgHint.value = d.api_key_masked || '未配置'
-  } catch { /* ignore */ }
-}
-
-async function saveCfg() {
-  savingCfg.value = true
-  try {
-    const d: any = await api.post('/paidcert/config', { api_key: cfg.api_key, base_url: cfg.base_url })
-    cfg.api_key = ''
-    await loadCfg()
-    if (d?.check === 'ok') ElMessage.success('已保存，密钥验证通过')
-    else if (d?.check === 'failed') ElMessage.warning('已保存，但验证失败：' + (d.check_msg || '未知原因'))
-    else ElMessage.success('已保存')
-    loadBalance()
-  } finally {
-    savingCfg.value = false
-  }
-}
 
 async function loadBalance() {
   try {
@@ -632,7 +589,6 @@ async function changeWay(v: string) {
 }
 
 onMounted(() => {
-  loadCfg()
   loadOrders()
   loadBalance()
 })

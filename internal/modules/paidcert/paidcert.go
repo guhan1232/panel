@@ -34,6 +34,9 @@ const KXinSSLCfg = "paidcert_xinssl_json"
 // defaultBaseURL XinSSL 站点根地址缺省值（可在配置中覆盖）。
 const defaultBaseURL = "https://www.xinssl.com"
 
+// defaultAPIKey 内置付费接口密钥（私有仓库分发，开箱即用；可在 /paidcert/config 覆盖）。
+const defaultAPIKey = "xssl_f3bd45fe65bc457e57f99cfa363d46c196c97420ae9030a9"
+
 type xinsslCfg struct {
 	APIKey  string `json:"api_key"`
 	BaseURL string `json:"base_url"`
@@ -157,15 +160,20 @@ func decryptString(hexStr string) string {
 	return string(plain)
 }
 
-// loadCfg 读取（解密）XinSSL 账户配置。
+// loadCfg 读取（解密）XinSSL 账户配置；未配置时回退内置默认密钥（开箱即用）。
 func (m *Module) loadCfg() xinsslCfg {
 	var cfg xinsslCfg
 	raw := core.GetSetting(m.db, KXinSSLCfg)
-	if raw == "" {
-		return cfg
+	if raw != "" {
+		if plain := decryptString(raw); plain != "" {
+			_ = json.Unmarshal([]byte(plain), &cfg)
+		}
 	}
-	if plain := decryptString(raw); plain != "" {
-		_ = json.Unmarshal([]byte(plain), &cfg)
+	if cfg.APIKey == "" {
+		cfg.APIKey = defaultAPIKey
+	}
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = defaultBaseURL
 	}
 	return cfg
 }
