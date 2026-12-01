@@ -1,41 +1,6 @@
 {
   "apps": [
     {
-      "key": "hello-test",
-      "name": "连通性测试脚本",
-      "desc": "验证脚本应用通道：输出环境变量与主机信息，无副作用。",
-      "kind": "script",
-      "version": "1.0.0",
-      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/hello-test.sh",
-      "params": [
-        { "key": "note", "label": "备注", "def": "" }
-      ]
-    },
-    {
-      "key": "system-tune",
-      "name": "系统基础优化",
-      "desc": "设置时区、配置 vm.swappiness、提升文件句柄数与常用内核参数（幂等，可重复执行）。",
-      "kind": "script",
-      "version": "1.1.0",
-      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/system-tune.sh",
-      "params": [
-        { "key": "timezone", "label": "时区", "def": "Asia/Shanghai" },
-        { "key": "swap_size", "label": "Swap 大小（MB，0=不创建）", "def": "2048" }
-      ]
-    },
-    {
-      "key": "nginx-log-clean",
-      "name": "Nginx 日志轮转清理",
-      "desc": "按大小轮转 /var/log/nginx 下日志并清理 7 天前归档（幂等）。",
-      "kind": "script",
-      "version": "1.0.0",
-      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/nginx-log-clean.sh",
-      "params": [
-        { "key": "max_mb", "label": "单文件触发阈值（MB）", "def": "100" },
-        { "key": "keep_days", "label": "归档保留天数", "def": "7" }
-      ]
-    },
-    {
       "key": "ddns-go-native",
       "name": "DDNS-GO",
       "desc": "ddns-go 6.18.0：多服务商动态域名解析（阿里云/腾讯云/Cloudflare/DNSPod 等 20+），systemd 服务托管；装后浏览器访问 http://服务器IP:配置端口 完成网页化配置（首次需设置账号密码），端口安装时自动放行（ufw/firewalld；云服务器安全组需自行放行）。配置存于 /root/.ddns_go_config.yaml，卸载应用不删除该文件。",
