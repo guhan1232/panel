@@ -29,7 +29,7 @@
           </template>
         </WmColumn>
         <WmColumn label="来源" width="100">
-          <template #default="{ row }"><WmStatusPill :label="row.source" :tone="row.source === 'acme' ? 'info' : 'neutral'" :dot="false" mono /></template>
+          <template #default="{ row }"><WmStatusPill :label="sourceLabel(row.source)" :tone="row.source === 'upload' ? 'neutral' : 'info'" :dot="false" mono /></template>
         </WmColumn>
         <WmColumn label="操作" width="130" fixed="right">
           <template #default="{ row }">
@@ -39,6 +39,9 @@
         </WmColumn>
       </WmTable>
     </WmSectionCard>
+
+    <!-- 付费证书（XinSSL 商业 SSL）：账户配置 / 产品下单 / 验证 / 导入 -->
+    <PaidCertPanel />
 
     <a-drawer v-model:open="issueDlg" title="申请免费证书（ACME）" :width="680">
       <a-form layout="vertical">
@@ -134,6 +137,12 @@
 import { computed, watch, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, Stamp } from '../antd-compat'
 import api from '../api'
+import PaidCertPanel from '../components/PaidCertPanel.vue'
+
+// 来源列显示：upload（上传）/ acme（免费签发）/ xinssl（付费证书导入）
+function sourceLabel(s: string): string {
+  return { upload: '上传', acme: 'ACME', xinssl: '付费' }[s] || s
+}
 
 const certs = ref<any[]>([])
 const loading = ref(false)

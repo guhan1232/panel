@@ -224,8 +224,7 @@ const allNavGroups = computed(() => [
       { path: '/nodes', label: tr('节点管理'), icon: Share, c: C.blue },
       { path: '/firewall', label: tr('防火墙'), icon: Lock, c: C.orange },
       { path: '/security', label: tr('安全中心'), icon: Shield, c: C.red },
-      { path: '/certs', label: tr('SSL 证书'), icon: Stamp, c: C.violet },
-      { path: '/paidcerts', label: tr('付费证书'), icon: Coin, c: C.amber }
+      { path: '/certs', label: tr('SSL 证书'), icon: Stamp, c: C.violet }
     ]
   },
   {

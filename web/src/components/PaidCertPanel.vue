@@ -1,6 +1,6 @@
 <template>
-  <div class="wm-page">
-    <WmSectionCard title="XinSSL 账户" description="配置密钥后可购买商业 SSL 证书（扣减 XinSSL 账户余额，需先完成实名认证）" flush>
+  <div>
+    <WmSectionCard title="付费证书 · XinSSL 账户" description="配置密钥后可购买商业 SSL 证书（扣减 XinSSL 账户余额，需先完成实名认证）" flush>
       <template #actions>
         <span v-if="balanceText" class="wm-text-muted wm-row-stats">余额：{{ balanceText }}</span>
         <a-button size="small" @click="loadBalance">查余额</a-button>
@@ -11,27 +11,27 @@
             <a-input v-model:value="cfg.base_url" placeholder="https://www.xinssl.com" />
             <div class="hint">XinSSL 站点根地址，默认 https://www.xinssl.com</div>
           </a-form-item>
-          <a-form-item label="API Key（密钥）" style="margin-bottom: 12px">
+          <a-form-item label="API Key（SecretKey，xssl_ 开头）" style="margin-bottom: 12px">
             <a-input-password v-model:value="cfg.api_key" class="wm-mono" :placeholder="cfgHint" />
-            <div class="hint">在 XinSSL「开放接口」处创建，xssl_ 开头；保存后自动加密落库并验证可用性。同一套密钥也可用于免费证书接口。</div>
+            <div class="hint">在 XinSSL「开放接口」处创建；保存后自动加密落库并验证可用性。同一套密钥也可用于免费证书接口。</div>
           </a-form-item>
           <a-button type="primary" size="small" :loading="savingCfg" @click="saveCfg">保存并验证</a-button>
         </a-form>
       </div>
     </WmSectionCard>
 
-    <WmSectionCard title="证书订单" description="下单即扣余额；未签发订单取消后余额退回；签发后可一键导入「SSL 证书」库" flush>
+    <WmSectionCard title="付费证书订单" description="下单即扣余额；未签发订单取消后余额退回；签发后可一键导入上方证书库并部署到网站" flush>
       <template #actions>
         <span class="wm-text-muted wm-row-stats">{{ orders.length }} 笔订单</span>
       </template>
       <WmToolbar>
         <template #end>
-          <a-button size="small" @click="openProducts">产品目录</a-button>
+          <a-button type="primary" size="small" @click="openProducts">申请付费证书</a-button>
           <a-button size="small" @click="loadOrders">刷新</a-button>
         </template>
-        <template #note>购买商业 SSL：DV / OV / EV，支持泛域名（仅 DNS 验证）。验证完成后点「触发验证」由 CA 复核签发。</template>
+        <template #note>商业证书：DV / OV / EV，支持泛域名（仅 DNS 验证）。验证完成后点「触发验证」由 CA 复核签发。</template>
       </WmToolbar>
-      <WmTable :data="orders" v-loading="loading" empty-title="还没有付费证书订单" empty-description="从「产品目录」选择证书套餐开始申请。">
+      <WmTable :data="orders" v-loading="loading" empty-title="还没有付费证书订单" empty-description="点「申请付费证书」从产品目录选择套餐开始。">
         <WmColumn prop="order_id" label="订单号" width="130"><template #default="{ row }"><b class="wm-mono">{{ row.order_id }}</b></template></WmColumn>
         <WmColumn label="产品" min-width="150">
           <template #default="{ row }">
@@ -88,7 +88,7 @@
       <div v-if="quoteText" class="hint wm-mt-2">最近询价：{{ quoteText }}</div>
     </a-drawer>
 
-    <!-- 申请证书 -->
+    <!-- 申请付费证书 -->
     <a-drawer v-model:open="orderDlg" :title="`申请付费证书${curProdName ? ' · ' + curProdName : ''}`" :width="680">
       <a-form layout="vertical">
         <div class="wm-form-sec">
@@ -324,7 +324,7 @@ function isIssued(status: string): boolean {
 async function importCert(row: any) {
   const d: any = await api.post(`/paidcert/orders/${row.id}/import`)
   Object.assign(row, d.order)
-  ElMessage.success(`证书已导入托管库（${d.dir}），可在「SSL 证书」页部署到网站`)
+  ElMessage.success(`证书已导入托管库（${d.dir}），可在上方证书列表部署到网站`)
   loadOrders()
 }
 
@@ -438,7 +438,7 @@ function summarizeQuote(row: any, d: any): string {
   return `${base} → ${JSON.stringify(d)}`
 }
 
-// ---- 申请证书 ----
+// ---- 申请付费证书 ----
 const orderDlg = ref(false)
 const submitting = ref(false)
 const quoting = ref(false)
