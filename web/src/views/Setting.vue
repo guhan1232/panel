@@ -718,13 +718,15 @@ const route = useRoute()
 const router = useRouter()
 
 // ---- 设置页锚点导航（分组滚动定位 + 高亮）----
-const tabOptions = [
+// 「网站流量」入口与托管站点绑定：创建过站点才显示（依据 /traffic/status 的 has_sites）
+const trafficTabAvailable = ref(false)
+const tabOptions = computed(() => [
   { value: 'account', label: '账号与安全' },
   { value: 'access', label: '接入与扩展' },
   { value: 'network', label: '网络与证书' },
   { value: 'ops', label: '系统运维' },
-  { value: 'traffic', label: '网站流量' }
-]
+  ...(trafficTabAvailable.value ? [{ value: 'traffic', label: '网站流量' }] : [])
+])
 const activeTab = ref((route.query.tab as string) || 'account')
 watch(activeTab, (t) => {
   router.replace({ query: { ...route.query, tab: t } })
@@ -762,6 +764,14 @@ function trafficFade(hex: string, alpha: number): string {
   if (m.length !== 6) return hex
   const n = parseInt(m, 16)
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
+}
+
+async function loadTrafficStatus() {
+  try {
+    const d: any = await api.get('/traffic/status')
+    trafficTabAvailable.value = !!d.has_sites
+    if (!trafficTabAvailable.value && activeTab.value === 'traffic') activeTab.value = 'account'
+  } catch { /* 静默 */ }
 }
 
 async function loadTrafficSummary() {
@@ -1521,7 +1531,8 @@ onMounted(async () => {
   handleOauthBoundQuery()
   checkUpgrade().catch(() => {})
   window.addEventListener('resize', onTrafficResize)
-  if (activeTab.value === 'traffic') refreshTraffic()
+  await loadTrafficStatus()
+  if (trafficTabAvailable.value && activeTab.value === 'traffic') refreshTraffic()
   try {
     await brand.load()
     panelNameForm.value = brand.name.value
