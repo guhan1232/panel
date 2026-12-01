@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/ipinfo"
 )
 
 const (
@@ -375,7 +376,17 @@ func (m *Module) list(c *gin.Context) {
 	if end > len(items) {
 		end = len(items)
 	}
-	core.OK(c, gin.H{"total": total, "items": items[start:end]})
+	// 归属地查询时附加（ipinfo 包内缓存 12 小时），不写入审计文件本身
+	pageItems := items[start:end]
+	out := make([]gin.H, 0, len(pageItems))
+	for _, e := range pageItems {
+		raw, _ := json.Marshal(e)
+		var h gin.H
+		_ = json.Unmarshal(raw, &h)
+		h["ip_location"] = ipinfo.Lookup(e.IP)
+		out = append(out, h)
+	}
+	core.OK(c, gin.H{"total": total, "items": out})
 }
 
 func (m *Module) terminalLogs(c *gin.Context) {

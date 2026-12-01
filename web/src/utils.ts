@@ -28,6 +28,18 @@ export function fmtCost(ms?: number | null): string {
   return `${(ms / 1000).toFixed(1)} s`
 }
 
+/** IP 归属地展示文本：国家 省份 城市 区县（后端 ip_location 对象，12h 缓存） */
+export function ipLocText(row: any): string {
+  const l = row?.ip_location
+  if (!l) return ''
+  return [l.country, l.province, l.city, l.district].filter(Boolean).join(' ')
+}
+
+/** IP 归属地运营商（供 title 提示） */
+export function ipISPText(row: any): string {
+  return row?.ip_location?.isp || ''
+}
+
 /**
  * Resolve chart colors from the live design tokens so ECharts follows the
  * active light / dark theme instead of hard-coded legacy hex values.

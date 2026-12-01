@@ -43,8 +43,11 @@
             <div class="wm-mono wm-truncate" style="margin-top: 2px" :title="row.path">{{ row.path }}</div>
           </template>
         </WmColumn>
-        <WmColumn label="来源 IP" width="130">
-          <template #default="{ row }"><span class="wm-mono">{{ row.ip || '-' }}</span></template>
+        <WmColumn label="来源 IP" width="180">
+          <template #default="{ row }">
+            <span class="wm-mono">{{ row.ip || '-' }}</span>
+            <div v-if="ipLocText(row)" class="wm-text-muted wm-truncate" style="font-size: 12px; line-height: 1.4" :title="ipISPText(row)">{{ ipLocText(row) }}</div>
+          </template>
         </WmColumn>
         <WmColumn label="状态" width="84">
           <template #default="{ row }">
@@ -89,7 +92,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { DocumentFill, Reload, Download, Search, View } from '../antd-compat'
 import api from '../api'
 import { useAuth } from '../stores/auth'
-import { fmtCost } from '../utils'
+import { fmtCost, ipISPText, ipLocText } from '../utils'
 
 const auth = useAuth()
 

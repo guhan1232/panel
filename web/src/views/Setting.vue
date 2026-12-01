@@ -155,7 +155,12 @@
           <WmStatusPill v-if="auth.role !== 'admin'" label="仅管理员可修改" tone="neutral" :dot="false" outline />
         </div>
         <WmTable :data="sessions" size="small" empty-title="没有在线会话" empty-description="">
-          <WmColumn label="IP" width="150"><template #default="{ row }"><span class="wm-mono">{{ row.ip }}</span></template></WmColumn>
+          <WmColumn label="IP / 归属地" width="190">
+            <template #default="{ row }">
+              <span class="wm-mono">{{ row.ip }}</span>
+              <div v-if="ipLocText(row)" class="wm-text-muted wm-truncate" style="font-size: 12px; line-height: 1.4" :title="ipISPText(row)">{{ ipLocText(row) }}</div>
+            </template>
+          </WmColumn>
           <WmColumn label="客户端" width="150">
             <template #default="{ row }">
               <WmStatusPill v-if="row.client === 'app'" :label="'APP' + (row.device_name ? ' · ' + row.device_name : '')" tone="success" :dot="false" />
@@ -625,6 +630,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from '../antd-compat'
 import AppBindDialog from '../components/AppBindDialog.vue'
 import api from '../api'
+import { ipISPText, ipLocText } from '../utils'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '../stores/auth'
 import { useBrand, DEFAULT_BG_URL } from '../stores/brand'

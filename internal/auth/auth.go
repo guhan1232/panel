@@ -22,6 +22,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/config"
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/ipinfo"
 )
 
 const (
@@ -796,6 +797,7 @@ func (s *Service) listSessions(c *gin.Context) {
 		items = append(items, gin.H{
 			"id":           r.Token,
 			"ip":           r.IP,
+			"ip_location":  ipinfo.Lookup(r.IP), // 12h 缓存，未命中时才请求远程接口
 			"ua":           r.UA,
 			"client":       client,
 			"device_name":  r.DeviceName,
