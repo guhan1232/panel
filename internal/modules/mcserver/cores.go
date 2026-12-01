@@ -58,19 +58,31 @@ func coreDefByKey(key string) (coreDef, bool) {
 }
 
 // RecommendJava 按 MC 版本推荐 Java 大版本。
-// 规则：≤1.16 → 8；1.17 → 17；1.18–1.20.4 → 17；≥1.20.5 → 21。
+// 规则：≤1.12 → 8；1.13–1.16 → 11；1.17–1.20.4 → 17；≥1.20.5 / 日期式新版本（26.x）→ 21。
 func RecommendJava(core, mcVersion string) int {
 	n := mcVerNums(mcVersion)
-	if len(n) >= 3 && (n[0] > 20 || (n[0] == 20 && n[1] >= 5)) {
+	if len(n) < 2 {
 		return 21
 	}
-	if n[0] >= 17 {
+	if n[0] > 1 { // 日期式版本（26.3 等）
+		return 21
+	}
+	if n[1] > 20 || (n[1] == 20 && len(n) >= 3 && n[2] >= 5) {
+		return 21
+	}
+	if n[1] >= 17 {
 		return 17
 	}
-	if n[0] >= 13 {
+	if n[1] >= 13 {
 		return 11
 	}
 	return 8
+}
+
+// isModernMC 是否为 1.17 及以上版本（Forge 模组服支持范围）。
+func isModernMC(mc string) bool {
+	n := mcVerNums(mc)
+	return len(n) >= 2 && (n[0] > 1 || n[1] >= 17)
 }
 
 // mcVerNums 解析 "1.21.4" → [1,21,4]（容错 forge/fabric 后缀）。
@@ -92,7 +104,7 @@ func atoi(s string) int {
 // meta 返回核心清单 / 下载源 / 实例根目录。
 func (m *Module) meta(c *gin.Context) {
 	sources := []gin.H{
-		{"id": "bmclapi", "name": "BMCLAPI 国内加速（推荐）"},
+		{"id": "bmclapi", "name": "国内加速（镜像优先，失败自动回退官方）"},
 		{"id": "official", "name": "官方源直连"},
 	}
 	core.OK(c, gin.H{
@@ -141,7 +153,7 @@ func (m *Module) versions(c *gin.Context) {
 	case "fabric":
 		vers, err = listFabricVersions(ctx)
 	case "forge":
-		vers, err = listForgeVersions(ctx, source)
+		vers, err = listForgeVersions(ctx)
 	case "bds":
 		vers = listBedrockVersions(ctx)
 	}
@@ -162,12 +174,35 @@ func firstVersion(vers []coreVersion) string {
 	return ""
 }
 
-// vanillaManifest 官方 / BMCLAPI 的 version_manifest_v2。
-func vanillaManifestURL(source string) string {
+// manifestCandidates 原版版本清单候选：官方优先（BMCLAPI 已下线清单镜像，旧路径仅作恢复兜底）。
+func manifestCandidates(source string) []string {
 	if source == "bmclapi" {
-		return "https://bmclapi2.bangbang93.com/version_manifest_v2.json"
+		return []string{
+			"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+			"https://bmclapi2.bangbang93.com/version_manifest_v2.json",
+		}
 	}
-	return "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+	return []string{"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"}
+}
+
+// forgeMetadataCandidates Forge 全量版本清单（maven-metadata.xml）候选：
+// promotions_slim.json 已停止更新（官方 files 站仅剩远古版本），metadata 为唯一权威来源；
+// BMCLAPI maven 镜像（302 跳高校镜像）优先，官方 maven 兜底。
+func forgeMetadataCandidates() []string {
+	return []string{
+		"https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/maven-metadata.xml",
+		"https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml",
+	}
+}
+
+// candidateURLs 候选下载地址：bmclapi 源镜像在前（经 302 跳高校镜像）、官方兜底；official 仅官方。
+func candidateURLs(u, source string) []string {
+	if source == "bmclapi" {
+		if rw := rewriteSource(u, "bmclapi"); rw != u {
+			return []string{rw, u}
+		}
+	}
+	return []string{u}
 }
 
 func listVanillaVersions(ctx context.Context, source string) ([]coreVersion, error) {
@@ -179,7 +214,7 @@ func listVanillaVersions(ctx context.Context, source string) ([]coreVersion, err
 			URL         string `json:"url"`
 		} `json:"versions"`
 	}
-	if err := httpGetJSON(ctx, vanillaManifestURL(source), &man); err != nil {
+	if err := httpGetJSONAny(ctx, manifestCandidates(source), &man); err != nil {
 		return nil, err
 	}
 	out := []coreVersion{}
@@ -195,18 +230,55 @@ func listVanillaVersions(ctx context.Context, source string) ([]coreVersion, err
 	return out, nil
 }
 
+// listPaperVersions fill.papermc.io v3（下载服务；api.papermc.io v1/v2/v3-legacy 已下线返回 410/404）。
+// versions 按大版本家族分组、组内新→旧排序，需展平并过滤预发布。
 func listPaperVersions(ctx context.Context) ([]coreVersion, error) {
 	var r struct {
-		Versions []string `json:"versions"`
+		Versions map[string][]string `json:"versions"`
 	}
-	if err := httpGetJSON(ctx, "https://api.papermc.io/v2/projects/paper", &r); err != nil {
+	if err := httpGetJSON(ctx, "https://fill.papermc.io/v3/projects/paper", &r); err != nil {
 		return nil, err
 	}
+	type fam struct {
+		name string
+		vers []string
+	}
+	fams := make([]fam, 0, len(r.Versions))
+	for k, vs := range r.Versions {
+		fams = append(fams, fam{k, vs})
+	}
+	sort.Slice(fams, func(i, j int) bool { return verFamilyGreater(fams[i].name, fams[j].name) })
 	out := []coreVersion{}
-	for _, v := range r.Versions {
-		out = append(out, coreVersion{Version: v})
+	for _, f := range fams {
+		for _, v := range f.vers {
+			if strings.Contains(v, "-rc") || strings.Contains(v, "-pre") {
+				continue
+			}
+			out = append(out, coreVersion{Version: v})
+		}
 	}
 	return out, nil
+}
+
+// verFamilyGreater 版本家族（"1.21" / "26.3"）数值降序比较，兼容日期式新版本号。
+func verFamilyGreater(a, b string) bool {
+	an, bn := verInts(a), verInts(b)
+	for i := 0; i < len(an) && i < len(bn); i++ {
+		if an[i] != bn[i] {
+			return an[i] > bn[i]
+		}
+	}
+	return len(an) > len(bn)
+}
+
+func verInts(s string) []int {
+	parts := strings.Split(s, ".")
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, _ := strconv.Atoi(p)
+		out = append(out, n)
+	}
+	return out
 }
 
 func listPurpurVersions(ctx context.Context) ([]coreVersion, error) {
@@ -221,6 +293,8 @@ func listPurpurVersions(ctx context.Context) ([]coreVersion, error) {
 	for _, v := range r.Versions {
 		out = append(out, coreVersion{Version: v})
 	}
+	// API 按版本升序返回，面板统一降序展示
+	sort.Slice(out, func(i, j int) bool { return verFamilyGreater(out[i].Version, out[j].Version) })
 	return out, nil
 }
 
@@ -245,47 +319,57 @@ func listFabricVersions(ctx context.Context) ([]coreVersion, error) {
 	return out, nil
 }
 
-func listForgeVersions(ctx context.Context, source string) ([]coreVersion, error) {
-	var r struct {
-		Promos map[string]string `json:"promos"`
-	}
-	url := rewriteSource("https://maven.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json", source)
-	if err := httpGetJSON(ctx, url, &r); err != nil {
+// forgeBuildRe 解析 maven-metadata.xml 的 <version>1.20.1-47.2.0</version> 条目。
+var forgeBuildRe = regexp.MustCompile(`<version>(\d+\.\d+(?:\.\d+)?)-([0-9][0-9.]*)</version>`)
+
+// listForgeVersions 经 maven-metadata 全量清单取每个 MC 版本（1.17+）的最新 Forge 构建。
+func listForgeVersions(ctx context.Context) ([]coreVersion, error) {
+	meta, err := httpGetTextAny(ctx, forgeMetadataCandidates(), 30*time.Second, 8<<20)
+	if err != nil {
 		return nil, err
 	}
-	type entry struct {
-		ver, label string
+	type ent struct {
+		mc, build string
 	}
-	entries := []entry{}
-	for k, build := range r.Promos {
-		if strings.HasSuffix(k, "-recommended") {
-			entries = append(entries, entry{strings.TrimSuffix(k, "-recommended"), "推荐 " + build})
-		} else if strings.HasSuffix(k, "-latest") {
-			entries = append(entries, entry{strings.TrimSuffix(k, "-latest"), "最新 " + build})
+	seq := map[string]int{}
+	latest := map[string]ent{}
+	for _, m := range forgeBuildRe.FindAllStringSubmatch(meta, -1) {
+		seq[m[1]]++ // metadata 按时间升序，最后一次出现即最新构建
+		latest[m[1]] = ent{m[1], m[2]}
+	}
+	if len(latest) == 0 {
+		return nil, fmt.Errorf("Forge 版本清单解析为空")
+	}
+	mcs := []string{}
+	for mc := range latest {
+		if isModernMC(mc) {
+			mcs = append(mcs, mc)
 		}
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		a, b := mcVerNums(entries[i].ver), mcVerNums(entries[j].ver)
-		for k := 0; k < 3; k++ {
-			if k >= len(a) || k >= len(b) {
-				break
-			}
-			if a[k] != b[k] {
-				return a[k] > b[k]
-			}
-		}
-		return false
-	})
+	sort.Slice(mcs, func(i, j int) bool { return verFamilyGreater(mcs[i], mcs[j]) })
 	out := []coreVersion{}
-	seen := map[string]bool{}
-	for _, e := range entries {
-		if e.ver == "" || seen[e.ver] || mcVerNums(e.ver)[0] < 17 {
-			continue
-		}
-		seen[e.ver] = true
-		out = append(out, coreVersion{Version: e.ver, Label: e.label})
+	for _, mc := range mcs {
+		out = append(out, coreVersion{Version: mc, Label: "最新 " + latest[mc].build})
 	}
 	return out, nil
+}
+
+// latestForgeBuild 取指定 MC 版本的最新 Forge 构建号。
+func latestForgeBuild(ctx context.Context, mcVer string) (string, error) {
+	meta, err := httpGetTextAny(ctx, forgeMetadataCandidates(), 30*time.Second, 8<<20)
+	if err != nil {
+		return "", fmt.Errorf("获取 Forge 构建清单失败: %w", err)
+	}
+	build := ""
+	for _, m := range forgeBuildRe.FindAllStringSubmatch(meta, -1) {
+		if m[1] == mcVer {
+			build = m[2]
+		}
+	}
+	if build == "" {
+		return "", fmt.Errorf("Forge 暂无 %s 的可用构建", mcVer)
+	}
+	return build, nil
 }
 
 // knownBedrockVersions 内置兜底版本（Mojang 无稳定版本清单 API）。
@@ -420,13 +504,13 @@ func (m *Module) installVanilla(t *installTask, s *McServer, source string) erro
 			URL string `json:"url"`
 		} `json:"versions"`
 	}
-	if err := httpGetJSON(ctx, vanillaManifestURL(source), &man); err != nil {
-		return err
+	if err := httpGetJSONAny(ctx, manifestCandidates(source), &man); err != nil {
+		return fmt.Errorf("获取版本清单失败: %w", err)
 	}
 	var vurl string
 	for _, v := range man.Versions {
 		if v.ID == s.MCVersion {
-			vurl = rewriteSource(v.URL, source)
+			vurl = v.URL // 版本 JSON 经 candidateURLs 走镜像→官方兜底
 			break
 		}
 	}
@@ -441,43 +525,40 @@ func (m *Module) installVanilla(t *installTask, s *McServer, source string) erro
 			} `json:"server"`
 		} `json:"downloads"`
 	}
-	if err := httpGetJSON(ctx, vurl, &ver); err != nil {
+	if err := httpGetJSONAny(ctx, candidateURLs(vurl, source), &ver); err != nil {
 		return err
 	}
 	jar := ver.Downloads.Server.URL
 	if jar == "" {
 		return fmt.Errorf("版本 %s 未提供服务端下载", s.MCVersion)
 	}
-	return m.downloadJar(t, s, rewriteSource(jar, source), s.MCVersion, ver.Downloads.Server.SHA1, ctx)
+	return m.downloadJar(t, s, candidateURLs(jar, source), s.MCVersion, ver.Downloads.Server.SHA1, ctx)
 }
 
-// installPaper Paper：api.papermc.io 取最新 build（SHA256 校验）。
+// installPaper Paper：fill.papermc.io v3 下载服务取最新构建（SHA256 校验）。
 func (m *Module) installPaper(t *installTask, s *McServer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	var b struct {
-		Builds []struct {
-			Build     int    `json:"build"`
-			Downloads struct {
-				Default struct {
-					Name   string `json:"name"`
-					SHA256 string `json:"sha256"`
-				} `json:"default"`
-			} `json:"downloads"`
-		} `json:"builds"`
+		ID        int    `json:"id"`
+		Channel   string `json:"channel"`
+		Downloads map[string]struct {
+			Name      string            `json:"name"`
+			Checksums map[string]string `json:"checksums"`
+			URL       string            `json:"url"`
+		} `json:"downloads"`
 	}
-	base := "https://api.papermc.io/v2/projects/paper/versions/" + s.MCVersion
-	if err := httpGetJSON(ctx, base+"/builds", &b); err != nil {
-		return err
+	if err := httpGetJSON(ctx, "https://fill.papermc.io/v3/projects/paper/versions/"+s.MCVersion+"/builds/latest", &b); err != nil {
+		return fmt.Errorf("获取 Paper 构建失败: %w", err)
 	}
-	if len(b.Builds) == 0 {
-		return fmt.Errorf("Paper %s 暂无可用构建", s.MCVersion)
+	dl, ok := b.Downloads["server:default"]
+	if !ok || dl.URL == "" {
+		return fmt.Errorf("Paper %s 构建未提供服务端下载", s.MCVersion)
 	}
-	latest := b.Builds[len(b.Builds)-1]
-	s.CoreVersion = strconv.Itoa(latest.Build)
+	s.CoreVersion = strconv.Itoa(b.ID)
 	m.db.Model(s).Update("core_version", s.CoreVersion)
-	url := fmt.Sprintf("%s/builds/%d/downloads/%s", base, latest.Build, latest.Downloads.Default.Name)
-	return m.downloadJar(t, s, url, s.MCVersion, latest.Downloads.Default.SHA256, ctx)
+	t.logf("选中 Paper 构建 #%d (%s)", b.ID, dl.Name)
+	return m.downloadJar(t, s, []string{dl.URL}, s.MCVersion, dl.Checksums["sha256"], ctx)
 }
 
 // installPurpur Purpur：api.purpurmc.org 取最新构建。
@@ -500,7 +581,7 @@ func (m *Module) installPurpur(t *installTask, s *McServer) error {
 	s.CoreVersion = v.Builds.Latest
 	m.db.Model(s).Update("core_version", s.CoreVersion)
 	url := fmt.Sprintf("%s/%s/download", base, v.Builds.Latest)
-	return m.downloadJar(t, s, url, s.MCVersion, "", ctx)
+	return m.downloadJar(t, s, []string{url}, s.MCVersion, "", ctx)
 }
 
 // installFabric Fabric：官方 launcher jar（首次启动自动下载依赖库）。
@@ -534,41 +615,31 @@ func (m *Module) installFabric(t *installTask, s *McServer) error {
 	s.CoreVersion = loaderVer
 	m.db.Model(s).Update("core_version", s.CoreVersion)
 	url := fmt.Sprintf("https://meta.fabricmc.net/v2/versions/loader/%s/%s/%s/server/jar", s.MCVersion, loaderVer, instVer)
-	return m.downloadJar(t, s, url, s.MCVersion, "", ctx)
+	return m.downloadJar(t, s, []string{url}, s.MCVersion, "", ctx)
 }
 
 // installForge Forge：下载 installer → java -jar installer --installServer（耗时较长）。
 // 启动文件由 installer 生成（run.sh + user_jvm_args.txt），启动时探测。
 func (m *Module) installForge(t *installTask, s *McServer, source string) error {
 	n := mcVerNums(s.MCVersion)
-	if len(n) == 0 || n[0] < 17 {
+	if len(n) < 2 || !isModernMC(s.MCVersion) {
 		return fmt.Errorf("Forge 仅支持 1.17 及以上版本（旧版本请使用 Fabric）")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 	defer cancel()
-	var promos struct {
-		Promos map[string]string `json:"promos"`
-	}
-	if err := httpGetJSON(ctx, rewriteSource("https://maven.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json", source), &promos); err != nil {
+	// promotions 已停更，从 maven-metadata 解析该 MC 版本的最新构建
+	build, err := latestForgeBuild(ctx, s.MCVersion)
+	if err != nil {
 		return err
-	}
-	build := promos.Promos[s.MCVersion+"-recommended"]
-	label := "推荐"
-	if build == "" {
-		build = promos.Promos[s.MCVersion+"-latest"]
-		label = "最新"
-	}
-	if build == "" {
-		return fmt.Errorf("Forge 暂无 %s 的可用构建", s.MCVersion)
 	}
 	s.CoreVersion = build
 	m.db.Model(s).Update("core_version", build)
-	t.logf("选中 Forge %s 构建（%s）", build, label)
+	t.logf("选中 Forge %s 构建（最新）", build)
 
-	url := rewriteSource(fmt.Sprintf("https://maven.minecraftforge.net/net/minecraftforge/forge/%s-%s/forge-%s-%s-installer.jar", s.MCVersion, build, s.MCVersion, build), source)
+	installerURLs := candidateURLs(fmt.Sprintf("https://maven.minecraftforge.net/net/minecraftforge/forge/%s-%s/forge-%s-%s-installer.jar", s.MCVersion, build, s.MCVersion, build), source)
 	installer := filepath.Join(s.Dir, "forge-installer.jar")
 	t.logf("下载 installer ...")
-	if err := downloadFile(ctx, url, installer, func(done, total int64) { setDLProgress(t, 18, 35, done, total) }); err != nil {
+	if err := downloadAny(ctx, installerURLs, installer, func(done, total int64) { setDLProgress(t, 18, 35, done, total) }); err != nil {
 		return fmt.Errorf("installer 下载失败: %w", err)
 	}
 	t.mu.Lock()
@@ -616,10 +687,8 @@ func (m *Module) installBedrock(t *installTask, s *McServer, source string) erro
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	url := rewriteSource("https://minecraftbedrock.azureedge.net/bin-linux/bedrock-server-"+s.MCVersion+".zip", source)
-	if source == "bmclapi" {
-		url = "https://minecraftbedrock.azureedge.net/bin-linux/bedrock-server-" + s.MCVersion + ".zip" // BMCLAPI 不镜像 BDS，回退官方
-	}
+	// BDS 无镜像源（BMCLAPI 不镜像），固定官方直连
+	url := "https://minecraftbedrock.azureedge.net/bin-linux/bedrock-server-" + s.MCVersion + ".zip"
 	t.logf("下载 BDS %s ...", s.MCVersion)
 	zipPath := filepath.Join(s.Dir, "bds.zip")
 	if err := downloadFile(ctx, url, zipPath, func(done, total int64) { setDLProgress(t, 10, 70, done, total) }); err != nil {
@@ -644,11 +713,11 @@ func (m *Module) installBedrock(t *installTask, s *McServer, source string) erro
 	return nil
 }
 
-// downloadJar 下载服务端 jar 并校验（sha256 / sha1，空串跳过）。
-func (m *Module) downloadJar(t *installTask, s *McServer, url, mcVer, checksum string, ctx context.Context) error {
+// downloadJar 下载服务端 jar（多候选源自动兜底）并校验（sha256 / sha1，空串跳过）。
+func (m *Module) downloadJar(t *installTask, s *McServer, urls []string, mcVer, checksum string, ctx context.Context) error {
 	t.logf("下载 %s 核心 (%s) ...", s.Core, mcVer)
 	jar := filepath.Join(s.Dir, "server.jar")
-	if err := downloadFile(ctx, url, jar, func(done, total int64) { setDLProgress(t, 18, 88, done, total) }); err != nil {
+	if err := downloadAny(ctx, urls, jar, func(done, total int64) { setDLProgress(t, 18, 88, done, total) }); err != nil {
 		return fmt.Errorf("核心下载失败: %w", err)
 	}
 	if checksum != "" {
@@ -816,6 +885,37 @@ func httpGetJSON(ctx context.Context, url string, out any) error {
 	return nil
 }
 
+// httpGetJSONAny 依次尝试候选 URL 获取 JSON（镜像 → 官方兜底），返回最后错误。
+func httpGetJSONAny(ctx context.Context, urls []string, out any) error {
+	var last error
+	for _, u := range urls {
+		err := httpGetJSON(ctx, u, out)
+		if err == nil {
+			return nil
+		}
+		last = err
+		slog.Warn("MC 模块清单源失败，尝试下一候选", "url", truncURL(u), "err", err)
+	}
+	return last
+}
+
+// downloadAny 依次尝试候选 URL 下载（镜像 → 官方兜底），首个成功即返回。
+func downloadAny(ctx context.Context, urls []string, dest string, prog func(done, total int64)) error {
+	var last error
+	for i, u := range urls {
+		err := downloadFile(ctx, u, dest, prog)
+		if err == nil {
+			if i > 0 {
+				slog.Info("MC 模块镜像源回退成功", "url", truncURL(u))
+			}
+			return nil
+		}
+		last = err
+		slog.Warn("MC 模块下载源失败，尝试下一候选", "url", truncURL(u), "err", err)
+	}
+	return fmt.Errorf("已尝试 %d 个下载源均失败: %w", len(urls), last)
+}
+
 func httpGetText(ctx context.Context, url string, timeout time.Duration, limit int64) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -837,6 +937,20 @@ func httpGetText(ctx context.Context, url string, timeout time.Duration, limit i
 		return "", err
 	}
 	return string(data), nil
+}
+
+// httpGetTextAny 依次尝试候选 URL 获取文本（镜像 → 官方兜底）。
+func httpGetTextAny(ctx context.Context, urls []string, timeout time.Duration, limit int64) (string, error) {
+	var last error
+	for _, u := range urls {
+		data, err := httpGetText(ctx, u, timeout, limit)
+		if err == nil {
+			return data, nil
+		}
+		last = err
+		slog.Warn("MC 模块清单源失败，尝试下一候选", "url", truncURL(u), "err", err)
+	}
+	return "", last
 }
 
 // downloadFile 流式下载到 dest，prog 上报进度（重定向自动跟随，总时长由调用方 ctx 管控）。

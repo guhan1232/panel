@@ -329,10 +329,13 @@ function recommendJava(core: string, v: string): number {
   if (core === 'bds') return 0
   const m = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(v || '')
   if (!m) return 21
-  const a = +m[1], b = +m[2]
-  if (a > 20 || (a === 20 && b >= 5)) return 21
-  if (a >= 17) return 17
-  if (a >= 13) return 11
+  const a = +m[1], b = +m[2], c = m[3] ? +m[3] : 0
+  if (a > 1) return 21 // 日期式新版本（26.x 等）
+  if (a === 1) {
+    if (b > 20 || (b === 20 && c >= 5)) return 21
+    if (b >= 17) return 17
+    if (b >= 13) return 11
+  }
   return 8
 }
 
