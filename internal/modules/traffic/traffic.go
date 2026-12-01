@@ -269,18 +269,15 @@ func (m *Module) ips(c *gin.Context) {
 	core.OK(c, gin.H{"total": total, "items": items})
 }
 
-// status GET /traffic/status —— 开关/最近解析时间/待补全数量/是否有托管站点。
+// status GET /traffic/status —— 开关/最近解析时间/待补全数量。
 func (m *Module) status(c *gin.Context) {
 	var ipCount int64
 	_ = m.db.Model(&SiteTrafficIP{}).Count(&ipCount).Error
-	var siteCnt int64
-	_ = m.db.Table("sites").Where("system = 0 OR system IS NULL").Count(&siteCnt).Error
 	core.OK(c, gin.H{
 		"enabled":     m.Enabled(),
 		"last_scan":   m.lastScanTime(),
 		"ips":         ipCount,
 		"pending_loc": len(m.locQueue),
-		"has_sites":   siteCnt > 0,
 	})
 }
 

@@ -72,9 +72,10 @@
         <WmColumn label="启用" width="80">
           <template #default="{ row }"><a-switch :checked="row.enabled && row.conf_exists" @change="toggle(row)" /></template>
         </WmColumn>
-        <WmColumn label="操作" width="270" fixed="right">
+        <WmColumn label="操作" width="310" fixed="right">
           <template #default="{ row }">
             <a-button type="link" size="small" @click="openEdit(row)">编辑</a-button>
+            <a-button type="link" size="small" @click="openTraffic(row)">流量</a-button>
             <a-dropdown>
               <a-button type="link" size="small">日志<span class="wm-icon wm-dd-icon"><ArrowDown /></span></a-button>
               <template #overlay>
@@ -329,17 +330,87 @@
       </template>
     </a-modal>
 
+    <!-- 站点访问流量（跟随站点：单站点视图） -->
+    <a-drawer v-model:open="trafficDlg" :title="'访问流量 - ' + traffic.site" :width="860">
+      <WmSectionCard title="访问总览" description="PV=请求数、UV=独立 IP、流量=响应字节合计；每分钟增量解析站点日志，CDN 接入站点自动按 X-Forwarded-For 识别真实访客 IP">
+        <template #actions>
+          <a-select v-model:value="traffic.days" size="small" style="width: 110px" @change="refreshTraffic">
+            <a-select-option :value="7">近 7 天</a-select-option>
+            <a-select-option :value="14">近 14 天</a-select-option>
+            <a-select-option :value="30">近 30 天</a-select-option>
+          </a-select>
+          <a-button size="small" :loading="traffic.refreshing" @click="runRefresh">立即解析</a-button>
+          <a-button size="small" @click="refreshTraffic">刷新</a-button>
+        </template>
+        <div class="traffic-stats">
+          <div class="traffic-stat"><span class="traffic-stat__k">今日请求 PV</span><b class="traffic-stat__v">{{ fmtInt(traffic.today.pv) }}</b></div>
+          <div class="traffic-stat"><span class="traffic-stat__k">今日访客 UV</span><b class="traffic-stat__v">{{ fmtInt(traffic.today.uv) }}</b></div>
+          <div class="traffic-stat"><span class="traffic-stat__k">今日流量</span><b class="traffic-stat__v">{{ fmtBytes(traffic.today.bytes) }}</b></div>
+          <div class="traffic-stat"><span class="traffic-stat__k">累计独立 IP</span><b class="traffic-stat__v">{{ fmtInt(traffic.total.ips) }}</b></div>
+          <div class="traffic-stat"><span class="traffic-stat__k">累计请求</span><b class="traffic-stat__v">{{ fmtInt(traffic.total.pv) }}</b></div>
+          <div class="traffic-stat"><span class="traffic-stat__k">累计流量</span><b class="traffic-stat__v">{{ fmtBytes(traffic.total.bytes) }}</b></div>
+        </div>
+        <div ref="trafficChartEl" class="traffic-chart"></div>
+        <WmNotice v-if="!traffic.enabled" tone="warning" class="wm-mt-4">统计已停用：停用期间不再解析日志，已统计数据保留；重新开启后从上次进度继续。</WmNotice>
+        <template #footer>
+          <div class="traffic-footer">
+            <span class="wm-text-muted">最近解析：{{ traffic.last_scan || '尚未解析' }} · IP 归属地由在线接口后台补全（内网 IP 直接标记）</span>
+            <span style="display: inline-flex; align-items: center; gap: 8px">
+              <span class="wm-text-muted">流量统计</span>
+              <a-switch size="small" checked-children="开" un-checked-children="关" :checked="traffic.enabled" :disabled="auth.role !== 'admin'" @change="toggleTraffic" />
+            </span>
+          </div>
+        </template>
+      </WmSectionCard>
+      <WmSectionCard class="wm-mt-4" title="访问 IP" description="按维度排序的来源 IP 列表：访问次数、累计流量与归属地">
+        <template #actions>
+          <a-select v-model:value="traffic.sort" size="small" style="width: 130px" @change="loadTrafficIPs">
+            <a-select-option value="hits">按访问次数</a-select-option>
+            <a-select-option value="bytes">按累计流量</a-select-option>
+            <a-select-option value="last_at">按最近访问</a-select-option>
+          </a-select>
+          <a-input-search v-model:value="traffic.q" placeholder="搜索 IP" size="small" style="width: 200px" allow-clear @search="loadTrafficIPs" />
+        </template>
+        <WmTable :data="traffic.ipItems" size="small" empty-title="暂无访问记录" empty-description="站点收到访问后，来源 IP 会出现在这里">
+          <WmColumn label="IP / 归属地" min-width="230">
+            <template #default="{ row }">
+              <span class="wm-mono">{{ row.ip }}</span>
+              <div v-if="ipLocText(row)" class="wm-text-muted wm-truncate" style="font-size: 12px; line-height: 1.4" :title="ipISPText(row)">{{ ipLocText(row) }}</div>
+              <div v-else class="wm-text-muted" style="font-size: 12px">归属地查询中…</div>
+            </template>
+          </WmColumn>
+          <WmColumn label="访问次数" width="100"><template #default="{ row }"><b>{{ fmtInt(row.hits) }}</b></template></WmColumn>
+          <WmColumn label="累计流量" width="100"><template #default="{ row }"><span class="wm-mono">{{ fmtBytes(row.bytes_sent) }}</span></template></WmColumn>
+          <WmColumn label="首次访问" width="150"><template #default="{ row }"><span class="wm-mono">{{ row.first_at }}</span></template></WmColumn>
+          <WmColumn label="最近访问" width="150"><template #default="{ row }"><span class="wm-mono">{{ row.last_at }}</span></template></WmColumn>
+        </WmTable>
+        <div class="traffic-footer wm-mt-2">
+          <span class="wm-text-muted">共 {{ fmtInt(traffic.ipTotal) }} 个 IP</span>
+          <a-pagination v-model:current="traffic.page" :page-size="traffic.size" :total="traffic.ipTotal" size="small" :show-size-changer="false" @change="loadTrafficIPs" />
+        </div>
+      </WmSectionCard>
+    </a-drawer>
+
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from '../antd-compat'
 import { Delete, ArrowDown, Box } from '../antd-compat'
+import * as echarts from 'echarts/core'
+import { LineChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+
+echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 import { useRouter } from 'vue-router'
 import api from '../api'
+import { chartPalette, fmtBytes, ipISPText, ipLocText } from '../utils'
+import { useAuth } from '../stores/auth'
 
 const router = useRouter()
+const auth = useAuth()
 
 // 类型显示：subtype 优先（Java/Node/...），否则按 type
 const typeLabel = (row: any) => {
@@ -1079,6 +1150,144 @@ async function uploadRestore() {
   uploadBakFile.value = null
   loadSiteBackups()
 }
+
+// ---- 站点访问流量（跟随站点：单站点视图）----
+const trafficDlg = ref(false)
+const traffic = reactive({
+  site: '',
+  days: 14,
+  enabled: true,
+  last_scan: '',
+  today: { pv: 0, uv: 0, bytes: 0 } as any,
+  total: { pv: 0, bytes: 0, ips: 0 } as any,
+  ipItems: [] as any[],
+  ipTotal: 0,
+  page: 1,
+  size: 10,
+  sort: 'hits',
+  q: '',
+  refreshing: false
+})
+const trafficChartEl = ref<HTMLElement>()
+let trafficChart: echarts.ECharts | null = null
+
+function fmtInt(n?: number | null): string {
+  if (n == null || isNaN(n)) return '-'
+  return Number(n).toLocaleString('en-US')
+}
+
+function trafficFade(hex: string, alpha: number): string {
+  const m = (hex || '').replace('#', '')
+  if (m.length !== 6) return hex
+  const n = parseInt(m, 16)
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
+}
+
+function openTraffic(row: any) {
+  traffic.site = row.name
+  traffic.q = ''
+  traffic.page = 1
+  trafficDlg.value = true
+  loadTrafficSummary()
+  loadTrafficIPs()
+}
+
+async function loadTrafficSummary() {
+  try {
+    const d: any = await api.get('/traffic/summary', { params: { site: traffic.site, days: traffic.days } })
+    traffic.enabled = !!d.enabled
+    traffic.last_scan = d.last_scan || ''
+    traffic.today = d.today || { pv: 0, uv: 0, bytes: 0 }
+    traffic.total = d.total || { pv: 0, bytes: 0, ips: 0 }
+    await nextTick()
+    renderTrafficChart(d.days || [], d.series || [])
+  } catch { /* 静默 */ }
+}
+
+async function loadTrafficIPs() {
+  try {
+    const d: any = await api.get('/traffic/ips', {
+      params: { site: traffic.site, page: traffic.page, size: traffic.size, sort: traffic.sort, q: traffic.q }
+    })
+    traffic.ipItems = d.items || []
+    traffic.ipTotal = d.total || 0
+  } catch { /* 静默 */ }
+}
+
+function refreshTraffic() {
+  traffic.page = 1
+  loadTrafficSummary()
+  loadTrafficIPs()
+}
+
+async function runRefresh() {
+  traffic.refreshing = true
+  try {
+    await api.post('/traffic/refresh', {})
+    await loadTrafficSummary()
+    await loadTrafficIPs()
+  } finally {
+    traffic.refreshing = false
+  }
+}
+
+async function toggleTraffic(v: any) {
+  try {
+    await api.post('/traffic/enabled', { enabled: !!v })
+    traffic.enabled = !!v
+    ElMessage.success(v ? '流量统计已开启' : '流量统计已停用')
+  } catch { /* api 层已弹窗 */ }
+}
+
+function renderTrafficChart(days: string[], series: any[]) {
+  if (!trafficChartEl.value) return
+  const p = chartPalette()
+  if (!trafficChart) trafficChart = echarts.init(trafficChartEl.value)
+  const area = (color: string, alpha: number) => new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+    { offset: 0, color: trafficFade(color, alpha) },
+    { offset: 1, color: trafficFade(color, 0.01) }
+  ])
+  trafficChart.setOption({
+    tooltip: { trigger: 'axis' as const },
+    legend: { data: ['请求 PV', '访客 UV'], textStyle: { color: p.muted, fontSize: 11 } },
+    grid: { left: 44, right: 48, top: 32, bottom: 24 },
+    xAxis: {
+      type: 'category' as const, data: days,
+      axisTick: { show: false },
+      axisLine: { lineStyle: { color: p.line } },
+      axisLabel: { color: p.muted, fontSize: 10 }
+    },
+    yAxis: [
+      { type: 'value' as const, axisLabel: { color: p.muted, fontSize: 10 }, splitLine: { lineStyle: { color: p.line, type: 'dashed' as const } } },
+      { type: 'value' as const, axisLabel: { color: p.muted, fontSize: 10, formatter: (v: number) => fmtBytes(v) }, splitLine: { show: false } }
+    ],
+    series: [
+      {
+        name: '请求 PV', type: 'line', smooth: true,
+        lineStyle: { width: 2.2, color: p.accent }, itemStyle: { color: p.accent },
+        areaStyle: { color: area(p.accent, 0.22) },
+        data: series.map((s: any) => s.pv)
+      },
+      {
+        name: '访客 UV', type: 'line', smooth: true, yAxisIndex: 1,
+        lineStyle: { width: 2.2, color: p.success }, itemStyle: { color: p.success },
+        areaStyle: { color: area(p.success, 0.16) },
+        data: series.map((s: any) => s.uv)
+      }
+    ]
+  } as any, true)
+  // 抽屉有展开动画：初始化时容器宽度未定，动画结束后校准一次尺寸
+  setTimeout(() => trafficChart?.resize(), 320)
+}
+
+function onTrafficResize() { trafficChart?.resize() }
+
+onMounted(() => window.addEventListener('resize', onTrafficResize))
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onTrafficResize)
+  trafficChart?.dispose()
+  trafficChart = null
+})
 </script>
 
 <style scoped>
@@ -1091,4 +1300,30 @@ async function uploadRestore() {
 /* 备份上传 */
 .bak-upload { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
 .bak-upload__name { font-size: 12px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 站点访问流量 */
+.traffic-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+.traffic-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--wm-line);
+  border-radius: 10px;
+  background: var(--wm-surface-2);
+}
+.traffic-stat__k { font-size: 11px; color: var(--wm-ink-3); }
+.traffic-stat__v { font-size: 20px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.traffic-chart { height: 260px; margin-top: var(--wm-s3); }
+.traffic-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
 </style>
