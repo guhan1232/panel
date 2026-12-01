@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -288,6 +289,10 @@ func (m *Module) products(c *gin.Context) {
 		if v := c.Query(k); v != "" {
 			query[k] = v
 		}
+	}
+	// 上游限制 page_size ≤ 50（超出返回 422），这里统一钳制
+	if ps, err := strconv.Atoi(query["page_size"]); err != nil || ps <= 0 || ps > 50 {
+		query["page_size"] = "50"
 	}
 	data, err := cl.ListProducts(query)
 	if err != nil {

@@ -337,10 +337,18 @@ function openProducts() {
 async function loadProducts() {
   loadingProducts.value = true
   try {
-    const q: any = { page: 1, page_size: 100 }
-    if (prodFilter.value) q.audit_type = prodFilter.value
-    const d: any = await api.get('/paidcert/products', { params: q })
-    products.value = extractList(d)
+    // 上游 page_size 上限 50，分页拉全
+    const pageSize = 50
+    const all: any[] = []
+    for (let page = 1; page <= 10; page++) {
+      const q: any = { page, page_size: pageSize }
+      if (prodFilter.value) q.audit_type = prodFilter.value
+      const d: any = await api.get('/paidcert/products', { params: q })
+      const list = extractList(d)
+      all.push(...list)
+      if (list.length < pageSize) break
+    }
+    products.value = all
   } catch {
     products.value = []
   } finally {
