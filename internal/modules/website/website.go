@@ -91,7 +91,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/panel-proxy/toggle", m.panelProxyToggle)
 	g.GET("/nginx/status", nginxStatus)
 	g.POST("/nginx/reload", nginxReload)
-	g.POST("/nginx/install", nginxInstall)
+	g.POST("/nginx/install", m.nginxInstall)
 	g.POST("/nginx/action", nginxAction)
 	g.GET("/nginx/configs", m.nginxConfigList)
 	g.GET("/nginx/config", nginxConfigRead)
@@ -196,6 +196,17 @@ log_format hanyuxin '$remote_addr - $remote_user [$time_local] '
 // accLogPlainRe 匹配「未指定格式名」的站点 access_log 行（已带 hanyuxin 的不匹配）。
 var accLogPlainRe = regexp.MustCompile(`(?m)^(\s*)access_log\s+(/var/log/nginx/hanyuxin_[^\s;]+\.access\.log)\s*;`)
 
+// ensureLogFormatFile 确保日志格式定义文件存在：站点 conf 的 access_log 引用
+// hanyuxin 格式，定义缺失时 nginx -t 直接 unknown log format。写 conf 前自愈
+// 只补缺失文件，不覆盖已有内容（可能被用户改过，内容校准由 EnsureLogFormat 负责）。
+func ensureLogFormatFile() error {
+	formatPath := filepath.Join(confDir, logFormatFile)
+	if _, err := os.Stat(formatPath); err == nil {
+		return nil
+	}
+	return os.WriteFile(formatPath, []byte(logFormatContent), 0o644)
+}
+
 // EnsureLogFormat 确保 Nginx 站点日志使用带 X-Forwarded-For 的 hanyuxin 格式（幂等，可重复调用）：
 //  1. 写入/校准 conf.d/hanyuxin-logformat.conf；
 //  2. 存量站点 conf（含 .conf.off）的 access_log 追加 hanyuxin 格式名；
@@ -276,6 +287,10 @@ func writeConfWithCheck(path, content string) error {
 	if _, err := os.Stat(confDir); err != nil {
 		return fmt.Errorf("未找到 %s，请先安装 nginx", confDir)
 	}
+	// 生成的 conf 引用 hanyuxin 日志格式，先确保定义文件存在
+	if err := ensureLogFormatFile(); err != nil {
+		return err
+	}
 	old, oldErr := os.ReadFile(path)
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return err
@@ -329,7 +344,7 @@ func nginxReload(c *gin.Context) {
 	core.OK(c, nil)
 }
 
-func nginxInstall(c *gin.Context) {
+func (m *Module) nginxInstall(c *gin.Context) {
 	script := `if command -v apt-get >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y nginx; elif command -v dnf >/dev/null 2>&1; then dnf install -y nginx && systemctl enable --now nginx; elif command -v yum >/dev/null 2>&1; then yum install -y nginx && systemctl enable --now nginx; else echo "未找到 apt-get/dnf/yum"; exit 1; fi`
 	out, code, err := execx.RunShell("website:install", 10*time.Minute, script)
 	if err != nil {
@@ -337,6 +352,11 @@ func nginxInstall(c *gin.Context) {
 		return
 	}
 	core.OK(c, nil)
+	// 面板可能先于 nginx 启动，启动时的日志格式升级会静默跳过；装完立即补齐，
+	// 否则首个站点 conf 引用 hanyuxin 格式时 nginx -t 会 unknown log format
+	if err := m.EnsureLogFormat(); err != nil {
+		slog.Warn("nginx 安装后日志格式初始化失败", "err", err)
+	}
 }
 
 func (m *Module) list(c *gin.Context) {
