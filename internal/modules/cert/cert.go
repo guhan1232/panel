@@ -580,29 +580,27 @@ func profileStr(ipCert bool) string {
 	return ""
 }
 
-func (m *Module) upload(c *gin.Context) {
-	var req struct {
-		CertPEM string `binding:"required"`
-		KeyPEM  string `binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		core.BindErr(c, err)
-		return
-	}
-	block, _ := pem.Decode([]byte(req.CertPEM))
+// ImportResult 导入结果（主域名 / 存储目录 / 到期时间）。
+type ImportResult struct {
+	Domain   string    `json:"domain"`
+	Dir      string    `json:"dir"`
+	NotAfter time.Time `json:"not_after"`
+}
+
+// ImportCert 导入外部签发的证书（付费 SSL 等来源），复用上传校验与落盘链路：
+// PEM 解析、私钥配对校验、meta 落盘（source 标记来源）、nginx reload 与 CDN 推送联动。
+func (m *Module) ImportCert(certPEM, keyPEM []byte, source string) (*ImportResult, error) {
+	block, _ := pem.Decode(certPEM)
 	if block == nil {
-		core.Err(c, 400, "证书 PEM 解析失败")
-		return
+		return nil, fmt.Errorf("证书 PEM 解析失败")
 	}
 	leaf, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		core.Err(c, 400, "证书解析失败: "+err.Error())
-		return
+		return nil, fmt.Errorf("证书解析失败: %w", err)
 	}
-	keyBlock, _ := pem.Decode([]byte(req.KeyPEM))
+	keyBlock, _ := pem.Decode(keyPEM)
 	if keyBlock == nil {
-		core.Err(c, 400, "私钥 PEM 解析失败")
-		return
+		return nil, fmt.Errorf("私钥 PEM 解析失败")
 	}
 	var priv crypto.PrivateKey
 	// N2：按 PEM 类型精确分派（旧逻辑用 Contains 且分支顺序反了："RSA PRIVATE KEY"
@@ -621,8 +619,7 @@ func (m *Module) upload(c *gin.Context) {
 		}
 	}
 	if err != nil {
-		core.Err(c, 400, "私钥解析失败: "+err.Error())
-		return
+		return nil, fmt.Errorf("私钥解析失败: %w", err)
 	}
 	// 证书与私钥配对校验
 	var privPub crypto.PublicKey
@@ -634,40 +631,50 @@ func (m *Module) upload(c *gin.Context) {
 	case ed25519.PrivateKey:
 		privPub = k.Public()
 	default:
-		core.Err(c, 400, "私钥类型不支持")
-		return
+		return nil, fmt.Errorf("私钥类型不支持")
 	}
 	privDER, err := x509.MarshalPKIXPublicKey(privPub)
 	if err != nil {
-		core.Err(c, 400, "私钥序列化失败: "+err.Error())
-		return
+		return nil, fmt.Errorf("私钥序列化失败: %w", err)
 	}
 	leafDER, err := x509.MarshalPKIXPublicKey(leaf.PublicKey)
 	if err != nil {
-		core.Err(c, 400, "证书公钥序列化失败: "+err.Error())
-		return
+		return nil, fmt.Errorf("证书公钥序列化失败: %w", err)
 	}
 	if !bytes.Equal(privDER, leafDER) {
-		core.Err(c, 400, "证书与私钥不匹配")
-		return
+		return nil, fmt.Errorf("证书与私钥不匹配")
 	}
 	if len(leaf.DNSNames) == 0 {
-		core.Err(c, 400, "证书不含 DNS 域名")
-		return
+		return nil, fmt.Errorf("证书不含 DNS 域名")
 	}
 	domain := leaf.DNSNames[0]
 	// N28：目录名取自 leaf.DNSNames[0]，x509 的 dNSName 可含 "/" 等字符，
 	// 未校验可在任意目录创建文件；限定为安全域名字符集。
 	if len(domain) > 253 || domainDirRe.FindStringSubmatch(domain) == nil {
-		core.Err(c, 400, "证书域名含非法字符，无法作为存储目录: "+domain)
-		return
+		return nil, fmt.Errorf("证书域名含非法字符，无法作为存储目录: %s", domain)
 	}
-	dir, err := m.saveCert(domain, []byte(req.CertPEM), []byte(req.KeyPEM), certMeta{Domains: leaf.DNSNames, Source: "upload"})
+	dir, err := m.saveCert(domain, certPEM, keyPEM, certMeta{Domains: leaf.DNSNames, Source: source})
 	if err != nil {
-		core.Err(c, 500, err.Error())
+		return nil, err
+	}
+	return &ImportResult{Domain: domain, Dir: absPath(dir), NotAfter: leaf.NotAfter}, nil
+}
+
+func (m *Module) upload(c *gin.Context) {
+	var req struct {
+		CertPEM string `binding:"required"`
+		KeyPEM  string `binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
 		return
 	}
-	core.OK(c, gin.H{"domain": domain, "dir": dir, "not_after": leaf.NotAfter})
+	res, err := m.ImportCert([]byte(req.CertPEM), []byte(req.KeyPEM), "upload")
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	core.OK(c, gin.H{"domain": res.Domain, "dir": res.Dir, "not_after": res.NotAfter})
 }
 
 func (m *Module) remove(c *gin.Context) {

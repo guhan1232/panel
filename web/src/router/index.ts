@@ -21,6 +21,7 @@ const router = createRouter({
         { path: 'firewall', component: () => import('../views/Firewall.vue'), meta: { title: '防火墙', group: '系统运维', desc: '统一抽象 ufw / firewalld，管理端口放行规则。' } },
         { path: 'security', component: () => import('../views/Security.vue'), meta: { title: '安全中心', group: '系统运维', desc: '盘点本机组件并联网匹配 OSV CVE 数据库，AI 补全风险分析与修复建议。' } },
         { path: 'certs', component: () => import('../views/Certs.vue'), meta: { title: 'SSL 证书', group: '系统运维', desc: '证书上传、Let’s Encrypt 签发与到期续期监控。' } },
+        { path: 'paidcerts', component: () => import('../views/PaidCerts.vue'), meta: { title: '付费证书', group: '系统运维', desc: 'XinSSL 商业 SSL 证书：下单（扣余额）、DNS/文件/邮箱验证与签发后一键导入证书库。' } },
         { path: 'cron', component: () => import('../views/Cron.vue'), meta: { title: '计划任务', group: '系统运维', desc: '内置调度引擎，六类任务与完整执行历史。' } },
         { path: 'files', component: () => import('../views/Files.vue'), meta: { title: '文件管理', group: '系统运维', desc: '浏览、编辑、上传下载、压缩解压与回收站删除。' } },
         { path: 'terminal', component: () => import('../views/Terminal.vue'), meta: { title: '终端', group: '站点与服务', desc: '基于登录会话鉴权的 Web 终端，操作全程审计。' } },

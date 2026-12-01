@@ -33,6 +33,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/modules/firewall"
 	"cnb.cool/hanyuxin/panel/internal/modules/mcp"
 	"cnb.cool/hanyuxin/panel/internal/modules/node"
+	"cnb.cool/hanyuxin/panel/internal/modules/paidcert"
 	"cnb.cool/hanyuxin/panel/internal/modules/proc"
 	rtm "cnb.cool/hanyuxin/panel/internal/modules/runtime"
 	"cnb.cool/hanyuxin/panel/internal/modules/setting"
@@ -153,6 +154,13 @@ func main() {
 	api.GET("/setting/bg", settingMod.BgPublic)
 	api.GET("/setting/bg-file", settingMod.BgFile)
 	certMod.Register(protected)
+
+	// XinSSL 付费 SSL 证书（账户余额购买商业证书：下单 / DNS·文件·邮箱验证 / 导入托管证书库）
+	paidcertMod := paidcert.New(db, cfg.DataDir, certMod)
+	if err := paidcertMod.Start(); err != nil {
+		slog.Error("付费证书模块启动失败", "err", err)
+	}
+	paidcertMod.Register(protected)
 
 	// 域名解析（多云服务商解析账户/记录管理 + 网站自动解析）
 	dnsMod := dns.New(db, cfg.DataDir)

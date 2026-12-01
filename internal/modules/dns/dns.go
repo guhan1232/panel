@@ -214,6 +214,50 @@ func (m *Module) AccountCredentials(accountID uint) (provider string, fields map
 	return a.Provider, m.accountFields(a), nil
 }
 
+// CreateRecordOnAccount 在指定解析账户上创建记录（付费证书 DNS 验证一键写入等模块间复用）。
+func (m *Module) CreateRecordOnAccount(accountID uint, zone, sub, rtype, value string, ttl int) (string, error) {
+	a, err := m.loadAccount(int(accountID))
+	if err != nil {
+		return "", err
+	}
+	p, err := m.providerFor(a)
+	if err != nil {
+		return "", err
+	}
+	return p.CreateRecord(zone, sub, rtype, value, ttl)
+}
+
+// FindZoneAccount 自动匹配能管理 domain 的托管解析账户（zone 与 domain 相等或为其后缀），
+// 返回 (账户ID, zone)。付费证书 DNS 验证未指定账户时自动选择。
+func (m *Module) FindZoneAccount(domain string) (uint, string, error) {
+	var accounts []DnsAccount
+	m.db.Order("id ASC").Find(&accounts)
+	var errs []string
+	for i := range accounts {
+		a := &accounts[i]
+		p, err := m.providerFor(a)
+		if err != nil {
+			errs = append(errs, a.Name+": "+err.Error())
+			continue
+		}
+		zones, err := p.ListZones()
+		if err != nil {
+			errs = append(errs, a.Name+": "+err.Error())
+			continue
+		}
+		for _, z := range zones {
+			zn := cleanName(z.Name)
+			if domain == zn || strings.HasSuffix(domain, "."+zn) {
+				return a.ID, zn, nil
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return 0, "", fmt.Errorf("匹配解析账户失败: %s", strings.Join(errs, "；"))
+	}
+	return 0, "", fmt.Errorf("没有托管账户能解析 %s（请先在「域名解析」添加对应服务商账户）", domain)
+}
+
 // ---- 账户 CRUD ----
 
 func (m *Module) listAccounts(c *gin.Context) {
