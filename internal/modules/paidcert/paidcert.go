@@ -32,7 +32,8 @@ import (
 const KXinSSLCfg = "paidcert_xinssl_json"
 
 // defaultBaseURL XinSSL 站点根地址缺省值（可在配置中覆盖）。
-const defaultBaseURL = "https://www.xinssl.com"
+// 注意：www.xinssl.com 无 DNS 解析记录，站点与开放接口都在主域 xinssl.com。
+const defaultBaseURL = "https://xinssl.com"
 
 // defaultAPIKey 内置付费接口密钥（私有仓库分发，开箱即用；可在 /paidcert/config 覆盖）。
 const defaultAPIKey = "xssl_f3bd45fe65bc457e57f99cfa363d46c196c97420ae9030a9"
@@ -174,6 +175,10 @@ func (m *Module) loadCfg() xinsslCfg {
 	}
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultBaseURL
+	}
+	// 存量兼容：www.xinssl.com 无 DNS 解析记录（历史默认值），统一归一化到主域
+	if strings.Contains(cfg.BaseURL, "//www.xinssl.com") {
+		cfg.BaseURL = strings.Replace(cfg.BaseURL, "//www.xinssl.com", "//xinssl.com", 1)
 	}
 	return cfg
 }
