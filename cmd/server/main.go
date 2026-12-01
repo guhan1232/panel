@@ -39,6 +39,7 @@ import (
 	rtm "cnb.cool/hanyuxin/panel/internal/modules/runtime"
 	"cnb.cool/hanyuxin/panel/internal/modules/setting"
 	"cnb.cool/hanyuxin/panel/internal/modules/term"
+	"cnb.cool/hanyuxin/panel/internal/modules/traffic"
 	"cnb.cool/hanyuxin/panel/internal/modules/vulnscan"
 	"cnb.cool/hanyuxin/panel/internal/modules/website"
 	"cnb.cool/hanyuxin/panel/internal/notify"
@@ -191,6 +192,21 @@ func main() {
 		slog.Error("网站模块启动失败", "err", err)
 	}
 	websiteMod.Register(protected)
+	// 站点日志升级为 hanyuxin 格式（记录 X-Forwarded-For）：流量统计据此识别
+	// CDN 接入站点的真实访客 IP（幂等；后台执行，不阻塞启动）
+	go func() {
+		if err := websiteMod.EnsureLogFormat(); err != nil {
+			slog.Warn("站点日志格式升级未完成（真实 IP 记录暂不可用）", "err", err)
+		}
+	}()
+	// 网站流量统计：增量解析托管站点的 Nginx 访问日志，聚合 PV/UV/IP/归属地
+	// （入口：系统设置 → 网站流量；默认开启，Setting key: traffic_enabled）
+	trafficMod := traffic.New(db)
+	if err := trafficMod.Start(); err != nil {
+		slog.Error("流量统计模块启动失败", "err", err)
+	}
+	trafficMod.Register(protected)
+	trafficMod.RegisterWrite(protectedRW)
 	certMod.Start()
 	dbmgr.New(db, cfg.DataDir).Register(protected)
 

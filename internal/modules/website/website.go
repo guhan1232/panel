@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -132,7 +133,7 @@ func genConf(s *Site) string {
 	} else {
 		w("server {\n    listen 80;\n    server_name %s;\n", domains)
 	}
-	w("    access_log %s;\n    error_log %s;\n", logAcc, logErr)
+	w("    access_log %s hanyuxin;\n    error_log %s;\n", logAcc, logErr)
 
 	switch s.Type {
 	case "static":
@@ -175,6 +176,100 @@ func confPath(name string, enabled bool) string {
 	}
 	return filepath.Join(confDir, "hanyuxin_"+name+".conf.off")
 }
+
+// ---- 日志格式（真实访客 IP）----
+
+// logFormatFile hanyuxin 日志格式定义文件（log_format 只能定义在 http 块；
+// conf.d/*.conf 由 nginx.conf 的 http 块 include，天然满足上下文要求）。
+// 文件名用中划线，避开站点 conf 的 hanyuxin_<name>.conf 命名空间。
+const logFormatFile = "hanyuxin-logformat.conf"
+
+// logFormatContent combined 基础上追加 xff 字段：CDN 回源时 $remote_addr 是
+// CDN 节点 IP，X-Forwarded-For 的最左侧非内网 IP 才是真实访客。
+const logFormatContent = `# 寒语馨面板：站点访问日志格式（combined + X-Forwarded-For，识别 CDN 接入的真实访客 IP）
+log_format hanyuxin '$remote_addr - $remote_user [$time_local] '
+                    '"$request" $status $body_bytes_sent '
+                    '"$http_referer" "$http_user_agent" '
+                    'xff="$http_x_forwarded_for"';
+`
+
+// accLogPlainRe 匹配「未指定格式名」的站点 access_log 行（已带 hanyuxin 的不匹配）。
+var accLogPlainRe = regexp.MustCompile(`(?m)^(\s*)access_log\s+(/var/log/nginx/hanyuxin_[^\s;]+\.access\.log)\s*;`)
+
+// EnsureLogFormat 确保 Nginx 站点日志使用带 X-Forwarded-For 的 hanyuxin 格式（幂等，可重复调用）：
+//  1. 写入/校准 conf.d/hanyuxin-logformat.conf；
+//  2. 存量站点 conf（含 .conf.off）的 access_log 追加 hanyuxin 格式名；
+//  3. 有变更时 nginx -t 校验，失败整体回滚，成功后 reload。
+//
+// 未安装 nginx 时静默跳过；reload 失败不回滚配置（下次启动自动生效）。
+func (m *Module) EnsureLogFormat() error {
+	if _, err := os.Stat(confDir); err != nil {
+		return nil // 未安装 nginx
+	}
+	type edit struct {
+		path    string
+		orig    []byte
+		created bool
+	}
+	var edits []edit
+	changed := false
+
+	// 1) 日志格式定义文件
+	formatPath := filepath.Join(confDir, logFormatFile)
+	if data, err := os.ReadFile(formatPath); err != nil || strings.TrimSpace(string(data)) != strings.TrimSpace(logFormatContent) {
+		edits = append(edits, edit{path: formatPath, orig: data, created: err != nil})
+		if err := os.WriteFile(formatPath, []byte(logFormatContent), 0o644); err != nil {
+			return err
+		}
+		changed = true
+	}
+
+	// 2) 存量站点 conf 升级（conf.d 内全部 hanyuxin_ 前缀文件，不依赖站点表）
+	entries, err := os.ReadDir(confDir)
+	if err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !strings.HasPrefix(name, "hanyuxin_") ||
+				(!strings.HasSuffix(name, ".conf") && !strings.HasSuffix(name, ".conf.off")) {
+				continue
+			}
+			full := filepath.Join(confDir, name)
+			data, err := os.ReadFile(full)
+			if err != nil || !accLogPlainRe.MatchString(string(data)) {
+				continue // 已升级或读取失败
+			}
+			edits = append(edits, edit{path: full, orig: data})
+			newText := accLogPlainRe.ReplaceAllString(string(data), "$1access_log $2 hanyuxin;")
+			if err := os.WriteFile(full, []byte(newText), 0o644); err != nil {
+				slog.Warn("日志格式升级失败", "file", full, "err", err)
+			}
+			changed = true
+		}
+	}
+
+	if !changed {
+		return nil
+	}
+
+	// 3) 整体校验：失败回滚全部改动
+	out, code, err := execx.Run("website", 30*time.Second, "nginx", "-t")
+	if err != nil {
+		for _, e := range edits {
+			if e.created {
+				_ = os.Remove(e.path)
+			} else {
+				_ = os.WriteFile(e.path, e.orig, 0o644)
+			}
+		}
+		return fmt.Errorf("nginx -t 校验失败(exit %d)，已回滚: %s", code, strings.TrimSpace(out))
+	}
+	if _, err := reloadNginx(); err != nil {
+		slog.Warn("日志格式升级后 reload 失败（重启 nginx 后生效）", "err", err)
+	}
+	slog.Info("nginx 站点日志已升级为 hanyuxin 格式（记录 X-Forwarded-For 真实访客 IP）")
+	return nil
+}
+
 
 // writeConfWithCheck 写入配置并 nginx -t 校验；失败恢复原内容。
 func writeConfWithCheck(path, content string) error {
