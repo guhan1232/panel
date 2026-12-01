@@ -1,4 +1,6 @@
-// oauth.go —— 第三方 OAuth 客户端登录（授权码流程）：GitHub / Gitee / Google / 自定义 OIDC。
+// oauth.go —— 第三方 OAuth 客户端登录（授权码流程）：自定义 OIDC 提供商，可配置多个。
+// 管理员在设置页添加任意 OIDC 提供商（Keycloak/Authentik/Auth0/Okta/Casdoor/CAS 等
+// 兼容 OAuth2 授权码的服务），每个独立配置 client_id/secret/端点/字段映射。
 //
 // 流程（login 模式）：登录页 GET /auth/oauth/:id/start → 302 授权页 → 提供商回调
 // GET /auth/oauth/:id/callback → state 一次性校验 → 换 access_token → 拉用户信息 →
@@ -49,23 +51,23 @@ const (
 	oauthBoundURL    = "/setting?oauth_bound=1" // link 成功后的回跳（设置页）
 )
 
-// OAuthProvCfg 单个 OAuth 提供商配置。
-// 内置 github / gitee / google 三个预设（URL 与字段已填好），oidc 为自定义通用提供商。
+// OAuthProvCfg 单个自定义 OAuth/OIDC 提供商配置（管理员可添加多个，ID 持久化）。
 type OAuthProvCfg struct {
-	ID       string `json:"id"`        // github | gitee | google | oidc
-	Label    string `json:"label"`     // 登录页按钮显示名
+	ID       string `json:"id"`    // 稳定标识（创建时生成，回调路由 /auth/oauth/:id/callback 使用）
+	Label    string `json:"label"` // 登录页按钮显示名
 	Enabled  bool   `json:"enabled"`
 	ClientID string `json:"client_id"`
-	Scopes   string `json:"scopes"` // 空 = 提供商默认值
+	Scopes   string `json:"scopes"` // 空 = 默认 "openid profile email"
 
-	// 自定义 OIDC / 覆盖预设端点（自定义 OIDC 必填）。
+	// OIDC 三端点（标准 OpenID Connect 发现文档中的 authorization_endpoint /
+	// token_endpoint / userinfo_endpoint，从 IdP 的 .well-known/openid-configuration 复制）。
 	AuthURL     string `json:"auth_url"`
 	TokenURL    string `json:"token_url"`
 	UserInfoURL string `json:"user_info_url"`
 
-	// 用户信息字段映射（oidc 用；github/gitee/google 已有合理默认）。
-	SubField  string `json:"sub_field"`  // 唯一 ID 字段（默认 sub，github/gitee 为 id）
-	NameField string `json:"name_field"` // 显示名字段（默认依次回退 preferred_username/login/name/email）
+	// 用户信息字段映射：唯一 ID 默认 sub；显示名默认 preferred_username。
+	SubField  string `json:"sub_field"`
+	NameField string `json:"name_field"`
 
 	BaseURL string `json:"base_url"` // 回调地址覆盖（反代后公网域名与面板对外地址不一致时填）
 }
@@ -76,22 +78,11 @@ type oauthGlobals struct {
 	AutoRole     string `json:"auto_role"`     // 自动注册的账号角色（默认 viewer）
 }
 
-// oauthPresets 内置提供商预设（URL/字段/默认 scope；未持久化时 GET config 返回此默认）。
-var oauthPresets = map[string]OAuthProvCfg{
-	"github": {ID: "github", Label: "GitHub", AuthURL: "https://github.com/login/oauth/authorize",
-		TokenURL: "https://github.com/login/oauth/access_token", UserInfoURL: "https://api.github.com/user",
-		Scopes: "read:user", SubField: "id", NameField: "login"},
-	"gitee": {ID: "gitee", Label: "Gitee", AuthURL: "https://gitee.com/oauth/authorize",
-		TokenURL: "https://gitee.com/oauth/token", UserInfoURL: "https://gitee.com/api/v5/user",
-		Scopes: "user_info", SubField: "id", NameField: "login"},
-	"google": {ID: "google", Label: "Google", AuthURL: "https://accounts.google.com/o/oauth2/v2/auth",
-		TokenURL: "https://oauth2.googleapis.com/token", UserInfoURL: "https://openidconnect.googleapis.com/v1/userinfo",
-		Scopes: "openid email profile", SubField: "sub", NameField: "email"},
-	"oidc": {ID: "oidc", Label: "自定义 OIDC", Scopes: "openid profile email",
-		SubField: "sub", NameField: "preferred_username"},
-}
+// 提供商数量上限与 ID 规则：ID 为前端创建时生成的稳定标识（进回调 URL），仅允许
+// 字母/数字/中划线，防路由注入；数量上限防配置表无界增长。
+const oauthMaxProviders = 10
 
-var oauthPresetOrder = []string{"github", "gitee", "google", "oidc"}
+var oauthIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{1,31}$`)
 
 // ---- AES-GCM（client_secret 加密；密钥来源与终端凭据一致：server.secret 优先，缺省 dataDir/.auth.key）----
 
@@ -263,22 +254,12 @@ func (s *Service) oauthStartJanitor() {
 
 // ---- 配置读写 ----
 
-// oauthLoadCfg 读取全部 OAuth 配置：提供商（明文 JSON，缺失时回预置默认）、
-// client_secret（AES-GCM 密文 JSON）、全局策略。
-func (s *Service) oauthLoadCfg() (map[string]OAuthProvCfg, map[string]string, oauthGlobals) {
-	provs := map[string]OAuthProvCfg{}
-	for id, p := range oauthPresets {
-		provs[id] = p
-	}
+// oauthLoadCfg 读取全部 OAuth 配置：自定义提供商列表（明文 JSON，按存储顺序）、
+// client_secret（AES-GCM 密文 JSON，key 为提供商 id）、全局策略。
+func (s *Service) oauthLoadCfg() ([]OAuthProvCfg, map[string]string, oauthGlobals) {
+	var provs []OAuthProvCfg
 	if raw := core.GetSetting(s.db, core.KOAuthProviders); raw != "" {
-		var saved []OAuthProvCfg
-		if json.Unmarshal([]byte(raw), &saved) == nil {
-			for _, p := range saved {
-				if _, ok := oauthPresets[p.ID]; ok {
-					provs[p.ID] = p
-				}
-			}
-		}
+		_ = json.Unmarshal([]byte(raw), &provs)
 	}
 	secrets := map[string]string{}
 	if raw := core.GetSetting(s.db, core.KOAuthSecrets); raw != "" {
@@ -296,12 +277,20 @@ func (s *Service) oauthLoadCfg() (map[string]OAuthProvCfg, map[string]string, oa
 	return provs, secrets, g
 }
 
-func (s *Service) oauthSaveProviders(provs map[string]OAuthProvCfg) error {
-	arr := make([]OAuthProvCfg, 0, len(oauthPresetOrder))
-	for _, id := range oauthPresetOrder {
-		arr = append(arr, provs[id])
+// oauthByID 按配置列表构建 id → 配置映射（端点按 id 查找用）。
+func oauthByID(list []OAuthProvCfg) map[string]OAuthProvCfg {
+	m := make(map[string]OAuthProvCfg, len(list))
+	for _, p := range list {
+		m[p.ID] = p
 	}
-	raw, _ := json.Marshal(arr)
+	return m
+}
+
+func (s *Service) oauthSaveProviders(provs []OAuthProvCfg) error {
+	raw, err := json.Marshal(provs)
+	if err != nil {
+		return err
+	}
 	return core.SetSetting(s.db, core.KOAuthProviders, string(raw))
 }
 
@@ -316,7 +305,7 @@ func (s *Service) oauthRedirectURI(c *gin.Context, p OAuthProvCfg) string {
 	return s.publicHost(c) + "/api/auth/oauth/" + p.ID + "/callback"
 }
 
-// oauthAuthURL 构造授权页地址。
+// oauthAuthURL 构造授权页地址（标准 OAuth2 授权码参数）。
 func (s *Service) oauthAuthURL(c *gin.Context, p OAuthProvCfg, state string) string {
 	u, err := url.Parse(p.AuthURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
@@ -328,10 +317,6 @@ func (s *Service) oauthAuthURL(c *gin.Context, p OAuthProvCfg, state string) str
 	q.Set("response_type", "code")
 	q.Set("scope", p.Scopes)
 	q.Set("state", state)
-	if p.ID == "google" {
-		q.Set("access_type", "online")
-		q.Set("prompt", "select_account") // 多 Google 账号时允许选择，避免静默复用上次登录
-	}
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -344,51 +329,22 @@ func oauthRedirectErr(c *gin.Context, msg string) {
 
 var oauthClient = &http.Client{Timeout: oauthHTTPTimeout}
 
-// oauthExchangeToken 用授权码换 access_token。
-// GitHub：POST + Accept: application/json；Gitee：官方文档为 GET query 参数；
-// Google / 自定义 OIDC：标准 form POST（grant_type=authorization_code）。
+// oauthExchangeToken 用授权码换 access_token（标准 OAuth2：form POST +
+// grant_type=authorization_code；响应兼容 JSON 与 form 编码两种格式）。
 func oauthExchangeToken(p OAuthProvCfg, secret, code, redirectURI string) (string, error) {
-	var req *http.Request
-	var err error
-	switch p.ID {
-	case "gitee":
-		u := p.TokenURL + "?" + url.Values{
-			"grant_type":   {"authorization_code"},
-			"code":         {code},
-			"client_id":    {p.ClientID},
-			"client_secret": {secret},
-			"redirect_uri": {redirectURI},
-		}.Encode()
-		req, err = http.NewRequest(http.MethodGet, u, nil)
-	case "github":
-		form := url.Values{
-			"client_id":     {p.ClientID},
-			"client_secret": {secret},
-			"code":          {code},
-			"redirect_uri":  {redirectURI},
-		}
-		req, err = http.NewRequest(http.MethodPost, p.TokenURL, strings.NewReader(form.Encode()))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			req.Header.Set("Accept", "application/json") // GitHub 缺省返回 form 编码，强制 JSON
-		}
-	default:
-		form := url.Values{
-			"grant_type":    {"authorization_code"},
-			"code":          {code},
-			"client_id":     {p.ClientID},
-			"client_secret": {secret},
-			"redirect_uri":  {redirectURI},
-		}
-		req, err = http.NewRequest(http.MethodPost, p.TokenURL, strings.NewReader(form.Encode()))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			req.Header.Set("Accept", "application/json")
-		}
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {p.ClientID},
+		"client_secret": {secret},
+		"redirect_uri":  {redirectURI},
 	}
+	req, err := http.NewRequest(http.MethodPost, p.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
 	resp, err := oauthClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("连接授权服务器失败: %w", err)
@@ -452,36 +408,14 @@ func oauthStr(m map[string]any, keys ...string) string {
 	return ""
 }
 
-// oauthFetchUser 拉取提供商用户信息。
-// GitHub/Gitee 的 v4 生态用 id 做唯一标识；标准 OIDC（Google/自定义）用 sub。
+// oauthFetchUser 拉取提供商用户信息（标准 OIDC：Bearer 访问 UserInfo 端点，唯一标识 sub）。
 func oauthFetchUser(p OAuthProvCfg, accessToken string) (oauthUserInfo, error) {
-	var req *http.Request
-	var err error
-	switch p.ID {
-	case "github":
-		req, err = http.NewRequest(http.MethodGet, p.UserInfoURL, nil)
-		if err == nil {
-			req.Header.Set("Accept", "application/vnd.github+json")
-			// GitHub API 强制要求 User-Agent
-			req.Header.Set("User-Agent", "hanyuxin-panel")
-			req.Header.Set("Authorization", "Bearer "+accessToken)
-		}
-	case "gitee":
-		sep := "?"
-		if strings.Contains(p.UserInfoURL, "?") {
-			sep = "&"
-		}
-		u := p.UserInfoURL + sep + "access_token=" + url.QueryEscape(accessToken)
-		req, err = http.NewRequest(http.MethodGet, u, nil)
-	default:
-		req, err = http.NewRequest(http.MethodGet, p.UserInfoURL, nil)
-		if err == nil {
-			req.Header.Set("Authorization", "Bearer "+accessToken)
-		}
-	}
+	req, err := http.NewRequest(http.MethodGet, p.UserInfoURL, nil)
 	if err != nil {
 		return oauthUserInfo{}, err
 	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Accept", "application/json")
 	resp, err := oauthClient.Do(req)
 	if err != nil {
 		return oauthUserInfo{}, fmt.Errorf("获取用户信息失败: %w", err)
@@ -496,16 +430,13 @@ func oauthFetchUser(p OAuthProvCfg, accessToken string) (oauthUserInfo, error) {
 	}
 	var m map[string]any
 	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
+	dec.UseNumber() // 大数 ID 不受 float64 精度影响
 	if err := dec.Decode(&m); err != nil {
 		return oauthUserInfo{}, fmt.Errorf("用户信息解析失败: %w", err)
 	}
 	subField := strings.TrimSpace(p.SubField)
 	if subField == "" {
 		subField = "sub"
-		if p.ID == "github" || p.ID == "gitee" {
-			subField = "id"
-		}
 	}
 	nameField := strings.TrimSpace(p.NameField)
 	info := oauthUserInfo{Subject: oauthStr(m, subField)}
@@ -513,7 +444,7 @@ func oauthFetchUser(p OAuthProvCfg, accessToken string) (oauthUserInfo, error) {
 		info.DisplayName = oauthStr(m, nameField)
 	}
 	if info.DisplayName == "" {
-		info.DisplayName = oauthStr(m, "preferred_username", "login", "name", "email", "sub")
+		info.DisplayName = oauthStr(m, "preferred_username", "name", "email", "sub")
 	}
 	if info.Subject == "" {
 		info.Subject = oauthStr(m, "sub", "id") // 字段映射配错时兜底
@@ -544,10 +475,9 @@ func (s *Service) oauthLogin(c *gin.Context, u *core.User, ip string) error {
 // oauthProviders GET /auth/oauth/providers（匿名，登录页渲染按钮用）：仅回已启用且配置完整的提供商。
 func (s *Service) oauthProviders(c *gin.Context) {
 	provs, secrets, _ := s.oauthLoadCfg()
-	out := make([]gin.H, 0, len(oauthPresetOrder))
-	for _, id := range oauthPresetOrder {
-		p := provs[id]
-		if p.Enabled && p.ClientID != "" && secrets[id] != "" {
+	out := make([]gin.H, 0, len(provs))
+	for _, p := range provs {
+		if p.Enabled && p.ClientID != "" && secrets[p.ID] != "" {
 			out = append(out, gin.H{"id": p.ID, "label": p.Label})
 		}
 	}
@@ -558,7 +488,7 @@ func (s *Service) oauthProviders(c *gin.Context) {
 func (s *Service) oauthStart(c *gin.Context) {
 	id := c.Param("id")
 	provs, secrets, _ := s.oauthLoadCfg()
-	p, ok := provs[id]
+	p, ok := oauthByID(provs)[id]
 	if !ok || !p.Enabled {
 		oauthRedirectErr(c, "该第三方登录未启用")
 		return
@@ -586,7 +516,7 @@ func (s *Service) oauthStart(c *gin.Context) {
 func (s *Service) oauthLink(c *gin.Context) {
 	id := c.Param("id")
 	provs, secrets, _ := s.oauthLoadCfg()
-	p, ok := provs[id]
+	p, ok := oauthByID(provs)[id]
 	if !ok || !p.Enabled {
 		oauthRedirectErr(c, "该第三方登录未启用")
 		return
@@ -627,7 +557,7 @@ func (s *Service) oauthCallback(c *gin.Context) {
 		return
 	}
 	provs, secrets, g := s.oauthLoadCfg()
-	p, ok := provs[id]
+	p, ok := oauthByID(provs)[id]
 	if !ok || !p.Enabled || secrets[id] == "" {
 		oauthRedirectErr(c, "该第三方登录已被管理员停用")
 		return
@@ -843,10 +773,12 @@ func (s *Service) oauthBinds(c *gin.Context) {
 	uid := c.GetUint("uid")
 	var rows []core.OAuthIdentity
 	s.db.Where("user_id = ?", uid).Order("id").Find(&rows)
+	provs, _, _ := s.oauthLoadCfg()
+	byID := oauthByID(provs)
 	out := make([]gin.H, 0, len(rows))
 	for _, r := range rows {
-		label := r.Provider
-		if p, ok := oauthPresets[r.Provider]; ok {
+		label := r.Provider // 提供商可能已被删除：回退显示原始 id
+		if p, ok := byID[r.Provider]; ok && p.Label != "" {
 			label = p.Label
 		}
 		out = append(out, gin.H{"provider": r.Provider, "label": label, "username": r.Username})
@@ -877,15 +809,14 @@ func (s *Service) oauthCleanIdentities(uid uint) {
 
 // ---- 管理配置（仅 admin）----
 
-// oauthGetConfig GET /auth/oauth/config：提供商配置（secret 脱敏为 has_secret）与全局策略。
+// oauthGetConfig GET /auth/oauth/config：自定义提供商列表（secret 脱敏为 has_secret）与全局策略。
 func (s *Service) oauthGetConfig(c *gin.Context) {
 	provs, secrets, g := s.oauthLoadCfg()
-	out := make([]gin.H, 0, len(oauthPresetOrder))
-	for _, id := range oauthPresetOrder {
-		p := provs[id]
+	out := make([]gin.H, 0, len(provs))
+	for _, p := range provs {
 		out = append(out, gin.H{
 			"id": p.ID, "label": p.Label, "enabled": p.Enabled,
-			"client_id": p.ClientID, "has_secret": secrets[id] != "",
+			"client_id": p.ClientID, "has_secret": secrets[p.ID] != "",
 			"scopes": p.Scopes, "auth_url": p.AuthURL, "token_url": p.TokenURL,
 			"user_info_url": p.UserInfoURL, "sub_field": p.SubField,
 			"name_field": p.NameField, "base_url": p.BaseURL,
@@ -894,27 +825,79 @@ func (s *Service) oauthGetConfig(c *gin.Context) {
 	core.OK(c, gin.H{"providers": out, "global": g})
 }
 
-// oauthPutConfig PUT /auth/oauth/config：保存提供商与全局策略。
-// secrets[id] 为空 = 不修改已存密钥；非空 = 覆盖；"—" = 清除。
+// oauthPutConfig PUT /auth/oauth/config：全量保存自定义提供商（前端增删改后整表回传）与全局策略。
+// secrets[id] 为空 = 不修改已存密钥；非空 = 覆盖；"—" = 清除；列表中已删除的提供商其密钥一并清除。
 func (s *Service) oauthPutConfig(c *gin.Context) {
 	var req struct {
-		Providers []OAuthProvCfg   `json:"providers"`
+		Providers []OAuthProvCfg    `json:"providers"`
 		Secrets   map[string]string `json:"secrets"`
-		Global    oauthGlobals     `json:"global"`
+		Global    oauthGlobals      `json:"global"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
 	}
-	provs, secrets, _ := s.oauthLoadCfg()
 	if req.Global.AutoRegister && !ValidRole(req.Global.AutoRole) && req.Global.AutoRole != "" {
 		core.Err(c, 400, "自动注册默认角色非法（admin/operator/viewer）")
 		return
 	}
+	if len(req.Providers) > oauthMaxProviders {
+		core.Err(c, 400, fmt.Sprintf("最多配置 %d 个第三方登录提供商", oauthMaxProviders))
+		return
+	}
+	existing, secrets, _ := s.oauthLoadCfg()
+	existingByID := oauthByID(existing)
+	seen := map[string]bool{}
+	kept := make([]OAuthProvCfg, 0, len(req.Providers))
 	for _, p := range req.Providers {
-		if _, ok := oauthPresets[p.ID]; !ok {
-			core.Err(c, 400, "未知提供商: "+p.ID)
+		p.ID = strings.TrimSpace(p.ID)
+		if !oauthIDRe.MatchString(p.ID) {
+			core.Err(c, 400, "提供商 ID 非法（2-32 位字母/数字/中划线）")
 			return
+		}
+		if seen[p.ID] {
+			core.Err(c, 400, "提供商 ID 重复: "+p.ID)
+			return
+		}
+		seen[p.ID] = true
+		if old, ok := existingByID[p.ID]; ok {
+			// 保留字段为空时的既有值（前端只回传有改动的字段）
+			if strings.TrimSpace(p.ClientID) == "" {
+				p.ClientID = old.ClientID
+			}
+			if strings.TrimSpace(p.Scopes) == "" {
+				p.Scopes = old.Scopes
+			}
+			if strings.TrimSpace(p.AuthURL) == "" {
+				p.AuthURL = old.AuthURL
+			}
+			if strings.TrimSpace(p.TokenURL) == "" {
+				p.TokenURL = old.TokenURL
+			}
+			if strings.TrimSpace(p.UserInfoURL) == "" {
+				p.UserInfoURL = old.UserInfoURL
+			}
+			if strings.TrimSpace(p.SubField) == "" {
+				p.SubField = old.SubField
+			}
+			if strings.TrimSpace(p.NameField) == "" {
+				p.NameField = old.NameField
+			}
+			if strings.TrimSpace(p.Label) == "" {
+				p.Label = old.Label
+			}
+		}
+		if strings.TrimSpace(p.Label) == "" {
+			p.Label = "自定义 OIDC"
+		}
+		if strings.TrimSpace(p.Scopes) == "" {
+			p.Scopes = "openid profile email"
+		}
+		if strings.TrimSpace(p.SubField) == "" {
+			p.SubField = "sub"
+		}
+		if strings.TrimSpace(p.NameField) == "" {
+			p.NameField = "preferred_username"
 		}
 		if p.Enabled {
 			if strings.TrimSpace(p.ClientID) == "" {
@@ -925,47 +908,18 @@ func (s *Service) oauthPutConfig(c *gin.Context) {
 				core.Err(c, 400, p.Label+"：启用前需填写 Client Secret")
 				return
 			}
-			if p.ID == "oidc" {
-				for k, v := range map[string]string{"授权地址": p.AuthURL, "令牌地址": p.TokenURL, "用户信息地址": p.UserInfoURL} {
-					u, err := url.Parse(strings.TrimSpace(v))
-					if err != nil || u.Scheme == "" || u.Host == "" {
-						core.Err(c, 400, "自定义 OIDC："+k+" 无效")
-						return
-					}
+			for k, v := range map[string]string{"授权地址": p.AuthURL, "令牌地址": p.TokenURL, "用户信息地址": p.UserInfoURL} {
+				u, err := url.Parse(strings.TrimSpace(v))
+				if err != nil || u.Scheme == "" || u.Host == "" {
+					core.Err(c, 400, p.Label+"："+k+" 无效")
+					return
 				}
 			}
 		}
-		// 保留字段为空时的既有值（前端只回传有改动的字段）
-		if strings.TrimSpace(p.ClientID) == "" {
-			p.ClientID = provs[p.ID].ClientID
-		}
-		if strings.TrimSpace(p.Scopes) == "" {
-			p.Scopes = provs[p.ID].Scopes
-		}
-		if strings.TrimSpace(p.AuthURL) == "" {
-			p.AuthURL = provs[p.ID].AuthURL
-		}
-		if strings.TrimSpace(p.TokenURL) == "" {
-			p.TokenURL = provs[p.ID].TokenURL
-		}
-		if strings.TrimSpace(p.UserInfoURL) == "" {
-			p.UserInfoURL = provs[p.ID].UserInfoURL
-		}
-		if strings.TrimSpace(p.SubField) == "" {
-			p.SubField = provs[p.ID].SubField
-		}
-		if strings.TrimSpace(p.NameField) == "" {
-			p.NameField = provs[p.ID].NameField
-		}
-		if strings.TrimSpace(p.Label) == "" {
-			p.Label = provs[p.ID].Label
-		}
-		provs[p.ID] = p
+		kept = append(kept, p)
 	}
+	// 前端只回传有改动的 Secret；已被删除的提供商（不在 kept 中）其密钥一并清除
 	for id, v := range req.Secrets {
-		if _, ok := oauthPresets[id]; !ok {
-			continue
-		}
 		v = strings.TrimSpace(v)
 		if v == "—" || v == "--" {
 			delete(secrets, id)
@@ -975,10 +929,15 @@ func (s *Service) oauthPutConfig(c *gin.Context) {
 			secrets[id] = v
 		}
 	}
+	for id := range secrets {
+		if !seen[id] {
+			delete(secrets, id)
+		}
+	}
 	if req.Global.AutoRole == "" {
 		req.Global.AutoRole = string(RoleViewer)
 	}
-	if err := s.oauthSaveProviders(provs); err != nil {
+	if err := s.oauthSaveProviders(kept); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
@@ -993,7 +952,7 @@ func (s *Service) oauthPutConfig(c *gin.Context) {
 	if raw, err := json.Marshal(req.Global); err == nil {
 		_ = core.SetSetting(s.db, core.KOAuthGlobal, string(raw))
 	}
-	slog.Info("第三方登录（OAuth）配置已更新", "by", c.GetString("user"))
+	slog.Info("第三方登录（OAuth）配置已更新", "providers", len(kept), "by", c.GetString("user"))
 	core.OK(c, gin.H{"ok": true})
 }
 

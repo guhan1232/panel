@@ -305,11 +305,11 @@
           <a-button type="primary" size="small" :loading="appSaving" @click="saveAppConfig">保存 APP 配置</a-button>
         </template>
       </WmSectionCard>
-      <WmSectionCard class="setting-card" title="第三方登录（OAuth）" description="启用后用户可在登录页用 GitHub / Gitee / Google / 自定义 OIDC 账号登录面板；首次登录需绑定面板账号，也可开启自动注册直接建号">
+      <WmSectionCard class="setting-card" title="第三方登录（OAuth）" description="自定义 OAuth/OIDC 提供商（Keycloak / Authentik / Auth0 / Okta / Casdoor 等均可），可添加多个；启用后用户可在登录页用第三方账号登录面板，首次登录需绑定面板账号，也可开启自动注册直接建号">
         <template #actions>
           <a-button size="small" :loading="oauthLoading" @click="loadOAuth">刷新</a-button>
         </template>
-        <WmNotice tone="info">回调地址需与提供商控制台中所填完全一致；面板仅能通过 HTTPS（或自签证书环境）回调。密钥加密存储于面板数据库。</WmNotice>
+        <WmNotice tone="info">回调地址需与提供商控制台中所填完全一致；三端点地址可从 IdP 的 <span class="wm-mono">{{ panelOrigin }}/.well-known/openid-configuration</span> 发现文档复制。密钥加密存储于面板数据库。</WmNotice>
         <div class="wm-mt-4">
           <a-space wrap align="center">
             <a-checkbox v-model:checked="oauthGlobal.auto_register">自动注册（未绑定用户首次登录自动创建账号，默认关闭）</a-checkbox>
@@ -321,35 +321,38 @@
           </a-space>
           <div class="wm-text-muted" style="font-size:12px;margin-top:4px">自动注册的账号无密码（仅可经第三方登录），可在「用户管理」重置密码。</div>
         </div>
-        <WmSectionCard v-for="p in oauthProvs" :key="p.id" class="mcp-step" :title="p.label" dense quiet>
+        <div v-if="!oauthProvs.length" class="wm-text-muted" style="padding: 12px 0">暂无提供商，点击下方「添加提供商」开始配置。</div>
+        <WmSectionCard v-for="(p, idx) in oauthProvs" :key="p.id" class="mcp-step" :title="p.label || '未命名提供商'" dense quiet>
           <template #actions>
             <a-switch v-model:checked="p.enabled" checked-children="启用" un-checked-children="停用" />
+            <a-button type="link" danger size="small" @click="removeOAuthProv(idx)">删除</a-button>
           </template>
           <a-form layout="vertical" style="max-width: 640px">
+            <a-form-item label="显示名称（登录页按钮）">
+              <a-input v-model:value="p.label" placeholder="如 公司统一登录 / Authentik" />
+            </a-form-item>
             <a-form-item label="Client ID">
               <a-input v-model:value="p.client_id" :placeholder="p.client_id ? '' : '提供商控制台获取'" />
             </a-form-item>
             <a-form-item label="Client Secret" style="margin-bottom: 0">
               <a-input-password v-model:value="oauthSecrets[p.id]" :placeholder="p.has_secret ? '已配置，留空保持不变' : '提供商控制台获取'" autocomplete="new-password" />
             </a-form-item>
-            <a-form-item label="授权范围（Scope）">
-              <a-input v-model:value="p.scopes" placeholder="留空使用该提供商默认值" />
+            <a-form-item label="授权地址（Authorization URL）">
+              <a-input v-model:value="p.auth_url" placeholder="如 https://sso.example.com/realms/main/protocol/openid-connect/auth" />
             </a-form-item>
-            <template v-if="p.id === 'oidc'">
-              <a-form-item label="授权地址（Authorization URL）">
-                <a-input v-model:value="p.auth_url" placeholder="如 https://sso.example.com/realms/main/protocol/openid-connect/auth" />
-              </a-form-item>
-              <a-form-item label="令牌地址（Token URL）">
-                <a-input v-model:value="p.token_url" placeholder="如 https://sso.example.com/.../protocol/openid-connect/token" />
-              </a-form-item>
-              <a-form-item label="用户信息地址（UserInfo URL）">
-                <a-input v-model:value="p.user_info_url" placeholder="如 https://sso.example.com/.../protocol/openid-connect/userinfo" />
-              </a-form-item>
-              <a-form-item label="唯一 ID 字段 / 显示名字段">
-                <a-input v-model:value="p.sub_field" placeholder="sub（默认）" style="width: 220px" />
-                <a-input v-model:value="p.name_field" placeholder="preferred_username（默认）" style="width: 220px; margin-left: 8px" />
-              </a-form-item>
-            </template>
+            <a-form-item label="令牌地址（Token URL）">
+              <a-input v-model:value="p.token_url" placeholder="如 https://sso.example.com/.../protocol/openid-connect/token" />
+            </a-form-item>
+            <a-form-item label="用户信息地址（UserInfo URL）">
+              <a-input v-model:value="p.user_info_url" placeholder="如 https://sso.example.com/.../protocol/openid-connect/userinfo" />
+            </a-form-item>
+            <a-form-item label="授权范围（Scope）">
+              <a-input v-model:value="p.scopes" placeholder="留空默认 openid profile email" />
+            </a-form-item>
+            <a-form-item label="唯一 ID 字段 / 显示名字段">
+              <a-input v-model:value="p.sub_field" placeholder="sub（默认）" style="width: 220px" />
+              <a-input v-model:value="p.name_field" placeholder="preferred_username（默认）" style="width: 220px; margin-left: 8px" />
+            </a-form-item>
             <a-form-item label="回调地址（提供商控制台需填写此值）" style="margin-bottom: 0">
               <a-input :value="oauthCallbackURL(p.id)" readonly>
                 <template #addon-after>
@@ -363,6 +366,9 @@
             </a-form-item>
           </a-form>
         </WmSectionCard>
+        <div class="wm-mt-4">
+          <a-button :disabled="oauthProvs.length >= 10" @click="addOAuthProv">+ 添加提供商</a-button>
+        </div>
         <WmSectionCard class="mcp-step" title="我的第三方账号绑定" dense quiet>
           <span class="wm-text-muted">为当前登录账号绑定第三方身份：绑定后可在登录页直接用第三方账号登录本面板（绑定流程需在提供商处授权一次）。</span>
           <div class="wm-mt-4">
@@ -1334,7 +1340,49 @@ async function loadOAuth() {
   oauthLoading.value = false
 }
 
+// 新增一个自定义 OIDC 提供商（稳定 ID 前端生成，进回调 URL：仅字母/数字/中划线）
+function addOAuthProv() {
+  if (oauthProvs.value.length >= 10) {
+    ElMessage.warning('最多配置 10 个第三方登录提供商')
+    return
+  }
+  const id = 'c-' + Math.random().toString(36).slice(2, 10)
+  oauthProvs.value.push({
+    id, label: '', enabled: false, client_id: '', scopes: '',
+    auth_url: '', token_url: '', user_info_url: '',
+    sub_field: '', name_field: '', base_url: '', has_secret: false
+  })
+}
+
+async function removeOAuthProv(idx: number) {
+  const p: any = oauthProvs.value[idx]
+  if (!p) return
+  try {
+    await ElMessageBox.confirm(`删除「${p.label || p.id}」后，已绑定该提供商的第三方账号将无法登录，继续？`, '删除提供商', { type: 'warning' })
+  } catch { return }
+  oauthProvs.value.splice(idx, 1)
+  delete oauthSecrets[p.id]
+  // 直接保存，删除立即生效
+  oauthSaving.value = true
+  try {
+    await api.put('/auth/oauth/config', {
+      providers: oauthProvs.value,
+      secrets: { ...oauthSecrets },
+      global: { auto_register: oauthGlobal.auto_register, auto_role: oauthGlobal.auto_role }
+    })
+    ElMessage.success('已删除')
+    loadOAuth()
+  } finally {
+    oauthSaving.value = false
+  }
+}
+
 async function saveOAuth() {
+  const unnamed = oauthProvs.value.find(p => !String(p.label || '').trim() && p.enabled)
+  if (unnamed) {
+    ElMessage.warning('已启用的提供商需填写显示名称')
+    return
+  }
   oauthSaving.value = true
   try {
     await api.put('/auth/oauth/config', {
