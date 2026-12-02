@@ -72,3 +72,21 @@ v0.0.1-go1.24rc1.linux-amd64`
 		t.Errorf("解析错误: %+v", out[0])
 	}
 }
+
+func TestVersionNumsGreater(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"21.0.13.1+2", "21.0.2", true},
+		{"21.0.2", "21.0.13.1+2", false},
+		{"21.0.2", "21.0.2", false},
+		{"22.0.1", "21.9.9", true},
+		{"8u402", "8.0.402", false}, // 非数字段按 0 处理，恒不大于
+	}
+	for _, c := range cases {
+		if got := versionNumsGreater(c.a, c.b); got != c.want {
+			t.Errorf("versionNumsGreater(%q,%q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}

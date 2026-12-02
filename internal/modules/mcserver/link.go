@@ -16,6 +16,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	rtm "cnb.cool/hanyuxin/panel/internal/modules/runtime"
 	"cnb.cool/hanyuxin/panel/internal/modules/website"
 )
 
@@ -25,7 +26,7 @@ type javaInfo struct {
 	Major   int    `json:"major"`
 	Version string `json:"version"`
 	Path    string `json:"path"`
-	Origin  string `json:"origin"` // runtime(运行时管理) | system(系统 PATH)
+	Origin  string `json:"origin"` // runtime(运行时管理) | store(软件商店脚本) | system(系统 PATH)
 }
 
 // ResolveJava 查找指定大版本的 java 可执行文件（运行时管理实例优先，其次系统 PATH）。
@@ -42,6 +43,10 @@ func ResolveJava(db *gorm.DB, dataDir string, major int) string {
 			if p := javaBinaryIn(inst.Dir); p != "" {
 				return p
 			}
+		}
+		// 软件商店「Java 运行环境」脚本安装的目录布局（/opt/java/jdk-<major>，不入运行时库）
+		if p := javaBinaryIn(rtm.StoreJavaDir(major)); p != "" {
+			return p
 		}
 		return ""
 	}
@@ -80,7 +85,7 @@ func javaBinaryIn(dir string) string {
 	return ""
 }
 
-// javas Java 环境列表（联动「运行时管理」的 OpenJDK 实例 + 系统 PATH 探测）。
+// javas Java 环境列表（联动「运行时管理」的 OpenJDK 实例 + 软件商店脚本安装 + 系统 PATH 探测）。
 func (m *Module) javas(c *gin.Context) {
 	out := []javaInfo{}
 	var rows []struct {
@@ -97,6 +102,37 @@ func (m *Module) javas(c *gin.Context) {
 				Path:    p,
 				Origin:  "运行时管理",
 			})
+		}
+	}
+	// 软件商店「Java 运行环境」脚本安装（/opt/java/jdk-<major> 目录布局，不入运行时库）
+	if entries, err := os.ReadDir(rtm.StoreJavaRoot); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			mj := storeJdkDirRe.FindStringSubmatch(e.Name())
+			if mj == nil {
+				continue
+			}
+			major, _ := strconv.Atoi(mj[1])
+			dup := false
+			for _, j := range out {
+				if j.Major == major {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			p := javaBinaryIn(filepath.Join(rtm.StoreJavaRoot, e.Name()))
+			if p == "" {
+				continue
+			}
+			if ver, code, err := execx.Run("mcserver", 15*time.Second, p, "-version"); err == nil && code == 0 {
+				line := strings.SplitN(strings.TrimSpace(ver), "\n", 2)[0]
+				out = append(out, javaInfo{Major: major, Version: strings.TrimSpace(line), Path: p, Origin: "软件商店"})
+			}
 		}
 	}
 	// 系统 PATH 探测（java -version 输出走 stderr，execx 已合并）
@@ -128,6 +164,9 @@ func parseJavaMajor(s string) int {
 }
 
 var javaVerRe = regexp.MustCompile(`version "(\d+)`)
+
+// storeJdkDirRe 软件商店脚本安装的 JDK 目录名（/opt/java/jdk-<major>）。
+var storeJdkDirRe = regexp.MustCompile(`^jdk-(\d+)$`)
 
 // ---- 防火墙联动 ----
 

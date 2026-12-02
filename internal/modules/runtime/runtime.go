@@ -780,9 +780,10 @@ func execDownload(local, url string) (string, int, error) {
 	return execx.Run("runtime", 15*time.Minute, "curl", "-fSL", "--retry", "3", "--connect-timeout", "30", "-o", local, url)
 }
 
-// untar 解压 tar.gz 到目标目录（整包解压，含顶层目录）。
+// untar 解压 tar.gz 到目标目录（整包解压，含顶层目录）。运行时包常含包内相对
+// 符号链接（JDK 的 legal/、man/），走安全还原而非整包拒绝。
 func untar(local, dir string) error {
-	return archive.UnTarGz(local, dir)
+	return archive.UnTarGzSafeLinks(local, dir)
 }
 
 // versionNums 提取三段版本号用于排序比较。
