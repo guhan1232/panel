@@ -320,6 +320,35 @@ func TestSubstitute(t *testing.T) {
 	}
 }
 
+func TestParamOptions(t *testing.T) {
+	var defs struct {
+		Params []Param `json:"params"`
+	}
+	data := []byte(`{"params":[
+		{"key":"ver","label":"版本","def":"21","options":["8",{"label":"21（LTS）","value":"21"}]},
+		{"key":"plain","label":"无选项"}
+	]}`)
+	if err := json.Unmarshal(data, &defs); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	opts := defs.Params[0].Options
+	if len(opts) != 2 || opts[0].Value != "8" || opts[0].Label != "8" || opts[1].Label != "21（LTS）" || opts[1].Value != "21" {
+		t.Fatalf("options 解析不符: %+v", opts)
+	}
+	if err := checkParamOptions(defs.Params, map[string]string{"ver": "21"}); err != nil {
+		t.Errorf("命中选项不应报错: %v", err)
+	}
+	if err := checkParamOptions(defs.Params, map[string]string{"ver": "99"}); err == nil {
+		t.Errorf("未命中选项应报错")
+	}
+	if err := checkParamOptions(defs.Params, map[string]string{"ver": ""}); err != nil {
+		t.Errorf("空值应交由 required/脚本自检: %v", err)
+	}
+	if err := checkParamOptions(defs.Params, map[string]string{"plain": "任意"}); err != nil {
+		t.Errorf("未声明 options 的参数不应受约束: %v", err)
+	}
+}
+
 func TestResolveMirror(t *testing.T) {
 	if m, note := resolveMirror("", "compose"); m.Docker != "docker.m.daocloud.io" || note == "" {
 		t.Errorf("auto compose 应选中 DaoCloud, got %+v %q", m, note)

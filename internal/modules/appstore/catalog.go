@@ -24,6 +24,8 @@ import (
 const (
 	maxCatalogSize = 1 << 20 // 单清单 1MB
 	maxCatalogApps = 200
+	// maxCatalogOptions 单参数下拉选项上限：过大选项列表会拖垮前端渲染
+	maxCatalogOptions = 200
 	maxSources     = 20
 )
 
@@ -299,6 +301,11 @@ func validateRemoteDefs(defs []remoteApp) error {
 			}
 		default:
 			return fmt.Errorf("应用 %s kind 非法: %s", d.Key, d.Kind)
+		}
+		for _, prm := range d.Params {
+			if len(prm.Options) > maxCatalogOptions {
+				return fmt.Errorf("应用 %s 参数 %s options 超过上限 %d", d.Key, prm.Key, maxCatalogOptions)
+			}
 		}
 	}
 	return nil

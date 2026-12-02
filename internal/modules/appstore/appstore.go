@@ -44,12 +44,43 @@ type AppVersion struct {
 	Note    string `json:"note,omitempty"`
 }
 
+// ParamOption 参数下拉选项；纯字符串写法等价于 label=value。
+type ParamOption struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+// UnmarshalJSON 兼容 "21" 与 {"label":"21（LTS）","value":"21"} 两种清单写法。
+func (o *ParamOption) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		o.Label, o.Value = s, s
+		return nil
+	}
+	var raw struct {
+		Label string `json:"label"`
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Value == "" {
+		return fmt.Errorf("option value 不能为空")
+	}
+	if raw.Label == "" {
+		raw.Label = raw.Value
+	}
+	*o = raw
+	return nil
+}
+
 // Param 模板参数定义。
 type Param struct {
-	Key      string `json:"key"`
-	Label    string `json:"label"`
-	Def      string `json:"def"`
-	Required bool   `json:"required"`
+	Key      string        `json:"key"`
+	Label    string        `json:"label"`
+	Def      string        `json:"def"`
+	Required bool          `json:"required"`
+	Options  []ParamOption `json:"options,omitempty"` // 非空时安装表单渲染下拉框，安装值必须命中其一
 }
 
 // NativeSpec 原生二进制应用的安装描述。
@@ -152,6 +183,31 @@ func required(p map[string]string, key, label string) (string, error) {
 		return "", fmt.Errorf("缺少参数: %s", label)
 	}
 	return v, nil
+}
+
+// checkParamOptions 校验提交值命中声明的下拉选项（仅约束声明了 options 的参数；
+// 空值交由 required/脚本自检处理）。
+func checkParamOptions(params []Param, p map[string]string) error {
+	for _, tpl := range params {
+		if len(tpl.Options) == 0 {
+			continue
+		}
+		v := p[tpl.Key]
+		if v == "" {
+			continue
+		}
+		ok := false
+		for _, o := range tpl.Options {
+			if v == o.Value {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return fmt.Errorf("参数 %s 的值 %q 不在可选列表内", tpl.Label, v)
+		}
+	}
+	return nil
 }
 
 // ---- 模板库 ----
@@ -2064,6 +2120,10 @@ func (m *Module) install(c *gin.Context) {
 		return
 	}
 	p := orParams(req.Params)
+	if err := checkParamOptions(tpl.Params, p); err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
 
 	var status string
 	var scriptInfo map[string]string // 脚本回显（URL/USER/PASS/PORTS）

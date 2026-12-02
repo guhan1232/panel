@@ -310,7 +310,9 @@
         <div v-if="(cur?.params || []).length" class="wm-form-sec">
           <div class="wm-form-sec__title">参数</div>
           <a-form-item v-for="p in cur?.params || []" :key="p.key" :label="p.label" style="margin-bottom: 16px">
-            <a-input v-model:value="instParams[p.key]" :placeholder="p.def" :type="p.key.includes('pass') || p.key === 'password' ? 'password' : 'text'" />
+            <a-select v-if="(p.options || []).length" v-model:value="instParams[p.key]" style="width: 100%"
+              :options="p.options.map((o: any) => ({ label: o.label, value: o.value }))" />
+            <a-input v-else v-model:value="instParams[p.key]" :placeholder="p.def" :type="p.key.includes('pass') || p.key === 'password' ? 'password' : 'text'" />
           </a-form-item>
         </div>
       </a-form>
