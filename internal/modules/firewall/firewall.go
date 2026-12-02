@@ -57,6 +57,7 @@ func Register(api gin.IRouter, listen string, gdb *gorm.DB) {
 	g.GET("/rules/export", exportRules)
 	g.POST("/sync", syncRules)
 	g.POST("/anti-scan", antiScan)
+	g.POST("/switch", switchFw)
 	g.POST("/install", install)
 }
 
@@ -112,6 +113,51 @@ func status(c *gin.Context) {
 		enabled = err == nil && strings.TrimSpace(out) == "running"
 	}
 	core.OK(c, gin.H{"tool": tool, "enabled": enabled, "anti_scan": antiScan})
+}
+
+// switchFw 启用/关闭防火墙（ufw enable/disable；firewalld 服务启停）。
+// 启用前防自锁：先放行 SSH（实际端口）与面板端口，与一键安装同策略。
+func switchFw(c *gin.Context) {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Enabled == nil {
+		core.Err(c, 400, "参数 enabled 必填")
+		return
+	}
+	tool, err := detect()
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	var out string
+	var code int
+	if *req.Enabled {
+		sshPort := detectSSHPort()
+		if tool == "ufw" {
+			_, _, _ = execx.Run("firewall", 15*time.Second, "ufw", "allow", sshPort+"/tcp")
+			_, _, _ = execx.Run("firewall", 15*time.Second, "ufw", "allow", panelPort()+"/tcp")
+			out, code, err = execx.Run("firewall", 60*time.Second, "ufw", "--force", "enable")
+		} else {
+			out, code, err = execx.Run("firewall", 60*time.Second, "sh", "-c", "systemctl enable --now firewalld")
+		}
+		if err != nil || code != 0 {
+			core.Err(c, 500, fmt.Sprintf("启用 %s 失败(exit %d): %s（已放行 SSH %s 与面板端口 %s）", tool, code, out, sshPort, panelPort()))
+			return
+		}
+		core.OK(c, gin.H{"enabled": true, "tool": tool, "message": fmt.Sprintf("防火墙已启用（已放行 SSH %s 与面板端口 %s）", sshPort, panelPort())})
+		return
+	}
+	if tool == "ufw" {
+		out, code, err = execx.Run("firewall", 60*time.Second, "ufw", "disable")
+	} else {
+		out, code, err = execx.Run("firewall", 60*time.Second, "sh", "-c", "systemctl disable --now firewalld")
+	}
+	if err != nil || code != 0 {
+		core.Err(c, 500, fmt.Sprintf("关闭 %s 失败(exit %d): %s", tool, code, out))
+		return
+	}
+	core.OK(c, gin.H{"enabled": false, "tool": tool, "message": "防火墙已关闭"})
 }
 
 // ---- 端口规格展开：80,88,90-99 → ["80,88", "90:99"]（ufw 形式）----
