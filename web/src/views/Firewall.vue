@@ -131,7 +131,11 @@ const form = reactive({ protocol: 'tcp', ports: '', sourceMode: 'all', source: '
 const importDlg = ref(false)
 const importText = ref('')
 
-const toolLabel = computed(() => ({ ufw: 'ufw 已启用', firewalld: 'firewalld 运行中', none: '未检测到防火墙' } as any)[fw.value.tool] || fw.value.tool)
+const toolLabel = computed(() => {
+  if (fw.value.tool === 'none') return '未检测到防火墙'
+  if (fw.value.tool === 'firewalld') return fw.value.enabled ? 'firewalld 运行中' : 'firewalld 未运行'
+  return fw.value.enabled ? 'ufw 已启用' : 'ufw 未启用'
+})
 
 async function load() {
   fw.value = { ...fw.value, ...(await api.get('/firewall/status')) }
