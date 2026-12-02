@@ -5,10 +5,12 @@ package mcserver
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"net/http"
@@ -718,7 +720,7 @@ func (m *Module) installBedrock(t *installTask, s *McServer, source string) erro
 	return nil
 }
 
-// downloadJar 下载服务端 jar 并校验（sha256 / sha1，空串跳过）。
+// downloadJar 下载服务端 jar 并校验（按校验值长度自动选 SHA1(40)/SHA256(64)，空串跳过）。
 // 镜像源可能短暂提供与元数据不符的旧构建：逐候选源「下载→校验→不符换下一源」，
 // 全部候选耗尽才报错（downloadAny 只兜底下载失败，校验不符需在此处重试）。
 func (m *Module) downloadJar(t *installTask, s *McServer, urls []string, mcVer, checksum string, ctx context.Context) error {
@@ -735,7 +737,7 @@ func (m *Module) downloadJar(t *installTask, s *McServer, urls []string, mcVer, 
 			verified = true
 			break
 		}
-		sum, err := fileSum(jar)
+		sum, err := fileSum(jar, checksumAlgo(checksum))
 		if err != nil {
 			return err
 		}
@@ -744,7 +746,7 @@ func (m *Module) downloadJar(t *installTask, s *McServer, urls []string, mcVer, 
 			break
 		}
 		badSum = sum
-		t.logf("来源 %d/%d 校验不符（实际 sha=%s），尝试下一来源", i+1, len(urls), sum[:12])
+		t.logf("来源 %d/%d 校验不符（实际 %s=%s），尝试下一来源", i+1, len(urls), checksumAlgo(checksum), sum[:12])
 		slog.Warn("MC 模块核心校验不符，尝试下一候选", "url", truncURL(u), "want", checksum, "got", sum)
 	}
 	if !verified {
@@ -757,6 +759,32 @@ func (m *Module) downloadJar(t *installTask, s *McServer, urls []string, mcVer, 
 	s.JarFile = "server.jar"
 	m.db.Model(s).Update("jar_file", s.JarFile)
 	return nil
+}
+
+// checksumAlgo 按十六进制长度选哈希算法：40 位 SHA1（Mojang 元数据），64 位 SHA256（Paper 等）。
+func checksumAlgo(sum string) string {
+	if len(sum) == 64 {
+		return "sha256"
+	}
+	return "sha1"
+}
+
+func fileSum(path, algo string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var h hash.Hash
+	if algo == "sha1" {
+		h = sha1.New()
+	} else {
+		h = sha256.New()
+	}
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func setDLProgress(t *installTask, base, span int, done, total int64) {
@@ -1026,19 +1054,6 @@ func downloadFile(ctx context.Context, url, dest string, prog func(done, total i
 	}
 	slog.Info("MC 模块下载完成", "url", truncURL(url), "size", done)
 	return nil
-}
-
-func fileSum(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func truncURL(u string) string {
