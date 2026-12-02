@@ -37,6 +37,8 @@ const (
 
 	appSessionTTL    = 30 * 24 * time.Hour // APP 会话有效期
 	appRenewBelow    = 15 * 24 * time.Hour // 剩余寿命低于此值时自动续期
+	webSessionTTL    = 24 * time.Hour      // Web 会话有效期
+	webRenewBelow    = 12 * time.Hour      // 剩余寿命低于此值时自动续期
 )
 
 // Role 面板角色：admin 全权限；operator 可操作全部功能（无用户管理）；viewer 只读。
@@ -287,7 +289,7 @@ func (s *Service) login(c *gin.Context) {
 	}
 	s.clearFails(ip, req.Username)
 	token := randomToken(32)
-	ttl := 24 * time.Hour
+	ttl := webSessionTTL
 	if client == SessionClientApp {
 		ttl = appSessionTTL
 	}
@@ -390,7 +392,7 @@ func (s *Service) bearerSession(c *gin.Context, token string) (*core.Session, bo
 	return &sess, true
 }
 
-// applySession 校验用户并注入上下文、APP 会话滑动续期、在线会话自动踢出策略、viewer 只读拦截。
+// applySession 校验用户并注入上下文、APP/Web 会话滑动续期、在线会话自动踢出策略、viewer 只读拦截。
 func (s *Service) applySession(c *gin.Context, sess *core.Session) bool {
 	var u core.User
 	if err := s.db.First(&u, sess.UserID).Error; err != nil {
@@ -438,6 +440,22 @@ func (s *Service) applySession(c *gin.Context, sess *core.Session) bool {
 		if err := s.db.Model(&core.Session{}).Where("token = ?", sess.Token).
 			Update("expires_at", time.Now().Add(appSessionTTL)).Error; err != nil {
 			slog.Warn("APP 会话续期失败", "err", err)
+		}
+	}
+
+	// Web 会话滑动续期：剩余 <12h 自动续至 24h 并重发 Cookie 同步浏览器有效期（闲置超 24h 仍需重新登录）
+	if sess.Client == SessionClientWeb && time.Until(sess.ExpiresAt) < webRenewBelow {
+		newExp := time.Now().Add(webSessionTTL)
+		if err := s.db.Model(&core.Session{}).Where("token = ?", sess.Token).
+			Update("expires_at", newExp).Error; err != nil {
+			slog.Warn("Web 会话续期失败", "err", err)
+		} else {
+			sess.ExpiresAt = newExp
+			http.SetCookie(c.Writer, &http.Cookie{
+				Name: CookieSession, Value: sess.Token, Path: "/", HttpOnly: true,
+				SameSite: http.SameSiteLaxMode, MaxAge: int(webSessionTTL.Seconds()),
+				Secure: s.secureCookies(),
+			})
 		}
 	}
 
