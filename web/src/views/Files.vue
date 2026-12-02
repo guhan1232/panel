@@ -325,7 +325,8 @@ async function doUpload(opt: any) {
 const route = useRoute()
 onMounted(() => {
   const qp = route.query.path
-  if (typeof qp === 'string' && qp.startsWith('/')) {
+  // 兼容绝对与相对深链（MC 实例页传 data/mcservers/<name>，后端按工作目录解析并回绝对路径）
+  if (typeof qp === 'string' && qp) {
     path.value = qp
     pathInput.value = qp
   }

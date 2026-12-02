@@ -32,6 +32,8 @@ type Entry struct {
 
 type Module struct {
 	dataDir string
+	// dataAbs 数据目录绝对路径（denied 前缀之一，mcservers 例外判定基准）。
+	dataAbs string
 	// deniedPrefixes 面板自身敏感路径（数据目录、config.yaml 等，绝对路径）。
 	// 任何角色（含 admin/operator）都不可经文件接口读写，防止绕过备份权限
 	// 直接取走 panel.db（明文令牌）与 config.yaml（安全入口、加密密钥）。
@@ -42,6 +44,7 @@ type Module struct {
 func New(dataDir string, extraDenied ...string) *Module {
 	m := &Module{dataDir: dataDir}
 	if abs, err := filepath.Abs(dataDir); err == nil {
+		m.dataAbs = abs
 		m.deniedPrefixes = append(m.deniedPrefixes, abs)
 	}
 	for _, p := range extraDenied {
@@ -56,6 +59,8 @@ func New(dataDir string, extraDenied ...string) *Module {
 }
 
 // denied 检查用户提供的路径是否落在面板自身敏感路径内（按解析后的绝对路径前缀判断）。
+// 例外：数据目录下的 mcservers/ 子树（MC 实例目录）允许管理——查日志、调 server.properties
+// 是常规运维需求，且不含面板凭据（数据库/密钥/入口文件都在数据目录其他位置）。
 // 注意仅用于用户输入的路径；模块内部路径（chunks、recycle）不受影响。
 func (m *Module) denied(p string) error {
 	if len(m.deniedPrefixes) == 0 {
@@ -67,6 +72,12 @@ func (m *Module) denied(p string) error {
 	}
 	for _, pre := range m.deniedPrefixes {
 		if abs == pre || strings.HasPrefix(abs, pre+string(filepath.Separator)) {
+			if pre == m.dataAbs && m.dataAbs != "" {
+				if rel, rerr := filepath.Rel(m.dataAbs, abs); rerr == nil &&
+					(rel == "mcservers" || strings.HasPrefix(rel, "mcservers"+string(filepath.Separator))) {
+					continue
+				}
+			}
 			return fmt.Errorf("该路径属于面板自身数据（配置/数据库/证书），文件管理接口禁止访问")
 		}
 	}
@@ -109,6 +120,11 @@ func guard(p string) error {
 
 func (m *Module) list(c *gin.Context) {
 	dir := clean(c.Query("path"))
+	// 相对路径按面板工作目录解析为绝对路径（MC 实例页深链传 data/mcservers/<name>），
+	// 响应统一回绝对路径，前端面包屑与后续操作不再二次解析
+	if abs, aerr := filepath.Abs(dir); aerr == nil {
+		dir = abs
+	}
 	if err := m.denied(dir); err != nil {
 		core.Err(c, 403, err.Error())
 		return
