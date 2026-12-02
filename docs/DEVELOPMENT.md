@@ -52,9 +52,10 @@ jiaoben 分支（根目录即仓库根）
 │   ├── DEVELOPMENT.md        # 本文档：规范 + 操作手册 + 排错
 │   └── catalog.example.json  # 三种应用形态的完整清单示例
 └── scripts/
-    ├── hello-test.sh          # 连通性测试（无副作用）
-    ├── system-tune.sh         # 系统基础优化
-    └── nginx-log-clean.sh     # Nginx 日志轮转清理
+    ├── disk-mount.sh         # 硬盘挂载与持久化
+    ├── bind-dns-panel.sh     # BIND DNS 运维面板
+    ├── java-env.sh           # Java 运行环境（OpenJDK 多版本安装）
+    └── java-env-manage.sh    # Java 环境管理（列出/切换默认/卸载）
 ```
 
 > 实际可安装应用以 catalog.json 为准——除上述脚本外，DDNS-GO 以 `kind: "native"` 条目
@@ -93,10 +94,11 @@ jiaoben 分支（根目录即仓库根）
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
-| `key` | ✓ | 参数标识，建议 `^[a-z][a-z0-9_]{0,31}$`（小写字母开头的 snake_case）。必须与脚本内的 `{{占位符}}` 完全一致 |
+| `key` | ✓ | 参数标识，建议 `^[a-z][a-z0-9_]{0,32}$`（小写字母开头的 snake_case）。必须与脚本内的 `{{占位符}}` 完全一致 |
 | `label` | ✓ | 表单标签 |
 | `def` | 建议 | 默认值（字符串；空串表示必填型参数） |
 | `required` | 可选 | 是否必填（前端表单校验；**脚本内也应自检**，见 4.3） |
+| `options` | 可选 | 下拉选项数组（每项为字符串，等价 label=value；或对象 `{"label":"显示名","value":"值"}`）。声明后安装表单渲染为下拉框；安装时面板校验提交值必须命中其一，未命中返回 400（空值仍交由 required/脚本自检）。单参数上限 200 项 |
 
 ### 3.4 kind=script（安装脚本，本文档重点）
 
@@ -294,10 +296,11 @@ git push origin jiaoben
 商店点「安装」（script 类）
   1. 从源缓存取应用定义（key 匹配）
   2. script 字段是 URL → 下载（≤4MB，HTML 检测拒绝）；否则视为内嵌内容
-  3. {{参数}} 替换（params 未声明的不替换）
-  4. 落盘 data/appstore/scripts/<实例>.sh（0700）
-  5. bash 执行：cwd = 脚本所在目录，env 追加 PANEL_APP_NAME=<实例名>，限时 30 分钟
-  6. 成功：登记实例（appstore 数据库）；失败：保留脚本与 .sh.log，错误回显尾部 300 字符
+  3. 声明 options 的参数先校验提交值命中其一（未命中返回 400）
+  4. {{参数}} 替换（params 未声明的不替换）
+  5. 落盘 data/appstore/scripts/<实例>.sh（0700）
+  6. bash 执行：cwd = 脚本所在目录，env 追加 PANEL_APP_NAME=<实例名>，限时 30 分钟
+  7. 成功：登记实例（appstore 数据库）；失败：保留脚本与 .sh.log，错误回显尾部 300 字符
 ```
 
 - 同名实例会被拒绝；卸载后可重装。

@@ -11,7 +11,8 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/hello-test.sh",
       "params": [
         { "key": "note", "label": "备注", "def": "" },
-        { "key": "port", "label": "监听端口", "def": "8080", "required": true }
+        { "key": "port", "label": "监听端口", "def": "8080", "required": true },
+        { "key": "mode", "label": "运行模式", "def": "standalone", "options": ["standalone", { "label": "集群模式", "value": "cluster" }] }
       ]
     },
     {
