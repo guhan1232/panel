@@ -285,8 +285,9 @@ func (m *Module) pushConsole(p *mcProc, line string) {
 // watchExit 等待进程退出并按策略处理（手动停止 / 崩溃守护重启）。
 func (m *Module) watchExit(p *mcProc) {
 	err := p.cmd.Wait()
-	close(p.done)
 	_ = p.stdin.Close()
+	// 先广播退出行（logFile 仍打开，退出行可落盘控制台文件），再关闭日志文件
+	m.pushConsole(p, "[面板] 进程已退出")
 	if p.logFile != nil {
 		_ = p.logFile.Close()
 		p.logFile = nil
@@ -297,7 +298,6 @@ func (m *Module) watchExit(p *mcProc) {
 	m.mu.Unlock()
 
 	s := p.srv
-	m.pushConsole(p, "[面板] 进程已退出")
 	m.db.Model(s).Update("pid", 0)
 	switch {
 	case p.manual:
@@ -339,6 +339,9 @@ func (m *Module) watchExit(p *mcProc) {
 			fmt.Sprintf("实例 %s(%s %s) 进程已退出（未开启守护重启）。", s.Name, s.Core, s.MCVersion))
 		slog.Info("MC 实例进程退出", "server", s.Name, "err", err)
 	}
+	// done 最后关闭：StopServer（手动停止/面板退出）返回时全部收尾已落定，
+	// 否则面板先退出会丢失 status/last_exit 收尾（曾表现为 last_exit 误记"面板重启"）
+	close(p.done)
 }
 
 // openProcLog 打开面板控制台日志文件（每次启动重写 console.log）。
