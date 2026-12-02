@@ -204,6 +204,31 @@ func (m *Module) Shutdown() {
 	m.mu.Unlock()
 }
 
+// StopAllForShutdown 面板退出前优雅停止全部运行中实例（并发下发 stop 控制台命令，
+// 超时整组终止）。面板进程退出后 systemd 会按 cgroup 对遗留的 java 进程补刀，
+// 服务端存档可能来不及落盘；先优雅停止可保证存档完整。
+func (m *Module) StopAllForShutdown() {
+	m.mu.Lock()
+	servers := make([]*McServer, 0, len(m.procs))
+	for _, p := range m.procs {
+		servers = append(servers, p.srv)
+	}
+	m.mu.Unlock()
+	if len(servers) == 0 {
+		return
+	}
+	slog.Info("面板退出，优雅停止全部 MC 实例", "count", len(servers))
+	var wg sync.WaitGroup
+	for _, s := range servers {
+		wg.Add(1)
+		go func(s *McServer) {
+			defer wg.Done()
+			_ = m.StopServer(s, "面板退出")
+		}(s)
+	}
+	wg.Wait()
+}
+
 // CleanupOrphans 面板启动时清理上次运行遗留的实例进程（避免端口占用）。
 func (m *Module) CleanupOrphans() {
 	var rows []McServer
@@ -316,13 +341,15 @@ func (m *Module) watchExit(p *mcProc) {
 	}
 }
 
-// openProcLog 打开控制台日志文件（每次启动重写 latest.log）。
+// openProcLog 打开面板控制台日志文件（每次启动重写 console.log）。
+// 不能与 MC 本体 logs/latest.log 同名双写：vanilla 由 log4j 独立写该文件，
+// 两路写入各自持有偏移会交错错乱（实测日志出现重复/截断行）。
 func (m *Module) openProcLog(p *mcProc) {
 	dir := filepath.Join(p.srv.Dir, "logs")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}
-	f, err := os.Create(filepath.Join(dir, "latest.log"))
+	f, err := os.Create(filepath.Join(dir, "console.log"))
 	if err != nil {
 		return
 	}
@@ -432,9 +459,13 @@ func (m *Module) consoleH(c *gin.Context) {
 	core.OK(c, gin.H{"running": false, "lines": readLastLog(s.Dir, 200)})
 }
 
-// readLastLog 进程未运行时回放最近一次的日志尾部。
+// readLastLog 进程未运行时回放最近一次的控制台输出（面板 console.log 优先，
+// 旧实例无该文件时回退 MC 本体 latest.log）。
 func readLastLog(dir string, n int) []string {
-	data, err := os.ReadFile(filepath.Join(dir, "logs", "latest.log"))
+	data, err := os.ReadFile(filepath.Join(dir, "logs", "console.log"))
+	if err != nil {
+		data, err = os.ReadFile(filepath.Join(dir, "logs", "latest.log"))
+	}
 	if err != nil {
 		return []string{}
 	}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -75,10 +76,13 @@ func (m *Module) HandleConsoleWS(c *gin.Context) {
 		return
 	}
 
-	// 输出推送
+	// 输出推送。done 由输出泵与读循环两个 goroutine 竞争关闭，必须用 Once
+	// 收敛为单次关闭——双 close 会 panic 且 goroutine panic 直接击杀面板进程
+	// （systemd 随即重启面板，cgroup 连带杀死 MC 实例进程）。
 	done := make(chan struct{})
+	closeDone := sync.OnceFunc(func() { close(done) })
 	go func() {
-		defer close(done)
+		defer closeDone()
 		if !running {
 			return
 		}
@@ -106,7 +110,7 @@ func (m *Module) HandleConsoleWS(c *gin.Context) {
 			select {
 			case <-done:
 			default:
-				close(done)
+				closeDone()
 			}
 		}()
 		for {
