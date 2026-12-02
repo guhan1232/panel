@@ -525,7 +525,12 @@ func (m *Module) installVanilla(t *installTask, s *McServer, source string) erro
 			} `json:"server"`
 		} `json:"downloads"`
 	}
-	if err := httpGetJSONAny(ctx, candidateURLs(vurl, source), &ver); err != nil {
+	verURLs := candidateURLs(vurl, source)
+	if len(verURLs) > 1 {
+		// 元数据必须与官方一致（镜像可能滞后甚至与包内容不匹配），官方优先、镜像兜底
+		verURLs[0], verURLs[1] = verURLs[1], verURLs[0]
+	}
+	if err := httpGetJSONAny(ctx, verURLs, &ver); err != nil {
 		return err
 	}
 	jar := ver.Downloads.Server.URL
@@ -713,23 +718,42 @@ func (m *Module) installBedrock(t *installTask, s *McServer, source string) erro
 	return nil
 }
 
-// downloadJar 下载服务端 jar（多候选源自动兜底）并校验（sha256 / sha1，空串跳过）。
+// downloadJar 下载服务端 jar 并校验（sha256 / sha1，空串跳过）。
+// 镜像源可能短暂提供与元数据不符的旧构建：逐候选源「下载→校验→不符换下一源」，
+// 全部候选耗尽才报错（downloadAny 只兜底下载失败，校验不符需在此处重试）。
 func (m *Module) downloadJar(t *installTask, s *McServer, urls []string, mcVer, checksum string, ctx context.Context) error {
 	t.logf("下载 %s 核心 (%s) ...", s.Core, mcVer)
 	jar := filepath.Join(s.Dir, "server.jar")
-	if err := downloadAny(ctx, urls, jar, func(done, total int64) { setDLProgress(t, 18, 88, done, total) }); err != nil {
-		return fmt.Errorf("核心下载失败: %w", err)
-	}
-	if checksum != "" {
+	verified, badSum := false, ""
+	for i, u := range urls {
+		if err := downloadFile(ctx, u, jar, func(done, total int64) { setDLProgress(t, 18, 88, done, total) }); err != nil {
+			t.logf("来源 %d/%d 下载失败，尝试下一来源", i+1, len(urls))
+			slog.Warn("MC 模块核心下载源失败，尝试下一候选", "url", truncURL(u), "err", err)
+			continue
+		}
+		if checksum == "" {
+			verified = true
+			break
+		}
 		sum, err := fileSum(jar)
 		if err != nil {
 			return err
 		}
-		if !strings.EqualFold(sum, checksum) {
-			return fmt.Errorf("完整性校验失败（sha=%s）", sum[:12])
+		if strings.EqualFold(sum, checksum) {
+			verified = true
+			break
 		}
-		t.logf("完整性校验通过")
+		badSum = sum
+		t.logf("来源 %d/%d 校验不符（实际 sha=%s），尝试下一来源", i+1, len(urls), sum[:12])
+		slog.Warn("MC 模块核心校验不符，尝试下一候选", "url", truncURL(u), "want", checksum, "got", sum)
 	}
+	if !verified {
+		if badSum != "" {
+			return fmt.Errorf("完整性校验失败（sha=%s，已回退全部候选源）", badSum[:12])
+		}
+		return fmt.Errorf("核心下载失败：无可用来源")
+	}
+	t.logf("完整性校验通过")
 	s.JarFile = "server.jar"
 	m.db.Model(s).Update("jar_file", s.JarFile)
 	return nil
