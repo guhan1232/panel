@@ -526,6 +526,9 @@ func (m *Module) installVanilla(t *installTask, s *McServer, source string) erro
 				SHA1 string `json:"sha1"`
 			} `json:"server"`
 		} `json:"downloads"`
+		JavaVersion struct {
+			MajorVersion int `json:"majorVersion"`
+		} `json:"javaVersion"`
 	}
 	verURLs := candidateURLs(vurl, source)
 	if len(verURLs) > 1 {
@@ -534,6 +537,26 @@ func (m *Module) installVanilla(t *installTask, s *McServer, source string) erro
 	}
 	if err := httpGetJSONAny(ctx, verURLs, &ver); err != nil {
 		return err
+	}
+	// 按 Mojang 元数据要求的 Java 大版本自动校正（如 26.3 需 Java 25，配置 21
+	// 会在启动时报 UnsupportedClassVersionError），缺装则联动运行时管理自动安装
+	if reqJava := ver.JavaVersion.MajorVersion; reqJava > 0 && reqJava != s.JavaMajor {
+		t.logf("MC %s 需要 Java %d（实例配置 Java %d），自动切换", s.MCVersion, reqJava, s.JavaMajor)
+		jp := ResolveJava(m.db, m.dataDir, reqJava)
+		if jp == "" {
+			path, err := rtm.EnsureJava(m.db, m.dataDir, reqJava)
+			if err != nil {
+				return fmt.Errorf("MC %s 需要 Java %d，自动安装失败: %w", s.MCVersion, reqJava, err)
+			}
+			jp = path
+			t.logf("Java %d 安装完成: %s", reqJava, jp)
+		}
+		s.JavaMajor = reqJava
+		s.JavaPath = jp
+		m.db.Model(s).Updates(map[string]any{"java_major": reqJava, "java_path": jp})
+		if out, _, _ := execx.Run("mcserver", 30*time.Second, jp, "-version"); out != "" {
+			t.logf("Java 可用: %s", strings.TrimSpace(firstNonEmpty(out, "版本输出为空")))
+		}
 	}
 	jar := ver.Downloads.Server.URL
 	if jar == "" {
