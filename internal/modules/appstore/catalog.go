@@ -12,7 +12,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +60,11 @@ type remoteApp struct {
 	Native   *remoteNative `json:"native"`
 	Script   string        `json:"script"` // script 用：bash 内容或 http(s) URL（仓库托管）
 
+	// script 动态版本：versions_url 指向镜像站目录页（解析数字子目录为版本列表），
+	// versions_param 指定选中版本注入的参数 key；该参数的静态 options 仅作拉取失败兜底。
+	VersionsURL   string `json:"versions_url"`
+	VersionsParam string `json:"versions_param"`
+
 	// 运行时填充（不序列化）：来源信息，前端来源徽章用
 	SourceID   string `json:"-"`
 	SourceName string `json:"-"`
@@ -80,6 +87,15 @@ func remoteToTemplate(def remoteApp) *Template {
 		return t
 	}
 	if def.Kind == "script" {
+		if def.VersionsURL != "" {
+			url := def.VersionsURL
+			t.VersionList = func() ([]AppVersion, error) {
+				return fetchNumericDirVersions(url)
+			}
+			t.VersionsParam = def.VersionsParam
+			// DefaultVersion 留空：默认值由 listVersions 取清单首项（最新版本），
+			// 避免清单应用版本（如 1.1.0）被误当脚本版本注入参数
+		}
 		return t // Script 字段已在构造时带入（installScript 解析 URL/内容）
 	}
 	nd := def.Native
@@ -307,6 +323,26 @@ func validateRemoteDefs(defs []remoteApp) error {
 				return fmt.Errorf("应用 %s 参数 %s options 超过上限 %d", d.Key, prm.Key, maxCatalogOptions)
 			}
 		}
+		if d.VersionsURL != "" {
+			if d.Kind != "script" {
+				return fmt.Errorf("应用 %s 仅 script 支持动态版本 versions_url", d.Key)
+			}
+			if !strings.HasPrefix(d.VersionsURL, "http://") && !strings.HasPrefix(d.VersionsURL, "https://") {
+				return fmt.Errorf("应用 %s versions_url 需以 http(s):// 开头", d.Key)
+			}
+			if d.VersionsParam != "" {
+				declared := false
+				for _, prm := range d.Params {
+					if prm.Key == d.VersionsParam {
+						declared = true
+						break
+					}
+				}
+				if !declared {
+					return fmt.Errorf("应用 %s versions_param %s 未在 params 中声明", d.Key, d.VersionsParam)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -426,6 +462,58 @@ func resolveCatalog(input string) ([]remoteApp, string, error) {
 		errs = append(errs, cand+" → "+err.Error())
 	}
 	return nil, "", fmt.Errorf("未在仓库中找到 catalog.json（尝试过: %s）", strings.Join(errs, "; "))
+}
+
+// ---- 脚本应用动态版本（镜像站目录页）----
+
+// versionDirRe 匹配目录页中的数字子目录 href（如清华 Adoptium 根目录的 href="21/"）。
+var versionDirRe = regexp.MustCompile(`href="(\d+)/"`)
+
+// ltsMajors 已知 LTS 大版本（版本注记用）。
+var ltsMajors = map[string]bool{"8": true, "11": true, "17": true, "21": true, "25": true}
+
+// parseNumericDirVersions 从目录页 HTML 提取数字子目录，按版本号降序去重。
+func parseNumericDirVersions(body string) []AppVersion {
+	seen := map[string]bool{}
+	for _, m := range versionDirRe.FindAllStringSubmatch(body, -1) {
+		seen[m[1]] = true
+	}
+	out := make([]AppVersion, 0, len(seen))
+	for v := range seen {
+		note := ""
+		if ltsMajors[v] {
+			note = "LTS"
+		}
+		out = append(out, AppVersion{Version: v, Note: note})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, _ := strconv.Atoi(out[i].Version)
+		b, _ := strconv.Atoi(out[j].Version)
+		return a > b
+	})
+	return out
+}
+
+// fetchNumericDirVersions 拉取镜像站目录页并解析数字子目录为版本清单（脚本应用 versions_url）。
+func fetchNumericDirVersions(url string) ([]AppVersion, error) {
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	vers := parseNumericDirVersions(string(data))
+	if len(vers) == 0 {
+		return nil, fmt.Errorf("目录页未解析到版本")
+	}
+	return vers, nil
 }
 
 // ---- 路由：多仓库源管理 ----

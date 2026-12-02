@@ -349,6 +349,58 @@ func TestParamOptions(t *testing.T) {
 	}
 }
 
+func TestParseNumericDirVersions(t *testing.T) {
+	body := `<html><a href="/">root</a><a href="21/">21</a><a href="8/">8</a><a href="21/">dup</a>` +
+		`<a href="assets/x.js">js</a><a href="17/">17</a><a href="latest/">no</a></html>`
+	vers := parseNumericDirVersions(body)
+	got := []string{}
+	for _, v := range vers {
+		got = append(got, v.Version)
+	}
+	if want := []string{"21", "17", "8"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseNumericDirVersions = %v, want %v", got, want)
+	}
+	if vers[0].Note != "LTS" || vers[1].Note != "LTS" || vers[2].Note != "LTS" {
+		t.Fatalf("LTS 注记缺失: %+v", vers)
+	}
+}
+
+func TestValidateVersionsURL(t *testing.T) {
+	base := func(mod func(*remoteApp)) remoteApp {
+		d := remoteApp{Key: "appx", Name: "x", Kind: "script", Script: "https://example.com/a.sh",
+			VersionsURL: "https://mirrors.example.com/Adoptium/", VersionsParam: "ver",
+			Params: []Param{{Key: "ver", Label: "版本", Def: "21"}}}
+		mod(&d)
+		return d
+	}
+	if err := validateRemoteDefs([]remoteApp{base(func(d *remoteApp) {})}); err != nil {
+		t.Errorf("合法 versions_url 不应报错: %v", err)
+	}
+	if err := validateRemoteDefs([]remoteApp{base(func(d *remoteApp) { d.Kind = "compose"; d.Script = ""; d.Compose = "a: 1" })}); err == nil {
+		t.Errorf("compose + versions_url 应报错")
+	}
+	if err := validateRemoteDefs([]remoteApp{base(func(d *remoteApp) { d.VersionsURL = "ftp://x/" })}); err == nil {
+		t.Errorf("非 http(s) versions_url 应报错")
+	}
+	if err := validateRemoteDefs([]remoteApp{base(func(d *remoteApp) { d.VersionsParam = "nope" })}); err == nil {
+		t.Errorf("versions_param 未在 params 声明应报错")
+	}
+}
+
+func TestApplyVersionParam(t *testing.T) {
+	tpl := &Template{VersionsParam: "java_major"}
+	p := map[string]string{"java_major": "21", "set_default": "1"}
+	if !applyVersionParam(tpl, "18", p) {
+		t.Fatalf("应注入")
+	}
+	if p["java_major"] != "18" || p["set_default"] != "1" {
+		t.Fatalf("注入结果不符: %v", p)
+	}
+	if applyVersionParam(tpl, "", p) || applyVersionParam(&Template{}, "18", p) || applyVersionParam(nil, "18", p) {
+		t.Fatalf("空版本/未声明 versions_param/nil 模板不应注入")
+	}
+}
+
 func TestResolveMirror(t *testing.T) {
 	if m, note := resolveMirror("", "compose"); m.Docker != "docker.m.daocloud.io" || note == "" {
 		t.Errorf("auto compose 应选中 DaoCloud, got %+v %q", m, note)

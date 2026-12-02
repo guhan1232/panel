@@ -120,6 +120,7 @@ type Template struct {
 	// ---- 版本选择支持（nil = 仅默认版本）----
 	DefaultVersion   string                                                                                                            // 默认版本（未选时使用）
 	VersionList      func() ([]AppVersion, error)                                                                                      // 拉取可选版本清单
+	VersionsParam    string                                                                                                            // script: 选中版本注入的参数 key（配合清单 versions_url/versions_param）
 	NativeVersionURL func(ver, goarch string) (string, error)                                                                          // native: 按版本返回下载地址
 	PkgVersions      func(distro string) ([]AppVersion, error)                                                                         // package: 按发行版返回版本选项
 	PkgInstallVer    func(ver, distro, srcID string) (pre []string, pkgs []string, post []string, unit string, note string, err error) // package: 按版本安装（note=实际生效源说明）
@@ -183,6 +184,17 @@ func required(p map[string]string, key, label string) (string, error) {
 		return "", fmt.Errorf("缺少参数: %s", label)
 	}
 	return v, nil
+}
+
+// checkParamOptions 校验提交值命中声明的下拉选项（仅约束声明了 options 的参数；
+// 空值交由 required/脚本自检处理）。
+// applyVersionParam 脚本应用动态版本注入：选中的版本覆盖进 versions_param 声明的参数（返回是否注入）。
+func applyVersionParam(tpl *Template, version string, p map[string]string) bool {
+	if tpl == nil || tpl.VersionsParam == "" || version == "" {
+		return false
+	}
+	p[tpl.VersionsParam] = version
+	return true
 }
 
 // checkParamOptions 校验提交值命中声明的下拉选项（仅约束声明了 options 的参数；
@@ -1875,6 +1887,10 @@ func (m *Module) listVersions(c *gin.Context) {
 		core.Err(c, 500, "获取版本清单失败: "+err.Error())
 		return
 	}
+	// DefaultVersion 未设（脚本应用动态版本清单）时取首项（最新版本）
+	if def == "" && len(vers) > 0 {
+		def = vers[0].Version
+	}
 	core.OK(c, gin.H{"versions": vers, "default": def})
 }
 
@@ -1904,7 +1920,19 @@ func (m *Module) listTemplates(c *gin.Context) {
 			continue
 		}
 		seen[d.Key] = true
-		item := gin.H{"key": d.Key, "name": d.Name, "desc": d.Desc, "kind": d.Kind, "params": d.Params, "source": "remote", "source_name": d.SourceName, "version": d.Version, "category": d.Category, "icon": d.Icon, "default_version": d.Version}
+		// 动态版本脚本应用：default_version 置空（默认值由 /apps/versions 取清单首项），
+		// 避免清单应用版本（如 1.1.0）被误当脚本版本选中
+		defVer := d.Version
+		dynamic := false
+		if d.Kind == "script" && d.VersionsURL != "" {
+			dynamic = true
+			defVer = ""
+		}
+		item := gin.H{"key": d.Key, "name": d.Name, "desc": d.Desc, "kind": d.Kind, "params": d.Params, "source": "remote", "source_name": d.SourceName, "version": d.Version, "category": d.Category, "icon": d.Icon, "default_version": defVer}
+		if dynamic {
+			item["dynamic_versions"] = true
+			item["versions_param"] = d.VersionsParam
+		}
 		if d.Kind == "package" {
 			item["soft_sources"] = supportedPkgSources()
 		} else if d.Kind == "native" && d.Native != nil {
@@ -2147,6 +2175,10 @@ func (m *Module) install(c *gin.Context) {
 		}
 		status = s + "（MySQL " + req.Version + "，Docker 官方镜像，镜像站: " + mirrorNote + "）"
 	} else if tpl.Kind == "script" {
+		// 动态版本（清单 versions_url/versions_param）：选中的版本注入对应参数（覆盖默认值）
+		if applyVersionParam(tpl, req.Version, p) {
+			row.Version = req.Version
+		}
 		s, info, err := m.installScript(tpl, req.Name, p)
 		if err != nil {
 			core.Err(c, 500, err.Error())

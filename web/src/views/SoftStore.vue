@@ -278,7 +278,7 @@
                 {{ v.version }}<template v-if="v.note">（{{ v.note }}）</template>
               </a-select-option>
             </a-select>
-            <div class="hint">版本清单来自官方源和镜像目录，与面板运行在 Windows 还是 Linux 无关。</div>
+            <div class="hint">{{ cur?.dynamic_versions ? '版本清单实时取自应用源声明的镜像站目录（仅展示镜像站实际收录的版本）。' : '版本清单来自官方源和镜像目录，与面板运行在 Windows 还是 Linux 无关。' }}</div>
           </a-form-item>
           <a-form-item style="margin-bottom: 0">
             <a-checkbox v-model:checked="openFw">在防火墙放行该应用的端口（默认仅本机回环可达；云服务器另需在安全组放行）</a-checkbox>
@@ -309,11 +309,13 @@
         </div>
         <div v-if="(cur?.params || []).length" class="wm-form-sec">
           <div class="wm-form-sec__title">参数</div>
-          <a-form-item v-for="p in cur?.params || []" :key="p.key" :label="p.label" style="margin-bottom: 16px">
-            <a-select v-if="(p.options || []).length" v-model:value="instParams[p.key]" style="width: 100%"
-              :options="p.options.map((o: any) => ({ label: o.label, value: o.value }))" />
-            <a-input v-else v-model:value="instParams[p.key]" :placeholder="p.def" :type="p.key.includes('pass') || p.key === 'password' ? 'password' : 'text'" />
-          </a-form-item>
+          <template v-for="p in cur?.params || []" :key="p.key">
+            <a-form-item v-if="!(cur?.dynamic_versions && cur?.versions?.length && p.key === cur?.versions_param)" :label="p.label" style="margin-bottom: 16px">
+              <a-select v-if="(p.options || []).length" v-model:value="instParams[p.key]" style="width: 100%"
+                :options="p.options.map((o: any) => ({ label: o.label, value: o.value }))" />
+              <a-input v-else v-model:value="instParams[p.key]" :placeholder="p.def" :type="p.key.includes('pass') || p.key === 'password' ? 'password' : 'text'" />
+            </a-form-item>
+          </template>
         </div>
       </a-form>
       <template #footer>
@@ -873,13 +875,14 @@ async function openInstall(t: any) {
   Object.keys(instParams).forEach((k) => delete instParams[k])
   for (const p of t.params || []) instParams[p.key] = p.def || ''
   dlg.value = true
-  // native 拉官方发行版本清单；package 拉系统镜像源内可用版本（可 pin 指定版本）
-  if (t.kind === 'native' || t.kind === 'package') {
+  // native 拉官方发行版本清单；package 拉系统镜像源内可用版本（可 pin 指定版本）；
+  // 脚本应用声明 versions_url（dynamic_versions）时拉镜像站实时版本目录
+  if (t.kind === 'native' || t.kind === 'package' || t.dynamic_versions) {
     try {
       const d: any = await api.get('/apps/versions', { params: { key: t.key } })
       cur.value = { ...t, versions: d.versions || [] }
       if (d.default && !instVer.value) instVer.value = d.default
-    } catch { /* 拉取失败时无版本选择 */ }
+    } catch { /* 拉取失败时无版本选择（脚本应用回落版本参数静态 options） */ }
   }
 }
 
