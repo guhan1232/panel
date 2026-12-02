@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -133,19 +134,28 @@ func switchFw(c *gin.Context) {
 	var out string
 	var code int
 	if *req.Enabled {
-		sshPort := detectSSHPort()
+		sshPorts := detectSSHPorts()
 		if tool == "ufw" {
-			_, _, _ = execx.Run("firewall", 15*time.Second, "ufw", "allow", sshPort+"/tcp")
+			for _, p := range sshPorts {
+				_, _, _ = execx.Run("firewall", 15*time.Second, "ufw", "allow", p+"/tcp")
+			}
 			_, _, _ = execx.Run("firewall", 15*time.Second, "ufw", "allow", panelPort()+"/tcp")
 			out, code, err = execx.Run("firewall", 60*time.Second, "ufw", "--force", "enable")
 		} else {
 			out, code, err = execx.Run("firewall", 60*time.Second, "sh", "-c", "systemctl enable --now firewalld")
+			if err == nil && code == 0 {
+				for _, p := range sshPorts {
+					_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
+				}
+				_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
+				_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--reload")
+			}
 		}
 		if err != nil || code != 0 {
-			core.Err(c, 500, fmt.Sprintf("启用 %s 失败(exit %d): %s（已放行 SSH %s 与面板端口 %s）", tool, code, out, sshPort, panelPort()))
+			core.Err(c, 500, fmt.Sprintf("启用 %s 失败(exit %d): %s（已放行 SSH %s 与面板端口 %s）", tool, code, out, strings.Join(sshPorts, "/"), panelPort()))
 			return
 		}
-		core.OK(c, gin.H{"enabled": true, "tool": tool, "message": fmt.Sprintf("防火墙已启用（已放行 SSH %s 与面板端口 %s）", sshPort, panelPort())})
+		core.OK(c, gin.H{"enabled": true, "tool": tool, "message": fmt.Sprintf("防火墙已启用（已放行 SSH %s 与面板端口 %s）", strings.Join(sshPorts, "/"), panelPort())})
 		return
 	}
 	if tool == "ufw" {
@@ -357,37 +367,54 @@ func removeRule(r *FirewallRule) {
 	}
 }
 
-// detectSSHPort 探测实际 SSH 端口：优先 sshd_config 的 Port 行，
-// 含 Include 的配置兜底看 sshd 监听套接字（ss 输出），均失败回退 22。
-func detectSSHPort() string {
+// detectSSHPorts 探测 sshd 实际监听端口：ss -tlnp 为准（多端口/多地址监听全部纳入），
+// sshd_config 的全部 Port 行兜底（容器内可能看不到进程），均失败回退 22。
+// 防自锁关键：sshd 多端口监听时只放行其中一个，另一端口会被默认拒绝锁外。
+func detectSSHPorts() []string {
+	set := map[string]bool{}
 	if out, _, err := execx.Run("firewall", 5*time.Second, "sh", "-c",
-		"grep -Ei '^[[:space:]]*Port[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | tail -n1"); err == nil {
-		if f := strings.Fields(out); len(f) >= 2 {
-			if p, e := strconv.Atoi(f[len(f)-1]); e == nil && p >= 1 && p <= 65535 {
-				return strconv.Itoa(p)
-			}
-		}
-	}
-	if out, _, err := execx.Run("firewall", 5*time.Second, "sh", "-c",
-		"ss -tlnp 2>/dev/null | grep -iE 'sshd|:22[[:space:]]' | head -n1"); err == nil {
+		"ss -tlnp 2>/dev/null | awk '/[s]shd/{print $4}'"); err == nil {
 		for _, f := range strings.Fields(out) {
-			if !strings.Contains(f, ":") || !strings.Contains(f, ".") && !strings.Contains(f, "*") && !strings.Contains(f, "[") {
-				continue
-			}
-			addr := f
-			if i := strings.LastIndex(addr, "]"); i >= 0 { // [::]:2222
-				addr = addr[i+1:]
-			} else if i := strings.LastIndex(addr, ":"); i >= 0 {
-				addr = addr[i+1:]
-			} else {
-				continue
-			}
-			if p, e := strconv.Atoi(addr); e == nil && p >= 1 && p <= 65535 {
-				return strconv.Itoa(p)
+			if i := strings.LastIndex(f, ":"); i >= 0 {
+				if p, e := strconv.Atoi(f[i+1:]); e == nil && p >= 1 && p <= 65535 {
+					set[strconv.Itoa(p)] = true
+				}
 			}
 		}
 	}
-	return "22"
+	if out, _, err := execx.Run("firewall", 5*time.Second, "sh", "-c",
+		"grep -Ei '^[[:space:]]*Port[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null"); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			if f := strings.Fields(line); len(f) >= 2 {
+				if p, e := strconv.Atoi(f[len(f)-1]); e == nil && p >= 1 && p <= 65535 {
+					set[strconv.Itoa(p)] = true
+				}
+			}
+		}
+	}
+	if len(set) == 0 {
+		return []string{"22"}
+	}
+	ports := make([]string, 0, len(set))
+	for p := range set {
+		ports = append(ports, p)
+	}
+	sort.Strings(ports)
+	return ports
+}
+
+// allowSSHPorts 防自锁：放行全部 SSH 实际监听端口（直接应用，不入面板规则库）。
+func allowSSHPorts(tool string) {
+	for _, p := range detectSSHPorts() {
+		if tool == "ufw" {
+			_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", p+"/tcp")
+		} else {
+			_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
+		}
+	}
+	if tool != "ufw" {
+		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--reload")
+	}
 }
 
 // ensureBase 防自锁：保证 SSH 与面板端口放行（直接 ufw/firewalld，不入库）。
@@ -396,12 +423,10 @@ func ensureBase() {
 	if err != nil {
 		return
 	}
-	sshPort := detectSSHPort()
+	allowSSHPorts(tool)
 	if tool == "ufw" {
-		_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", sshPort+"/tcp")
 		_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", panelPort()+"/tcp")
 	} else {
-		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+sshPort+"/tcp")
 		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
 		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
@@ -634,7 +659,9 @@ func antiScan(c *gin.Context) {
 	}
 	if req.Enabled {
 		if tool == "ufw" {
-			_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "limit", detectSSHPort()+"/tcp")
+			for _, p := range detectSSHPorts() {
+				_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "limit", p+"/tcp")
+			}
 		}
 		for _, p := range antiScanPorts {
 			var count int64
@@ -662,7 +689,9 @@ func antiScan(c *gin.Context) {
 		dbh.Delete(&rows[i])
 	}
 	if tool == "ufw" {
-		_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "limit", detectSSHPort()+"/tcp")
+		for _, p := range detectSSHPorts() {
+			_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "limit", p+"/tcp")
+		}
 	}
 	core.SetSetting(dbh, KAntiScan, "0")
 	core.OK(c, gin.H{"enabled": false, "message": "防扫描已关闭（SSH 限速保留）"})
@@ -681,7 +710,7 @@ func install(c *gin.Context) {
 	}
 	var tool, out string
 	var code int
-	sshPort := detectSSHPort()
+	sshPorts := detectSSHPorts()
 	if pm == "apt" {
 		out, code, err = execx.Run("firewall", 600*time.Second, "sh", "-c", "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw")
 		tool = "ufw"
@@ -689,11 +718,13 @@ func install(c *gin.Context) {
 			core.Err(c, 500, fmt.Sprintf("安装 ufw 失败(exit %d): %s", code, out))
 			return
 		}
-		out, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", sshPort+"/tcp")
-		out, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", panelPort()+"/tcp")
+		for _, p := range sshPorts {
+			_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", p+"/tcp")
+		}
+		_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", panelPort()+"/tcp")
 		out, code, err = execx.Run("firewall", 30*time.Second, "ufw", "--force", "enable")
 		if err != nil {
-			core.Err(c, 500, fmt.Sprintf("启用 ufw 失败(exit %d): %s（已放行 SSH %s 与面板端口 %s）", code, out, sshPort, panelPort()))
+			core.Err(c, 500, fmt.Sprintf("启用 ufw 失败(exit %d): %s（已放行 SSH %s 与面板端口 %s）", code, out, strings.Join(sshPorts, "/"), panelPort()))
 			return
 		}
 	} else {
@@ -703,12 +734,14 @@ func install(c *gin.Context) {
 			core.Err(c, 500, fmt.Sprintf("安装 firewalld 失败(exit %d): %s", code, out))
 			return
 		}
-		// 防自锁：SSH（实际端口）与面板端口一并放行
-		out, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+sshPort+"/tcp")
-		out, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
+		// 防自锁：SSH（全部实际监听端口）与面板端口一并放行
+		for _, p := range sshPorts {
+			_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
+		}
+		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
 		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
-	slog.Info("防火墙安装完成", "tool", tool, "panel_port", panelPort(), "ssh_port", sshPort)
-	core.OK(c, gin.H{"ok": true, "tool": tool, "ssh_port": sshPort,
-		"message": "安装完成，已放行 SSH(" + sshPort + "/tcp) 与面板端口 " + panelPort() + "/tcp"})
+	slog.Info("防火墙安装完成", "tool", tool, "panel_port", panelPort(), "ssh_ports", strings.Join(sshPorts, "/"))
+	core.OK(c, gin.H{"ok": true, "tool": tool, "ssh_ports": sshPorts,
+		"message": "安装完成，已放行 SSH(" + strings.Join(sshPorts, "/") + "/tcp) 与面板端口 " + panelPort() + "/tcp"})
 }
