@@ -122,6 +122,13 @@ jiaoben 分支（根目录即仓库根）
   - **内嵌完整 bash 内容**：JSON 字符串里写整个脚本。改一次脚本要重发清单，不推荐，
     仅适合极短的一次性脚本。
 
+动态版本（可选，仅 kind=script）：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `versions_url` | 可选 | 镜像站目录页 URL（http(s)）。面板解析页面中数字子目录（`href="21/"` 形态）作为版本清单，安装抽屉展示实时版本下拉；示例：清华 Adoptium `https://mirrors.tuna.tsinghua.edu.cn/Adoptium/` |
+| `versions_param` | 可选 | 与 `versions_url` 配套：用户选中版本注入的参数 key（须已在 `params` 声明），如 `java_major`。该参数自身的静态 `options` 仅作镜像拉取失败时的兜底——拉取成功时安装表单隐藏该参数、展示版本下拉；未选版本/拉取失败时按参数默认值安装 |
+
 ### 3.5 kind=compose（Docker 编排）
 
 ```json
