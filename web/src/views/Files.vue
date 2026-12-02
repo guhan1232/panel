@@ -7,22 +7,29 @@
         <span class="wm-text-muted wm-row-stats">共 {{ items.length }} 项</span>
       </template>
 
-      <!-- 面包屑路径条 -->
-      <div class="files-crumb">
+      <!-- 面包屑路径条：点击任意空白处即可直接输入路径，回车跳转 -->
+      <div class="files-crumb" title="点击输入路径，回车跳转" @click="startEdit">
         <template v-if="!pathEditing">
           <button
             v-for="(c, i) in crumbs"
             :key="c.p"
             type="button"
             class="files-crumb__seg"
-            @click="goPath(c.p)"
+            @click.stop="goPath(c.p)"
           >{{ c.name }}<span v-if="i < crumbs.length - 1" class="files-crumb__sep">/</span></button>
-          <button class="wm-icon-btn" type="button" title="编辑路径" @click="startEdit"><Edit /></button>
+          <button class="wm-icon-btn" type="button" title="编辑路径" @click.stop="startEdit"><Edit /></button>
         </template>
         <template v-else>
-          <a-input v-model:value="pathInput" size="small" placeholder="输入绝对路径" @keyup.enter="applyPath" style="max-width: 420px" />
-          <a-button size="small" type="primary" @click="applyPath">跳转</a-button>
-          <a-button size="small" @click="pathEditing = false">取消</a-button>
+          <a-input
+            ref="pathEl"
+            v-model:value="pathInput"
+            size="small"
+            placeholder="输入绝对路径，回车跳转，Esc 取消"
+            @keyup.enter="applyPath"
+            @keydown.esc.stop="pathEditing = false"
+            @blur="onPathBlur"
+            style="max-width: 420px"
+          />
         </template>
       </div>
 
@@ -98,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../antd-compat'
 import { FolderFill, FolderOpenFill, Edit, ArrowDown } from '../antd-compat'
@@ -126,6 +133,7 @@ const items = ref<any[]>([])
 const loading = ref(false)
 const selection = ref<any[]>([])
 const pathEditing = ref(false)
+const pathEl = ref()
 
 const crumbs = computed(() => {
   const parts = path.value.split('/').filter(Boolean)
@@ -176,19 +184,31 @@ function goPath(p: string) {
   load()
 }
 
-function go() {
-  path.value = pathInput.value
-  pathEditing.value = false
-  load()
-}
-
 function applyPath() {
-  go()
+  const prev = path.value
+  path.value = pathInput.value.trim() || '/'
+  load().then(() => {
+    pathEditing.value = false
+  }).catch(() => {
+    // 无效路径：axios 拦截器已提示后端错误，这里回滚到原目录并保留输入态
+    path.value = prev
+    pathInput.value = prev
+  })
 }
 
 function startEdit() {
+  if (pathEditing.value) return
   pathInput.value = path.value
   pathEditing.value = true
+  nextTick(() => {
+    const el: any = pathEl.value
+    el?.focus?.()
+    el?.input?.select?.()
+  })
+}
+
+function onPathBlur() {
+  pathEditing.value = false
 }
 
 async function ask(title: string, msg: string, ph = ''): Promise<string | null> {
@@ -317,6 +337,7 @@ onMounted(() => {
 .files-crumb {
   display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
   padding: 0 var(--wm-s5) var(--wm-s3);
+  cursor: text;
 }
 .files-crumb__seg {
   border: 0; background: transparent; cursor: pointer;
