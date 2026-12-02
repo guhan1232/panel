@@ -4,11 +4,11 @@
 set -e
 
 # ---- 参数自检：必填参数为空 / 占位符未被替换（清单漏声明）时立即失败 ----
+# 注意：面板会替换脚本内所有 {{key}}（含比较表达式），不能用 [ "$X" = "{{x}}" ] 判断漏替换；
+# 改用 case 的 '{{' 前缀模式匹配（模式串不含完整占位符，不会被替换）
 ACTION="{{action}}"
-if [ -z "$ACTION" ] || [ "$ACTION" = "{{action}}" ]; then
-  echo "错误: 请填写参数 action（或清单 params 漏声明）"; exit 1
-fi
 case "$ACTION" in
+  ''|'{{'*) echo "错误: 请填写参数 action（或清单 params 漏声明）"; exit 1 ;;
   list|set-default|remove) ;;
   *) echo "错误: action 仅支持 list/set-default/remove"; exit 1 ;;
 esac
@@ -16,10 +16,8 @@ esac
 JAVA_MAJOR="{{java_major}}"
 case "$ACTION" in
   set-default|remove)
-    if [ -z "$JAVA_MAJOR" ] || [ "$JAVA_MAJOR" = "{{java_major}}" ]; then
-      echo "错误: 切换默认/卸载需填写目标 Java 大版本（可先执行 list 查看已安装版本）"; exit 1
-    fi
     case "$JAVA_MAJOR" in
+      ''|'{{'*) echo "错误: 切换默认/卸载需填写目标 Java 大版本（可先执行 list 查看已安装版本）"; exit 1 ;;
       *[!0-9]*) echo "错误: java_major 需为数字大版本，如 21"; exit 1 ;;
     esac
     ;;

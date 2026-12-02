@@ -4,11 +4,11 @@
 set -e
 
 # ---- 参数自检：必填参数为空 / 占位符未被替换（清单漏声明）时立即失败 ----
+# 注意：面板会替换脚本内所有 {{key}}（含比较表达式），不能用 [ "$X" = "{{x}}" ] 判断漏替换
+#（比较值也被替换后恒为真）；改用 case 的 '{{' 前缀模式匹配（模式串不含完整占位符，不会被替换）
 JAVA_MAJOR="{{java_major}}"
-if [ -z "$JAVA_MAJOR" ] || [ "$JAVA_MAJOR" = "{{java_major}}" ]; then
-  echo "错误: 请填写参数 java_major（或清单 params 漏声明）"; exit 1
-fi
 case "$JAVA_MAJOR" in
+  ''|'{{'*) echo "错误: 请填写参数 java_major（或清单 params 漏声明）"; exit 1 ;;
   *[!0-9]*) echo "错误: java_major 需为数字大版本，如 8/11/17/21/25"; exit 1 ;;
 esac
 if [ "$JAVA_MAJOR" -lt 8 ]; then
@@ -16,12 +16,10 @@ if [ "$JAVA_MAJOR" -lt 8 ]; then
 fi
 
 SET_DEFAULT="{{set_default}}"
-if [ -z "$SET_DEFAULT" ] || [ "$SET_DEFAULT" = "{{set_default}}" ]; then
-  SET_DEFAULT="1"
-fi
 case "$SET_DEFAULT" in
-  1|true|yes)  SET_DEFAULT="1" ;;
-  0|false|no)  SET_DEFAULT="0" ;;
+  ''|'{{'*)   SET_DEFAULT="1" ;;
+  1|true|yes) SET_DEFAULT="1" ;;
+  0|false|no) SET_DEFAULT="0" ;;
   *) echo "错误: set_default 仅支持 1（设默认）或 0（不设默认）"; exit 1 ;;
 esac
 

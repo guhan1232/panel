@@ -6,14 +6,18 @@
 #   PANEL_INFO_* 标记回显给面板（安装完成即显示登录地址/用户名/密码）
 set -e
 
+# 注意：面板会替换脚本内所有 {{key}}（含比较表达式），兜底判断不能用 [ "$X" = "{{x}}" ]；
+# 改用 case 的 '{{' 前缀模式匹配（模式串不含完整占位符，不会被替换）
 PORT="{{port}}"
 ADMIN_PASS="{{admin_pass}}"
-if [ -z "$PORT" ] || [ "$PORT" = "{{port}}" ]; then PORT=16723; fi
+case "$PORT" in
+  ''|'{{'*) PORT=16723 ;;
+esac
 
 # 密码留空 / 参数未声明 → 自动生成 24 位随机串
-if [ -z "$ADMIN_PASS" ] || [ "$ADMIN_PASS" = "{{admin_pass}}" ]; then
-  ADMIN_PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
-fi
+case "$ADMIN_PASS" in
+  ''|'{{'*) ADMIN_PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24) ;;
+esac
 
 echo "==> 下载官方安装器（dns-hanyuxin-BIND nodejs 分支）"
 curl -fsSL --retry 3 -o /tmp/bind-panel-installer.sh \

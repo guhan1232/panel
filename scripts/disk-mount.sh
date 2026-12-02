@@ -10,18 +10,20 @@ FS_TYPE="{{fs_type}}"
 MOUNT_OPTS="{{options}}"
 
 # ---- 参数自检：必填参数为空 / 占位符未被替换（清单漏声明）时立即失败 ----
-if [ -z "$DISK" ] || [ "$DISK" = "{{disk}}" ]; then
-  echo "错误: 请填写参数 disk（目标设备，如 /dev/vdb 或 /dev/vdb1，或清单 params 漏声明）"; exit 1
-fi
-if [ -z "$MOUNT_POINT" ] || [ "$MOUNT_POINT" = "{{mount_point}}" ]; then
-  echo "错误: 请填写参数 mount_point（挂载点，如 /data，或清单 params 漏声明）"; exit 1
-fi
-if [ -z "$FS_TYPE" ] || [ "$FS_TYPE" = "{{fs_type}}" ]; then
-  FS_TYPE="ext4"
-fi
-if [ -z "$MOUNT_OPTS" ] || [ "$MOUNT_OPTS" = "{{options}}" ]; then
-  MOUNT_OPTS="defaults,nofail"
-fi
+# 注意：面板会替换脚本内所有 {{key}}（含比较表达式），不能用 [ "$X" = "{{x}}" ] 判断漏替换；
+# 改用 case 的 '{{' 前缀模式匹配（模式串不含完整占位符，不会被替换）
+case "$DISK" in
+  ''|'{{'*) echo "错误: 请填写参数 disk（目标设备，如 /dev/vdb 或 /dev/vdb1，或清单 params 漏声明）"; exit 1 ;;
+esac
+case "$MOUNT_POINT" in
+  ''|'{{'*) echo "错误: 请填写参数 mount_point（挂载点，如 /data，或清单 params 漏声明）"; exit 1 ;;
+esac
+case "$FS_TYPE" in
+  ''|'{{'*) FS_TYPE="ext4" ;;
+esac
+case "$MOUNT_OPTS" in
+  ''|'{{'*) MOUNT_OPTS="defaults,nofail" ;;
+esac
 case "$FS_TYPE" in
   ext4|xfs) ;;
   *) echo "错误: fs_type 仅支持 ext4 / xfs，当前值: $FS_TYPE"; exit 1 ;;
