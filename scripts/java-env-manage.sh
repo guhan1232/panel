@@ -1,164 +1,203 @@
 #!/bin/bash
-# Java 环境管理：列出/切换系统默认/卸载本机多个 JDK（配合「Java 运行环境」应用；幂等）
-# 用法：面板软件商店安装，参数见 catalog.json
-set -e
+# Managed Java operations. No package-manager/alternatives changes.
+set -euo pipefail
+umask 077
 
-# ---- 参数自检：必填参数为空 / 占位符未被替换（清单漏声明）时立即失败 ----
-# 注意：面板会替换脚本内所有 {{key}}（含比较表达式），不能用 [ "$X" = "{{x}}" ] 判断漏替换；
-# 改用 case 的 '{{' 前缀模式匹配（模式串不含完整占位符，不会被替换）
-ACTION="{{action}}"
-case "$ACTION" in
-  ''|'{{'*) echo "错误: 请填写参数 action（或清单 params 漏声明）"; exit 1 ;;
-  list|set-default|remove) ;;
-  *) echo "错误: action 仅支持 list/set-default/remove"; exit 1 ;;
-esac
-
-JAVA_MAJOR="{{java_major}}"
-case "$ACTION" in
-  set-default|remove)
-    case "$JAVA_MAJOR" in
-      ''|'{{'*) echo "错误: 切换默认/卸载需填写目标 Java 大版本（可先执行 list 查看已安装版本）"; exit 1 ;;
-      *[!0-9]*) echo "错误: java_major 需为数字大版本，如 21"; exit 1 ;;
-    esac
-    ;;
-esac
-
-if [ "$(id -u)" != "0" ]; then
-  echo "错误: 需以 root 执行（面板默认以 root 运行脚本，请勿手工降权执行）"
-  exit 1
-fi
-
-echo "==> 实例: ${PANEL_APP_NAME:-unknown}（动作=$ACTION）"
-
-INSTALL_ROOT="/opt/java"
-PROFILE="/etc/profile.d/hanyuxin-java.sh"
-MARK_PREFIX="/var/lib/hanyuxin-java-"
-LINKS="java javac jar keytool jshell"
-
-# 当前默认 JAVA_HOME（优先读 profile 文件；无 profile 时从 java 软链实际指向推导）
-current_home() {
-  if [ -f "$PROFILE" ] && grep -q '^export JAVA_HOME=' "$PROFILE"; then
-    sed -n 's/^export JAVA_HOME="\(.*\)"$/\1/p' "$PROFILE" | head -n 1
-  elif command -v java >/dev/null 2>&1; then
-    dirname "$(dirname "$(readlink -f "$(command -v java)")")"
-  else
-    echo ""
+# BEGIN SHARED JAVA SAFETY (kept identical in java-env.sh)
+java_fail() { printf '错误: %s\n' "$*" >&2; return 1; }
+java_major_ok() { [[ $1 =~ ^[1-9][0-9]{0,2}$ && $1 -ge 8 ]]; }
+java_arch() {
+  case $(uname -m) in
+    x86_64|amd64) printf x64 ;;
+    aarch64|arm64) printf aarch64 ;;
+    *) java_fail '不支持的架构'; return 1 ;;
+  esac
+}
+java_init() {
+  [[ $(id -u) == 0 ]] || { java_fail '需要 root'; return 1; }
+  for tool in python3 flock mktemp readlink; do
+    command -v "$tool" >/dev/null || { java_fail "缺少 $tool"; return 1; }
+  done
+  ROOT=/opt/java
+  BIN=/usr/local/bin
+  PROFILE=/etc/profile.d/hanyuxin-java.sh
+  MARK_ROOT=/var/lib
+  VENDOR=$(java_arch)
+  mkdir -p -- "$ROOT"
+  [[ ! -L $ROOT ]] || { java_fail '安装根目录不得为软链接'; return 1; }
+  exec 9>/run/lock/hanyuxin-java.lock
+  flock -n 9 || { java_fail '其他 Java 安装/管理任务正在执行'; return 1; }
+  WORK=$(mktemp -d "$ROOT/.work.XXXXXX")
+  trap 'rm -rf -- "$WORK"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+java_owned() {
+  local dir=$1 major=${1##*/jdk-}
+  java_major_ok "$major" && [[ $dir == "$ROOT/jdk-$major" && -d $dir && ! -L $dir ]] &&
+    [[ -f $dir/.panel-managed || -f $MARK_ROOT/hanyuxin-java-$major.installed ]]
+}
+java_validate() {
+  local dir=$1 major=$2 output compiler
+  [[ -x $dir/bin/java && -x $dir/bin/javac ]] || return 1
+  # Capture the real exit code before formatting anything. Never resolve Java via PATH.
+  output=$("$dir/bin/java" -XshowSettings:properties -version 2>&1) || return 1
+  compiler=$("$dir/bin/javac" -version 2>&1) || return 1
+  JAVA_CHECK_OUTPUT="$output" JAVA_CHECK_COMPILER="$compiler" python3 - "$major" "$VENDOR" <<'PY'
+import os, re, sys
+try:
+    text = os.environ['JAVA_CHECK_OUTPUT']
+    version = re.search(r'^\s*java.version\s*=\s*(\S+)', text, re.M)[1]
+    arch = re.search(r'^\s*os.arch\s*=\s*(\S+)', text, re.M)[1]
+    major = lambda v: v.split('.')[1] if v.startswith('1.') else re.match(r'\d+', v)[0]
+    assert major(version) == sys.argv[1]
+    assert arch in ({'amd64', 'x86_64'} if sys.argv[2] == 'x64' else {'aarch64', 'arm64'})
+    assert major(re.search(r'javac\s+(\S+)', os.environ['JAVA_CHECK_COMPILER'])[1]) == sys.argv[1]
+except Exception:
+    sys.exit(1)
+PY
+}
+java_list() {
+  local d major
+  for d in "$ROOT"/jdk-*; do
+    major=${d##*/jdk-}
+    java_major_ok "$major" || continue
+    java_owned "$d" && printf '%s\n' "$major"
+  done
+  return 0
+}
+java_current() {
+  local link
+  if [[ -L $BIN/java ]]; then
+    link=$(readlink -- "$BIN/java") || return 1
+    if [[ $link =~ ^$ROOT/jdk-([0-9]+)/bin/java$ ]]; then
+      printf '%s' "${BASH_REMATCH[1]}"
+    fi
   fi
 }
+# Only exact, absolute managed targets and our exact profile format may change.
+# Python transaction restores old links/profile if any filesystem update fails.
+java_switch() {
+  local major=$1 target=''
+  if [[ -n $major ]]; then
+    target="$ROOT/jdk-$major"
+    java_owned "$target" && java_validate "$target" "$major" || { java_fail '新默认 JDK 验证失败'; return 1; }
+  fi
+  python3 - "$ROOT" "$BIN" "$PROFILE" "$target" "$MARK_ROOT" <<'PY'
+import os, re, sys
+from pathlib import Path
+root, bindir, profile, target, marks = sys.argv[1:]
+commands = ('java', 'javac', 'jar', 'keytool', 'jshell')
+p = Path(profile)
+header = '# Managed by hanyuxin-java; do not edit\n'
+def profile_text(home):
+    return 'export JAVA_HOME="%s"\nexport PATH="$JAVA_HOME/bin:$PATH"\n' % home
+def owned_link(path, cmd):
+    if not path.is_symlink(): return False
+    m = re.fullmatch(re.escape(root) + r'/jdk-([0-9]+)/bin/' + cmd, os.readlink(path))
+    return bool(m and (Path(root, 'jdk-' + m[1], '.panel-managed').is_file() or
+                      Path(marks, 'hanyuxin-java-' + m[1] + '.installed').is_file()))
+old = {}
+old_profile = p.read_bytes() if p.is_file() and not p.is_symlink() else None
+try:
+    if os.path.lexists(p):
+        assert not p.is_symlink() and old_profile is not None
+        text = old_profile.decode()
+        if text.startswith(header): text = text[len(header):]
+        match = re.fullmatch(r'export JAVA_HOME="(' + re.escape(root) + r'/jdk-[0-9]+)"\nexport PATH="\$JAVA_HOME/bin:\$PATH"\n', text)
+        assert match and owned_link(Path(bindir, 'java'), 'java')
+    for cmd in commands:
+        path = Path(bindir, cmd)
+        if os.path.lexists(path):
+            # Refuse an external command rather than create a mixed default environment.
+            assert owned_link(path, cmd), '外部命令不属于面板: ' + str(path)
+        old[cmd] = os.readlink(path) if path.is_symlink() else None
+except Exception as e:
+    sys.exit('默认环境归属校验失败: ' + str(e))
+def atomic_link(path, dest):
+    tmp = path.with_name('.' + path.name + '.panel-' + str(os.getpid()))
+    try:
+        os.symlink(dest, tmp)
+        os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp): tmp.unlink()
+try:
+    for cmd in commands:
+        path = Path(bindir, cmd)
+        dest = Path(target, 'bin', cmd) if target else None
+        if dest and os.access(dest, os.X_OK): atomic_link(path, str(dest))
+        elif path.is_symlink(): path.unlink()
+    if target:
+        tmp = p.with_name(p.name + '.panel-' + str(os.getpid()))
+        try:
+            tmp.write_text(header + profile_text(target))
+            tmp.chmod(0o644)
+            os.replace(tmp, p)
+        finally:
+            if tmp.exists(): tmp.unlink()
+    elif p.exists(): p.unlink()
+except Exception:
+    for cmd, dest in old.items():
+        path = Path(bindir, cmd)
+        if dest: atomic_link(path, dest)
+        elif path.is_symlink(): path.unlink()
+    if old_profile is not None: p.write_bytes(old_profile)
+    elif p.exists(): p.unlink()
+    raise
+PY
+}
+# END SHARED JAVA SAFETY
 
-# 列出 /opt/java 下托管的 JDK 目录名（jdk-<数字>，按版本升序）
-list_installed() {
-  local d
-  for d in "$INSTALL_ROOT"/jdk-*; do
-    [ -d "$d" ] || continue
-    case "$(basename "$d")" in
-      jdk-[0-9]*) echo "$(basename "$d")" ;;
-    esac
-  done | sort -V
+java_manage_main() {
+  local action=${PANEL_PARAM_ACTION:-list} major=${PANEL_PARAM_JAVA_MAJOR:-} d candidate='' invalid=0
+  case $action in list|set-default|remove) ;; *) java_fail 'action 仅支持 list/set-default/remove'; return 1 ;; esac
+  if [[ $action != list ]]; then java_major_ok "$major" || { java_fail 'Java 大版本无效'; return 1; }; fi
+  java_init
+  if [[ $action == list ]]; then
+    while IFS= read -r d; do
+      if java_validate "$ROOT/jdk-$d" "$d"; then
+        printf 'JDK %s 可运行\n' "$d"
+      else
+        printf 'JDK %s 损坏或主版本/架构不匹配\n' "$d" >&2
+        invalid=1
+      fi
+    done < <(java_list)
+    return "$invalid"
+  fi
+  java_owned "$ROOT/jdk-$major" || { java_fail '目标不是受管 JDK'; return 1; }
+  if [[ $action == set-default ]]; then
+    java_switch "$major"
+  else
+    if [[ $(java_current) == "$major" ]]; then
+      # Verify all candidates before touching the old default. Broken candidates
+      # never cause the only working default to be deleted.
+      while IFS= read -r d; do
+        [[ $d != "$major" ]] || continue
+        if java_validate "$ROOT/jdk-$d" "$d"; then
+          if [[ -z $candidate || $d -gt $candidate ]]; then candidate=$d; fi
+        else invalid=1
+        fi
+      done < <(java_list)
+      if [[ -z $candidate && $invalid == 1 ]]; then java_fail '替代 JDK 全部损坏，保留当前默认'; return 1; fi
+      java_switch "$candidate"
+    fi
+    # Refuse any remaining exact references (including a mixed/default profile).
+    python3 - "$ROOT/jdk-$major" "$BIN" "$PROFILE" <<'PY'
+import os, sys
+from pathlib import Path
+home, bindir, profile = sys.argv[1:]
+for c in ('java', 'javac', 'jar', 'keytool', 'jshell'):
+    p = Path(bindir, c)
+    if p.is_symlink() and os.readlink(p) == home + '/bin/' + c:
+        sys.exit('仍有受管链接引用目标，拒绝删除')
+p = Path(profile)
+if p.is_file() and ('export JAVA_HOME="' + home + '"') in p.read_text():
+    sys.exit('profile 仍引用目标，拒绝删除')
+PY
+    rm -rf -- "$ROOT/jdk-$major"
+    rm -f -- "$MARK_ROOT/hanyuxin-java-$major.installed"
+  fi
+  printf '完成: %s Java %s\n' "$action" "$major"
 }
 
-# ---- 动作一：列出已安装版本 ----
-if [ "$ACTION" = "list" ]; then
-  CUR=$(current_home)
-  echo "==> $INSTALL_ROOT 下已安装的 JDK："
-  found=0
-  for d in $(list_installed); do
-    found=1
-    dir="$INSTALL_ROOT/$d"
-    if ! ver=$("$dir/bin/java" -version 2>&1 | head -n 1 | sed 's/^[[:space:]]*//'); then
-      ver="（损坏或未完成安装）"
-    fi
-    if [ "$dir" = "$CUR" ]; then
-      echo "  $d  $ver  ←系统默认"
-    else
-      echo "  $d  $ver"
-    fi
-  done
-  if [ "$found" = "0" ]; then
-    echo "  （无托管 JDK。发行版仓库安装的 java: $(command -v java 2>/dev/null || echo '未安装')）"
-  fi
-  if [ -n "$CUR" ]; then
-    echo "==> 当前默认 JAVA_HOME: $CUR"
-  else
-    echo "==> 当前未配置系统默认 java"
-  fi
-  exit 0
-fi
-
-TARGET_DIR="$INSTALL_ROOT/jdk-$JAVA_MAJOR"
-
-# ---- 动作二：切换系统默认到指定大版本 ----
-if [ "$ACTION" = "set-default" ]; then
-  if [ ! -x "$TARGET_DIR/bin/java" ]; then
-    echo "错误: 未找到 $TARGET_DIR/bin/java（请先用「Java 运行环境」安装该版本；执行 list 可查看已安装版本）"
-    exit 1
-  fi
-  echo "==> 切换系统默认到 Java $JAVA_MAJOR（$TARGET_DIR）"
-  for b in $LINKS; do
-    if [ -e "$TARGET_DIR/bin/$b" ]; then
-      ln -sfn "$TARGET_DIR/bin/$b" "/usr/local/bin/$b"
-    fi
-  done
-  cat > "$PROFILE" <<EOF
-export JAVA_HOME="$TARGET_DIR"
-export PATH="\$JAVA_HOME/bin:\$PATH"
-EOF
-  chmod 644 "$PROFILE"
-  "$TARGET_DIR/bin/java" -version 2>&1 | head -n 1 | sed 's/^/    /'
-  echo "==> 完成：JAVA_HOME=$TARGET_DIR（重新登录 shell 或 source $PROFILE 后生效）"
-  exit 0
-fi
-
-# ---- 动作三：卸载指定大版本 ----
-if [ "$ACTION" = "remove" ]; then
-  if [ ! -d "$TARGET_DIR" ]; then
-    echo "错误: 未找到 $TARGET_DIR，无需卸载（执行 list 可查看已安装版本）"
-    exit 1
-  fi
-  CUR=$(current_home)
-  IS_DEFAULT=0
-  if [ "$CUR" = "$TARGET_DIR" ]; then
-    IS_DEFAULT=1
-  fi
-  echo "==> 卸载 $TARGET_DIR"
-  rm -rf "$TARGET_DIR"
-  rm -f "${MARK_PREFIX}$JAVA_MAJOR.installed"
-  if [ "$IS_DEFAULT" = "1" ]; then
-    # 被卸载的是系统默认：自动回退到剩余的最新版本；无剩余则清理软链与 profile
-    REST=""
-    for d in $(list_installed); do
-      if [ -x "$INSTALL_ROOT/$d/bin/java" ]; then
-        REST="$d"
-      fi
-    done
-    if [ -n "$REST" ]; then
-      NEW_DIR="$INSTALL_ROOT/$REST"
-      echo "==> 默认 java 已卸载，自动回退到 $REST"
-      for b in $LINKS; do
-        if [ -e "$NEW_DIR/bin/$b" ]; then
-          ln -sfn "$NEW_DIR/bin/$b" "/usr/local/bin/$b"
-        fi
-      done
-      cat > "$PROFILE" <<EOF
-export JAVA_HOME="$NEW_DIR"
-export PATH="\$JAVA_HOME/bin:\$PATH"
-EOF
-      chmod 644 "$PROFILE"
-      echo "    JAVA_HOME=$NEW_DIR"
-    else
-      echo "==> 无剩余托管 JDK，清理软链与 profile"
-      for b in $LINKS; do
-        if [ -L "/usr/local/bin/$b" ] && readlink "/usr/local/bin/$b" | grep -q "jdk-$JAVA_MAJOR"; then
-          rm -f "/usr/local/bin/$b"
-        fi
-      done
-      rm -f "$PROFILE"
-      echo "    已移除指向 jdk-$JAVA_MAJOR 的软链与 $PROFILE"
-      if command -v java >/dev/null 2>&1; then
-        echo "    系统仍有发行版仓库安装的 java: $(readlink -f "$(command -v java)")"
-      fi
-    fi
-  fi
-  echo "==> 完成：Java $JAVA_MAJOR 已卸载"
-  exit 0
-fi
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then java_manage_main "$@"; fi

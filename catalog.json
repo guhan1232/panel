@@ -27,17 +27,26 @@
     {
       "key": "disk-mount",
       "name": "硬盘挂载与持久化",
-      "desc": "将数据盘挂载到指定目录并写入 /etc/fstab（UUID + nofail）实现开机持久化。仅空盘（无分区表且无文件系统）才格式化，已有文件系统直接挂载不改动数据。自动区分 Debian/Ubuntu（apt）、RHEL 系（dnf/yum）、openSUSE（zypper）、Arch（pacman）安装 mkfs 工具；支持 ext4/xfs。会修改 /etc/fstab（写入前自动备份），幂等可重复执行。",
+      "desc": "将数据盘挂载到指定目录并写入 /etc/fstab（UUID + nofail）实现开机持久化。设备需为空盘或已有 ext4/xfs 文件系统：已有文件系统直接挂载不改动数据；无已知文件系统的盘必须显式授权「格式化」参数才会 mkfs，否则拒绝操作以防误删数据（授权后也仅对确认空闲的设备生效）。所需工具（lsblk/wipefs/mkfs.ext4 等）需预先安装，脚本不自动安装软件包。会修改 /etc/fstab（写入前自动备份），幂等可重复执行。",
       "kind": "script",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "category": "运维工具",
       "icon": "💽",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/disk-mount.sh",
       "params": [
         { "key": "disk", "label": "目标设备（如 /dev/vdb 或分区 /dev/vdb1）", "def": "", "required": true },
         { "key": "mount_point", "label": "挂载点（如 /data）", "def": "/data", "required": true },
-        { "key": "fs_type", "label": "文件系统（ext4/xfs，仅空盘格式化时生效）", "def": "ext4" },
-        { "key": "options", "label": "挂载参数（fstab 第 4 列）", "def": "defaults,nofail" }
+        { "key": "fs_type", "label": "文件系统（ext4/xfs，仅格式化时生效）", "def": "ext4" },
+        { "key": "options", "label": "挂载参数（fstab 第 4 列）", "def": "defaults,nofail" },
+        {
+          "key": "format",
+          "label": "授权格式化（无已知文件系统的空盘才需要；数据不可恢复）",
+          "def": "0",
+          "options": [
+            { "label": "否（默认，安全）", "value": "0" },
+            { "label": "是，授权格式化空盘", "value": "1" }
+          ]
+        }
       ]
     },
     {
@@ -57,9 +66,9 @@
     {
       "key": "java-env",
       "name": "Java 运行环境",
-      "desc": "一键安装 OpenJDK（JDK，多大版本共存，幂等可重复执行）：版本下拉实时取自清华 Adoptium 镜像站目录（仅展示镜像站实际收录的大版本，含 LTS 标注）；安装走清华 Temurin 镜像优先 → 华为云通用构建回退 → apt/dnf/yum 发行版仓库兜底；自动写入 JAVA_HOME（/etc/profile.d/hanyuxin-java.sh）并可选软链为系统默认 java/javac；卸载应用不会自动删除 /opt/java、软链与 profile 文件（发行版方式安装的请用包管理器卸载）。多版本管理（列出/切换默认/卸载）请配合「Java 环境管理」应用。",
+      "desc": "一键安装 OpenJDK（JDK，多大版本共存，幂等可重复执行）：版本下拉实时取自清华 Adoptium 镜像站目录（仅展示镜像站实际收录的大版本，含 LTS 标注）；安装走清华 Temurin 镜像优先 → 华为云通用构建回退 → adoptium 官方直连兜底，全部来源下载后强制 SHA256 校验并运行验证（java/javac 版本与架构核对）才落盘；自动写入 JAVA_HOME（/etc/profile.d/hanyuxin-java.sh）并可选软链为系统默认 java/javac；卸载应用不会自动删除 /opt/java、软链与 profile 文件。多版本管理（列出/切换默认/卸载）请配合「Java 环境管理」应用。",
       "kind": "script",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "category": "运行环境",
       "icon": "☕",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/java-env.sh",

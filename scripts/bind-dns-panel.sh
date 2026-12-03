@@ -1,53 +1,89 @@
 #!/bin/bash
-# BIND DNS 运维面板（Node.js 版）一键安装：调用仓库官方 install-nodejs.sh 部署
-#   程序目录 /opt/bind-panel，systemd 单元 bind-panel，默认端口 16723
-#   管理员用户固定 hanyuxin，密码留空自动生成 24 位；凭据落盘
-#   /opt/bind-panel/instance/bootstrap-admin.json（0600），本脚本回读后通过
-#   PANEL_INFO_* 标记回显给面板（安装完成即显示登录地址/用户名/密码）
-set -e
+# Installation is intentionally blocked until an independently reviewed immutable
+# installer revision and its actual SHA256 are entered here. Never pin a live branch.
+set -euo pipefail
+umask 077
+BIND_INSTALLER_URL=''
+BIND_INSTALLER_SHA256=''
 
-# 注意：面板会替换脚本内所有 {{key}}（含比较表达式），兜底判断不能用 [ "$X" = "{{x}}" ]；
-# 改用 case 的 '{{' 前缀模式匹配（模式串不含完整占位符，不会被替换）
-PORT="{{port}}"
-ADMIN_PASS="{{admin_pass}}"
-case "$PORT" in
-  ''|'{{'*) PORT=16723 ;;
-esac
+bind_fail() { printf '错误: %s\n' "$*" >&2; return 1; }
+bind_check_pin() {
+  [[ $BIND_INSTALLER_URL =~ ^https://cnb.cool/hanyuxin/dns-hanyuxin-BIND/-/git/raw/[a-f0-9]{40}/install-nodejs.sh$ && $BIND_INSTALLER_SHA256 =~ ^[a-f0-9]{64}$ ]] || {
+    bind_fail '尚无经独立审核的安装器固定提交和 SHA256；已禁止下载/执行可变上游。'; return 1
+  }
+}
+bind_fetch() {
+  bind_check_pin || return 1
+  curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 120 --max-filesize 4194304 -o "$WORK/installer.sh" "$BIND_INSTALLER_URL" || return 1
+  python3 - "$WORK/installer.sh" "$BIND_INSTALLER_SHA256" <<'PY'
+import hashlib, sys
+with open(sys.argv[1], 'rb') as f:
+    if hashlib.file_digest(f, 'sha256').hexdigest() != sys.argv[2]:
+        sys.exit('安装器 SHA256 不匹配，拒绝执行')
+PY
+}
+bind_credentials() {
+  # No sed parsing, stdout markers, command-line passwords or guessed credentials.
+  # Reinstall uses only the actual bootstrap file, not the requested new password.
+  python3 - "$BOOTSTRAP" "$PANEL_INFO_FILE" "$PORT" <<'PY'
+import json, os, stat, sys
+from pathlib import Path
+src, dst, port = sys.argv[1:]
+try:
+    for file in (src, dst):
+        s = os.lstat(file)
+        assert stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid()
+        assert s.st_mode & 0o077 == 0
+    parent = os.stat(Path(dst).parent)
+    assert parent.st_uid == os.getuid() and parent.st_mode & 0o077 == 0
+    with open(src) as f: data = json.load(f)
+    user, password = data['username'], data['password']
+    assert isinstance(user, str) and user and isinstance(password, str) and password
+    with open(dst, 'w') as f:
+        json.dump({'URL': 'http://127.0.0.1:' + port, 'USER': user,
+                   'PASS': password, 'PORTS': port}, f, ensure_ascii=False)
+except Exception:
+    sys.exit('无法安全读取实际凭据；未输出任何密码')
+PY
+}
+bind_verify_service() {
+  systemctl is-active --quiet bind-panel || return 1
+  # A successful installer is not sufficient; verify the local HTTP service too.
+  curl --noproxy '*' -fsS --max-time 10 -o /dev/null "http://127.0.0.1:$PORT/" || return 1
+}
+bind_main() {
+  PORT=${PANEL_PARAM_PORT:-16723}
+  [[ $PORT =~ ^[1-9][0-9]{0,4}$ && $PORT -le 65535 ]] || { bind_fail 'port 必须为 1-65535'; return 1; }
+  bind_check_pin || return 1
+  [[ $(id -u) == 0 ]] || { bind_fail '需要 root'; return 1; }
+  for tool in python3 flock curl systemctl; do
+    command -v "$tool" >/dev/null || { bind_fail "缺少 $tool"; return 1; }
+  done
+  [[ -n ${PANEL_INFO_FILE:-} && -f $PANEL_INFO_FILE && ! -L $PANEL_INFO_FILE ]] || { bind_fail '需要面板提供受限 JSON 凭据通道'; return 1; }
+  exec 9>/run/lock/hanyuxin-bind-panel.lock
+  flock -n 9 || { bind_fail '其他 BIND 任务正在执行'; return 1; }
+  WORK=$(mktemp -d /tmp/hanyuxin-bind.XXXXXX)
+  trap 'rm -rf -- "$WORK"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  bind_fetch
+  PANEL_ADMIN_PASSWORD=${PANEL_PARAM_ADMIN_PASS:-}
+  if [[ -z $PANEL_ADMIN_PASSWORD ]]; then
+    PANEL_ADMIN_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+  fi
+  export PANEL_ADMIN_PASSWORD
+  # Suppress third-party installer output entirely: its logging has not been
+  # proven secret-free, including errors. No raw installer log is persisted.
+  if ! PANEL_PORT="$PORT" PANEL_ADMIN_USERNAME=hanyuxin NGINX_MAINLINE=0 \
+      npm_config_registry=https://registry.npmmirror.com bash "$WORK/installer.sh" >/dev/null 2>&1; then
+    unset PANEL_ADMIN_PASSWORD
+    bind_fail '固定版本安装器执行失败（为保护凭据，未保存其输出）'; return 1
+  fi
+  unset PANEL_ADMIN_PASSWORD
+  bind_verify_service || { bind_fail '服务或本机 HTTP 验证失败，不能确认安装完成'; return 1; }
+  BOOTSTRAP=/opt/bind-panel/instance/bootstrap-admin.json
+  bind_credentials
+  printf '完成: bind-panel 服务和 HTTP 已验证；凭据仅传入受限登录信息通道。\n'
+}
 
-# 密码留空 / 参数未声明 → 自动生成 24 位随机串
-case "$ADMIN_PASS" in
-  ''|'{{'*) ADMIN_PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24) ;;
-esac
-
-echo "==> 下载官方安装器（dns-hanyuxin-BIND nodejs 分支）"
-curl -fsSL --retry 3 -o /tmp/bind-panel-installer.sh \
-  https://cnb.cool/hanyuxin/dns-hanyuxin-BIND/-/git/raw/nodejs/install-nodejs.sh
-
-echo "==> 开始安装：Node.js LTS + 依赖 + 前端构建 + systemd（约 5-15 分钟，请耐心等待）"
-# npm 走国内镜像加速（环境变量注入，不改系统全局配置）
-# NGINX_MAINLINE=0：机器已有 nginx 时不强制升到 mainline（无域名模式也不会启动/改动 nginx）
-export npm_config_registry=https://registry.npmmirror.com
-env PANEL_PORT="$PORT" \
-  PANEL_ADMIN_USERNAME=hanyuxin \
-  PANEL_ADMIN_PASSWORD="$ADMIN_PASS" \
-  NGINX_MAINLINE=0 \
-  bash /tmp/bind-panel-installer.sh
-rm -f /tmp/bind-panel-installer.sh
-
-# 回读安装器落盘的初始凭据（重装且保留旧数据时以实际为准）
-ADMIN_USER="hanyuxin"
-BF=/opt/bind-panel/instance/bootstrap-admin.json
-if [ -f "$BF" ]; then
-  F_USER=$(sed -n 's/.*"username": *"\([^"]*\)".*/\1/p' "$BF" | head -1)
-  F_PASS=$(sed -n 's/.*"password": *"\([^"]*\)".*/\1/p' "$BF" | head -1)
-  [ -n "$F_USER" ] && ADMIN_USER="$F_USER"
-  [ -n "$F_PASS" ] && ADMIN_PASS="$F_PASS"
-fi
-
-IP=$(curl -fsS4 --max-time 8 https://ifconfig.me/ip 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')
-
-echo "==> 安装完成，服务 bind-panel 已由 systemd 托管"
-echo "==> 防火墙需放行 ${PORT} 端口；服务器侧卸载可用仓库自带 uninstall.sh"
-echo "PANEL_INFO_URL=http://${IP:-127.0.0.1}:${PORT}"
-echo "PANEL_INFO_USER=${ADMIN_USER}"
-echo "PANEL_INFO_PASS=${ADMIN_PASS}"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then bind_main "$@"; fi
