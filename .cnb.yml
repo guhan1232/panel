@@ -11,22 +11,22 @@ main:
         image: golang:1.26.11
       stages:
         - name: node-runtime
-          # 官方 Node 22.23.5 固定版本及 SHA256；来源：
+          # 官方 Node 22.23.5 固定版本及 SHA256（.tar.gz，免 xz）；来源：
           # https://nodejs.org/dist/v22.23.5/SHASUMS256.txt （2026-12-03 核对）
-          # Go Debian 镜像自带 curl/tar/xz/git；缺少工具或摘要不符均直接失败。
+          # golang:1.26.11 镜像自带 curl/tar/git 但无 xz（实测 tar.xz 解包失败）；摘要不符直接失败。
           script: &node-runtime |
             set -eu
             case "$(uname -m)" in
-              x86_64) NODE_ARCH=x64; NODE_SHA=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8 ;;
-              aarch64) NODE_ARCH=arm64; NODE_SHA=2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09 ;;
+              x86_64) NODE_ARCH=x64; NODE_SHA=c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1 ;;
+              aarch64) NODE_ARCH=arm64; NODE_SHA=8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3 ;;
               *) echo "unsupported Node runner architecture"; exit 1 ;;
             esac
             NODE_TMP=$(mktemp -d)
             trap 'rm -rf "$NODE_TMP"' EXIT
             curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-              "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-$NODE_ARCH.tar.xz" -o "$NODE_TMP/node.tar.xz"
-            printf '%s  %s\n' "$NODE_SHA" "$NODE_TMP/node.tar.xz" | sha256sum -c -
-            tar -xJf "$NODE_TMP/node.tar.xz" -C /usr/local --strip-components=1
+              "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-$NODE_ARCH.tar.gz" -o "$NODE_TMP/node.tar.gz"
+            printf '%s  %s\n' "$NODE_SHA" "$NODE_TMP/node.tar.gz" | sha256sum -c -
+            tar -xzf "$NODE_TMP/node.tar.gz" -C /usr/local --strip-components=1
             node --version
             npm --version
             go version
