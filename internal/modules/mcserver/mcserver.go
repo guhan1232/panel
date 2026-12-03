@@ -127,6 +127,9 @@ type Module struct {
 	tasks   map[string]*installTask
 	taskSeq int
 	closing bool
+	closed  chan struct{}
+	starting sync.WaitGroup // Add 与 closing 检查同在 mu 下；关机先禁止 Add，再 Wait
+	lifecycles sync.Map // uint → *serverLifecycle；不删除锁，避免同 ID 出现两把锁
 }
 
 // New 创建模块。
@@ -136,6 +139,7 @@ func New(db *gorm.DB, dataDir string) *Module {
 		dataDir: dataDir,
 		procs:   map[uint]*mcProc{},
 		tasks:   map[string]*installTask{},
+		closed:  make(chan struct{}),
 	}
 }
 
@@ -166,11 +170,19 @@ func (m *Module) Start() error {
 	for i := range rows {
 		s := rows[i]
 		go func() {
-			time.Sleep(6 * time.Second)
-			if err := m.StartServer(&s, "面板自启"); err != nil {
-				slog.Warn("MC 实例自启失败", "server", s.Name, "err", err)
-				m.db.Model(&McServer{}).Where("id = ?", s.ID).
-					Updates(map[string]any{"status": StatusError, "last_exit": "自启失败: " + err.Error()})
+			timer := time.NewTimer(6 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-m.closed:
+				return
+			case <-timer.C:
+			}
+			l := m.lifecycle(s.ID)
+			l.Lock()
+			defer l.Unlock()
+			l.restart = nil
+			if err := m.startServerLocked(s.ID, "面板自启"); err != nil {
+				m.recordStartFailureLocked(s.ID, "自启失败", err)
 			}
 		}()
 	}
@@ -430,6 +442,14 @@ func (m *Module) update(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
+	l := m.lifecycle(s.ID)
+	l.Lock()
+	defer l.Unlock()
+	s, err = m.loadServer(c.Param("id"))
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
 	if _, ok := m.procOf(s.ID); ok {
 		core.Err(c, 400, "实例运行中，请先停止再修改配置")
 		return
@@ -493,6 +513,9 @@ func (m *Module) remove(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
+	l := m.lifecycle(s.ID)
+	l.Lock()
+	defer l.Unlock()
 	if _, ok := m.procOf(s.ID); ok {
 		core.Err(c, 400, "实例运行中，请先停止")
 		return
@@ -502,6 +525,7 @@ func (m *Module) remove(c *gin.Context) {
 		core.Err(c, 500, "删除失败: "+err.Error())
 		return
 	}
+	l.restart = nil
 	if purge && s.Dir != "" && len(s.Dir) > len(m.ServerRoot()) {
 		if err := os.RemoveAll(s.Dir); err != nil {
 			core.OK(c, gin.H{"purged": false, "msg": "实例已删除，但目录清理失败: " + err.Error()})

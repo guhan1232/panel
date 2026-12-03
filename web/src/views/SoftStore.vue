@@ -767,6 +767,15 @@ const cur = ref<any>(null)
 const instName = ref('')
 const instSource = ref('auto')
 const instVer = ref('')
+
+// 下载源置灰时显示原因（nginx.org/packages.redis.io 官方仓库无通用镜像站收录，如实标注）
+const sourceHint = computed(() => {
+  if (!cur.value || !instVer.value || instVer.value === 'distro') return ''
+  if (cur.value.key === 'nginx-pkg' || cur.value.key === 'redis-pkg') return '该历史版本无通用镜像站收录，仅官方直连（auto/official）可选'
+  if (cur.value.key === 'mariadb') return '该历史版本仅官方直连与阿里云镜像可选'
+  if (cur.value.key === 'postgresql-pkg') return '该历史版本仅官方直连与阿里云/腾讯镜像可选'
+  return ''
+})
 const instParams = reactive<Record<string, string>>({})
 const logDlg = ref(false)
 const logName = ref('')

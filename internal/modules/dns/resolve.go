@@ -62,7 +62,7 @@ func (m *Module) upsertOn(p Provider, providerID, domain, rtype, value string, t
 		return nil, err
 	}
 	z := cleanName(zone.Name)
-	d := strings.TrimPrefix(cleanName(domain), "*.")
+	d := cleanName(domain)
 	sub := strings.TrimSuffix(d, z)
 	sub = strings.TrimSuffix(sub, ".")
 	if sub == d { // TrimSuffix 未命中（不应发生，兜底）
@@ -109,7 +109,7 @@ func pickPublicIPv4() string {
 
 // zoneFor 域名 → zone / 相对记录名（sub）/ 完整记录名（full）。
 func zoneFor(p Provider, domain string) (zone, sub, full string, err error) {
-	d := strings.TrimPrefix(cleanName(domain), "*.")
+	d := cleanName(domain)
 	z, err := matchZone(p, d)
 	if err != nil {
 		return "", "", "", err
@@ -251,7 +251,7 @@ func CnameForSiteSync(db *gorm.DB, accountID uint, site string, pairs []CnamePai
 		return items
 	}
 	for _, pair := range pairs {
-		d := strings.TrimPrefix(cleanName(pair.Domain), "*.")
+		d := cleanName(pair.Domain)
 		cname := strings.TrimSpace(pair.Cname)
 		if d == "" || !strings.Contains(d, ".") || cname == "" {
 			continue
@@ -346,7 +346,7 @@ func RemoveForSite(db *gorm.DB, accountID uint, site string, domains []string) [
 		}
 		for _, d := range domains {
 			d = strings.ToLower(strings.TrimSpace(d))
-			if d == "" || !strings.Contains(d, ".") || net.ParseIP(d) != nil || strings.HasPrefix(d, "*.") {
+			if d == "" || !strings.Contains(d, ".") || net.ParseIP(d) != nil {
 				continue
 			}
 			zone, _, full, err := zoneFor(p, d)
@@ -381,7 +381,7 @@ func RemoveForSite(db *gorm.DB, accountID uint, site string, domains []string) [
 
 // siteRef sites 表只读投影（域名接入同步解析用，避免反向依赖 website 模块）。
 type siteRef struct {
-	ID      uint   `gorm:"primaryKey"`
+	ID      uint `gorm:"primaryKey"`
 	Name    string
 	Domains string
 }

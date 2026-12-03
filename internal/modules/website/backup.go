@@ -101,6 +101,8 @@ func (m *Module) siteBackupDownload(c *gin.Context) {
 
 // siteBackupRestore 恢复：上传 tar.gz 导入或恢复已存备份；恢复前自动留存安全备份。
 func (m *Module) siteBackupRestore(c *gin.Context) {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	id, _ := strconv.Atoi(c.PostForm("id"))
 	var s Site
 	if err := m.db.First(&s, id).Error; err != nil {
@@ -168,12 +170,16 @@ func (m *Module) siteBackupRestore(c *gin.Context) {
 	}
 	confFile := filepath.Join(tmpDir, strings.TrimPrefix(confPath(s.Name, true), "/"))
 	if _, err := os.Stat(confFile); err == nil {
-		data, _ := os.ReadFile(confFile)
-		if err := writeConfWithCheck(confPath(s.Name, true), string(data)); err != nil {
-			core.Err(c, 400, "conf 恢复失败(已回滚): "+err.Error())
+		data, err := os.ReadFile(confFile)
+		if err != nil {
+			core.Err(c, 500, err.Error())
 			return
 		}
-		_, _ = reloadNginx()
+		content := string(data)
+		if err := m.applySiteConfig(&s, &content, nil); err != nil {
+			core.Err(c, 400, "conf 恢复失败: "+err.Error())
+			return
+		}
 	}
 	slog.Info("站点数据已恢复", "site", s.Name, "root", s.Root)
 	core.OK(c, gin.H{"ok": true, "message": "恢复完成（恢复前数据已留存 " + filepath.Base(preBak) + "）"})

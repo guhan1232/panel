@@ -32,13 +32,14 @@ const (
 
 // mcProc 一个运行中的实例进程。
 type mcProc struct {
-	srv       *McServer
-	cmd       *exec.Cmd
-	stdin     ioWriteCloser
-	cancel    context.CancelFunc
-	startedAt time.Time
-	manual    bool // 手动停止（守护重启的判定依据）
-	done      chan struct{}
+	srv        *McServer
+	cmd        *exec.Cmd
+	stdin      ioWriteCloser
+	cancel     context.CancelFunc
+	startedAt  time.Time
+	manual     bool // 手动停止；由对应 serverLifecycle 锁保护
+	done       chan struct{}
+	outputDone chan struct{} // 输出泵退出后才能关闭日志并完成收尾
 
 	subMu   sync.Mutex
 	subs    map[chan string]struct{}
@@ -60,13 +61,51 @@ func (m *Module) procOf(id uint) (*mcProc, bool) {
 	return p, ok
 }
 
+// serverLifecycle 串行化同一实例的启动、停止标记、退出回写和配置删除。
+// restart 是允许自动重启的进程代次；手动启停会撤销旧代次的重启预约。
+// 锁顺序：serverLifecycle → Module.mu；不持 Module.mu 等待生命周期锁/进程退出。
+type serverLifecycle struct {
+	sync.Mutex
+	restart *mcProc
+}
+
+func (m *Module) lifecycle(id uint) *serverLifecycle {
+	value, _ := m.lifecycles.LoadOrStore(id, &serverLifecycle{})
+	return value.(*serverLifecycle)
+}
+
 // ---- 启停 ----
 
 // StartServer 启动实例（byFrom 记录触发来源，便于日志）。
 func (m *Module) StartServer(s *McServer, byFrom string) error {
-	if _, ok := m.procOf(s.ID); ok {
+	l := m.lifecycle(s.ID)
+	l.Lock()
+	defer l.Unlock()
+	l.restart = nil
+	return m.startServerLocked(s.ID, byFrom)
+}
+
+// startServerLocked 的检查、创建进程、PID 落库和注册均在实例锁内。
+func (m *Module) startServerLocked(id uint, byFrom string) error {
+	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		return fmt.Errorf("面板正在关闭，不能启动实例")
+	}
+	if _, ok := m.procs[id]; ok {
+		m.mu.Unlock()
 		return fmt.Errorf("实例已在运行")
 	}
+	m.starting.Add(1)
+	m.mu.Unlock()
+	defer m.starting.Done()
+
+	// 不使用等待锁前加载的旧配置，也不能重新启动已删除的实例。
+	var latest McServer
+	if err := m.db.First(&latest, id).Error; err != nil {
+		return fmt.Errorf("加载实例失败: %w", err)
+	}
+	s := &latest
 	if s.Status == StatusInstalling {
 		return fmt.Errorf("实例正在安装中")
 	}
@@ -95,36 +134,55 @@ func (m *Module) StartServer(s *McServer, byFrom string) error {
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		cancel()
 		return fmt.Errorf("stdout 管道创建失败: %w", err)
 	}
 	cmd.Stderr = cmd.Stdout // 控制台输出统一并入 stdout 流
-
+	success := false
+	defer func() {
+		if !success {
+			_ = stdin.Close()
+			_ = stdout.Close()
+			cancel()
+		}
+	}()
 	if err := cmd.Start(); err != nil {
-		cancel()
 		return fmt.Errorf("启动失败: %w", err)
+	}
+	res := m.db.Model(&McServer{}).Where("id = ?", id).
+		Updates(map[string]any{"status": StatusRunning, "pid": cmd.Process.Pid, "last_exit": ""})
+	if res.Error != nil || res.RowsAffected != 1 {
+		// PID 未成功持久化不能留下无人托管的子进程；失败后允许重试。
+		_ = killProcGroup(cmd)
+		_ = cmd.Wait()
+		return fmt.Errorf("保存进程状态失败: rows=%d, err=%v", res.RowsAffected, res.Error)
 	}
 
 	p := &mcProc{
-		srv:       s,
-		cmd:       cmd,
-		stdin:     stdin,
-		cancel:    cancel,
-		startedAt: time.Now(),
-		done:      make(chan struct{}),
-		subs:      map[chan string]struct{}{},
-		ring:      []string{},
+		srv:        s,
+		cmd:        cmd,
+		stdin:      stdin,
+		cancel:     cancel,
+		startedAt:  time.Now(),
+		done:       make(chan struct{}),
+		outputDone: make(chan struct{}),
+		subs:       map[chan string]struct{}{},
+		ring:       []string{},
 	}
 	m.openProcLog(p)
 	m.mu.Lock()
 	m.procs[s.ID] = p
 	m.mu.Unlock()
 
-	m.db.Model(s).Updates(map[string]any{"status": StatusRunning, "pid": cmd.Process.Pid, "last_exit": ""})
 	slog.Info("MC 实例已启动", "server", s.Name, "core", s.Core, "mc", s.MCVersion, "pid", cmd.Process.Pid, "by", byFrom)
 
-	go m.pumpOutput(p, stdout) // 输出流 → 环形缓冲 + 日志 + WS 广播
-	go m.watchExit(p)          // 退出守护：手动停止 / 崩溃自动重启 + 通知
+	go func() {
+		defer close(p.outputDone)
+		m.pumpOutput(p, stdout) // 输出流 → 环形缓冲 + 日志 + WS 广播
+	}()
+	go m.watchExit(p) // 退出守护：手动停止 / 崩溃自动重启 + 通知
+	success = true
 	return nil
 }
 
@@ -176,12 +234,24 @@ func forgeRunnable(dir string) bool {
 
 // StopServer 优雅停止：发 stop 控制台命令 → 超时整组终止。
 func (m *Module) StopServer(s *McServer, byFrom string) error {
+	l := m.lifecycle(s.ID)
+	l.Lock()
+	pending := l.restart != nil
+	l.restart = nil
 	p, ok := m.procOf(s.ID)
 	if !ok {
+		if pending {
+			err := m.db.Model(&McServer{}).Where("id = ?", s.ID).
+				Updates(map[string]any{"status": StatusStopped, "last_exit": "手动停止"}).Error
+			l.Unlock()
+			return err
+		}
+		l.Unlock()
 		return fmt.Errorf("实例未在运行")
 	}
-	slog.Info("MC 实例停止中", "server", s.Name, "by", byFrom)
 	p.manual = true
+	l.Unlock() // watchExit 需要同一把锁收尾，绝不能持锁等待 done。
+	slog.Info("MC 实例停止中", "server", s.Name, "by", byFrom)
 	_, _ = p.stdin.Write([]byte("stop\n"))
 	select {
 	case <-p.done:
@@ -191,16 +261,20 @@ func (m *Module) StopServer(s *McServer, byFrom string) error {
 		_ = killProcGroup(p.cmd)
 		select {
 		case <-p.done:
+			return nil
 		case <-time.After(5 * time.Second):
+			return fmt.Errorf("实例停止后仍未完成退出收尾")
 		}
 	}
-	return nil
 }
 
 // Shutdown 面板退出时调用：标记关闭，守护不再自动重启。
 func (m *Module) Shutdown() {
 	m.mu.Lock()
-	m.closing = true
+	if !m.closing {
+		m.closing = true
+		close(m.closed)
+	}
 	m.mu.Unlock()
 }
 
@@ -208,6 +282,8 @@ func (m *Module) Shutdown() {
 // 超时整组终止）。面板进程退出后 systemd 会按 cgroup 对遗留的 java 进程补刀，
 // 服务端存档可能来不及落盘；先优雅停止可保证存档完整。
 func (m *Module) StopAllForShutdown() {
+	m.Shutdown()      // 调用方的 defer Shutdown 太晚：快照前即禁止手动/守护/开机自启。
+	m.starting.Wait() // 已通过关闭检查的启动必须先完成注册（或失败清理）。
 	m.mu.Lock()
 	servers := make([]*McServer, 0, len(m.procs))
 	for _, p := range m.procs {
@@ -268,10 +344,10 @@ func (m *Module) pushConsole(p *mcProc, line string) {
 	if len(p.ring) > consoleRingCap {
 		p.ring = p.ring[len(p.ring)-consoleRingCap:]
 	}
-	p.ringMu.Unlock()
 	if p.logFile != nil {
 		_, _ = p.logFile.WriteString(time.Now().Format("[15:04:05] ") + line + "\n")
 	}
+	p.ringMu.Unlock() // logFile 的写入、关闭与置空也受 ringMu 保护。
 	p.subMu.Lock()
 	for ch := range p.subs {
 		select {
@@ -286,27 +362,50 @@ func (m *Module) pushConsole(p *mcProc, line string) {
 func (m *Module) watchExit(p *mcProc) {
 	err := p.cmd.Wait()
 	_ = p.stdin.Close()
-	// 先广播退出行（logFile 仍打开，退出行可落盘控制台文件），再关闭日志文件
+	if p.outputDone != nil {
+		<-p.outputDone
+	}
+	// 输出泵已停止；先落盘退出行，再关闭日志文件。
 	m.pushConsole(p, "[面板] 进程已退出")
+	p.ringMu.Lock()
 	if p.logFile != nil {
 		_ = p.logFile.Close()
 		p.logFile = nil
 	}
-	m.mu.Lock()
-	delete(m.procs, p.srv.ID)
-	closing := m.closing
-	m.mu.Unlock()
+	p.ringMu.Unlock()
 
 	s := p.srv
-	m.db.Model(s).Update("pid", 0)
+	l := m.lifecycle(s.ID)
+	l.Lock()
+	defer l.Unlock()
+	// done 最后关闭且仍在实例锁内：成功停止返回即表示输出、状态与句柄收尾完成。
+	defer close(p.done)
+	defer p.cancel()
+	m.mu.Lock()
+	current := m.procs[s.ID] == p
+	closing := m.closing
+	m.mu.Unlock()
+	if !current {
+		return // 旧代次只回收自身资源，不能清 PID、删新句柄或预约守护重启。
+	}
+
+	lastExit := "进程退出"
+	restart := !p.manual && !closing && s.AutoRestart
 	switch {
 	case p.manual:
-		m.db.Model(s).Updates(map[string]any{"status": StatusStopped, "last_exit": "手动停止"})
-		slog.Info("MC 实例已停止", "server", s.Name)
+		lastExit = "手动停止"
 	case closing:
-		m.db.Model(s).Update("status", StatusStopped)
-	case s.AutoRestart:
-		m.db.Model(s).Updates(map[string]any{"status": StatusStopped, "last_exit": "意外退出，守护重启中"})
+		lastExit = "面板关闭"
+	case restart:
+		lastExit = "意外退出，守护重启中"
+	}
+	if updateErr := m.db.Model(&McServer{}).Where("id = ?", s.ID).
+		Updates(map[string]any{"pid": 0, "status": StatusStopped, "last_exit": lastExit}).Error; updateErr != nil {
+		slog.Error("MC 实例退出状态保存失败", "server", s.Name, "err", updateErr)
+	}
+	switch {
+	case restart:
+		l.restart = p
 		reason := "进程意外退出"
 		if err != nil {
 			reason = "进程退出: " + err.Error()
@@ -314,34 +413,69 @@ func (m *Module) watchExit(p *mcProc) {
 		notify.Send(m.db, "MC 实例意外退出（守护已接管）",
 			fmt.Sprintf("实例 %s(%s %s) %s，%d 秒后自动重启。", s.Name, s.Core, s.MCVersion, reason, int(restartDelay.Seconds())))
 		slog.Warn("MC 实例意外退出，守护重启", "server", s.Name, "err", err)
-		go func() {
-			time.Sleep(restartDelay)
-			m.mu.Lock()
-			closing = m.closing
-			m.mu.Unlock()
-			if closing {
-				return
-			}
-			// 重新加载最新配置再拉起
-			var latest McServer
-			if err := m.db.First(&latest, s.ID).Error; err != nil {
-				return
-			}
-			if err := m.StartServer(&latest, "崩溃守护"); err != nil {
-				slog.Error("MC 实例守护重启失败", "server", s.Name, "err", err)
-				m.db.Model(&McServer{}).Where("id = ?", s.ID).
-					Updates(map[string]any{"status": StatusError, "last_exit": "守护重启失败: " + err.Error()})
-			}
-		}()
-	default:
-		m.db.Model(s).Updates(map[string]any{"status": StatusStopped, "last_exit": "进程退出"})
+		go m.restartAfter(p)
+	case !p.manual && !closing:
 		notify.Send(m.db, "MC 实例已停止",
 			fmt.Sprintf("实例 %s(%s %s) 进程已退出（未开启守护重启）。", s.Name, s.Core, s.MCVersion))
 		slog.Info("MC 实例进程退出", "server", s.Name, "err", err)
+	default:
+		slog.Info("MC 实例已停止", "server", s.Name)
 	}
-	// done 最后关闭：StopServer（手动停止/面板退出）返回时全部收尾已落定，
-	// 否则面板先退出会丢失 status/last_exit 收尾（曾表现为 last_exit 误记"面板重启"）
-	close(p.done)
+	m.mu.Lock()
+	if m.procs[s.ID] == p {
+		delete(m.procs, s.ID)
+	}
+	m.mu.Unlock()
+}
+
+func (m *Module) restartAfter(p *mcProc) {
+	timer := time.NewTimer(restartDelay)
+	defer timer.Stop()
+	select {
+	case <-m.closed:
+		return
+	case <-timer.C:
+		m.restartExited(p)
+	}
+}
+
+// restartExited 在相同实例锁内验证预约代次、启动与失败回写。
+func (m *Module) restartExited(p *mcProc) {
+	l := m.lifecycle(p.srv.ID)
+	l.Lock()
+	defer l.Unlock()
+	if l.restart != p {
+		return
+	}
+	l.restart = nil
+	m.mu.Lock()
+	closing := m.closing
+	_, running := m.procs[p.srv.ID]
+	m.mu.Unlock()
+	if closing || running {
+		return
+	}
+	var latest McServer
+	if err := m.db.First(&latest, p.srv.ID).Error; err != nil || !latest.AutoRestart {
+		return
+	}
+	if err := m.startServerLocked(latest.ID, "崩溃守护"); err != nil {
+		m.recordStartFailureLocked(latest.ID, "守护重启失败", err)
+	}
+}
+
+// 已运行或正在关机不属于启动失败，不能覆盖一个新代次的数据库状态。
+func (m *Module) recordStartFailureLocked(id uint, reason string, err error) {
+	m.mu.Lock()
+	closing := m.closing
+	_, running := m.procs[id]
+	m.mu.Unlock()
+	if closing || running {
+		return
+	}
+	slog.Error("MC 实例启动失败", "server_id", id, "reason", reason, "err", err)
+	m.db.Model(&McServer{}).Where("id = ?", id).
+		Updates(map[string]any{"status": StatusError, "last_exit": reason + ": " + err.Error()})
 }
 
 // openProcLog 打开面板控制台日志文件（每次启动重写 console.log）。
@@ -396,7 +530,7 @@ func (m *Module) SendCommand(s *McServer, line string) error {
 	if _, err := p.stdin.Write([]byte(line + "\n")); err != nil {
 		return fmt.Errorf("命令发送失败: %w", err)
 	}
-	m.pushConsole(p, "> " + line)
+	m.pushConsole(p, "> "+line)
 	return nil
 }
 

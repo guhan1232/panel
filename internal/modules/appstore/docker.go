@@ -198,6 +198,8 @@ func (m *Module) dockerComposeUpgrade(c *gin.Context) {
 		core.Err(c, 404, "compose 文件不存在")
 		return
 	}
+	appDataMu.Lock()
+	defer appDataMu.Unlock()
 	pullOut, _, _ := execx.Run("appstore", 15*time.Minute, "docker", composeArgs(file, "pull")...)
 	out, code, err := execx.Run("appstore", 15*time.Minute, "docker", composeArgs(file, "up", "-d")...)
 	if err != nil {
@@ -284,16 +286,34 @@ func (m *Module) dockerComposeDeploy(c *gin.Context) {
 		core.Err(c, 400, "同名实例已存在")
 		return
 	}
+	// 同名"保留数据卸载"后的重部署：目录与 compose 文件可能属于既有数据，
+	// 部署失败只能回退本次写入，不得清空旧目录（与 installComposeData 同约束）。
+	appDataMu.Lock()
+	defer appDataMu.Unlock()
 	dir := m.dir(req.Name)
+	composePath := m.composeFile(req.Name)
+	reused := false
+	var prevCompose []byte
+	if b, e := os.ReadFile(composePath); e == nil {
+		reused = true
+		prevCompose = b
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "conf"), 0o755); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	if err := os.WriteFile(m.composeFile(req.Name), []byte(req.Content), 0o644); err != nil {
+	if err := os.WriteFile(composePath, []byte(req.Content), 0o644); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	if out, code, err := execx.Run("appstore", 15*time.Minute, "docker", composeArgs(m.composeFile(req.Name), "up", "-d")...); err != nil {
+	if out, code, err := execx.Run("appstore", 15*time.Minute, "docker", composeArgs(composePath, "up", "-d")...); err != nil {
+		// 本次 up -d 可能留下部分容器，先尽力回收，再决定目录处置。
+		_, _, _ = execx.Run("appstore", 5*time.Minute, "docker", composeArgs(composePath, "down")...)
+		if reused {
+			_ = os.WriteFile(composePath, prevCompose, 0o644)
+			core.Err(c, 500, fmt.Sprintf("部署失败(exit %d): %s（检测到既有数据目录，原内容已保留）", code, strings.TrimSpace(out)))
+			return
+		}
 		_ = os.RemoveAll(dir)
 		core.Err(c, 500, fmt.Sprintf("部署失败(exit %d): %s", code, strings.TrimSpace(out)))
 		return

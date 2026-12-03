@@ -1,7 +1,7 @@
 // Package mcp 面板开放 API 与 MCP Server（Model Context Protocol over Streamable HTTP）。
-// - 开放 API Token：Authorization: Bearer <token> 或 X-Api-Token，等效 admin 会话，外部脚本直调任意 /api。
-// - MCP：AI 客户端（Trae/Claude/Cursor 等）经 JSON-RPC 2.0 调用面板工具；工具执行通过
-//   内部回环 HTTP 调用面板自身 API（复用请求方 Token），权限与审计与会话操作完全一致。
+//   - 开放 API Token：Authorization: Bearer <token> 或 X-Api-Token，等效 admin 会话，外部脚本直调任意 /api。
+//   - MCP：AI 客户端（Trae/Claude/Cursor 等）经 JSON-RPC 2.0 调用面板工具；工具执行通过
+//     内部回环 HTTP 调用面板自身 API（复用请求方 Token），权限与审计与会话操作完全一致。
 package mcp
 
 import (
@@ -16,8 +16,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sync"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -28,7 +28,20 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/core"
 )
 
-const protoVer = "2025-03-26"
+const (
+	jsonRPCVersion     = "2.0"
+	mcpProtocolVersion = "2025-03-26"
+)
+
+// negotiateProtocolVersion 仅接受本服务支持的 MCP 版本；否则返回支持的版本供客户端决定是否继续。
+func negotiateProtocolVersion(requested string) string {
+	switch requested {
+	case mcpProtocolVersion:
+		return requested
+	default:
+		return mcpProtocolVersion
+	}
+}
 
 // Module MCP 模块。
 type Module struct {
@@ -130,7 +143,6 @@ func (m *Module) updateTokenPerm(c *gin.Context) {
 	slog.Info("MCP Token 权限已更新", "by", c.GetString("user"), "mode", rec.Mode, "readonly", rec.ReadOnly)
 	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "hashed": rec.TokenHash != "" && rec.Token == "", "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.publicURL() + "/api/mcp"})
 }
-
 
 // clearToken 禁用 MCP Token（清空记录，已配置的 MCP 客户端立即失效）。
 func (m *Module) clearToken(c *gin.Context) {
@@ -296,10 +308,10 @@ var tools = []toolDef{
 		Name: "create_site", Scope: "sites",
 		Description: "创建网站站点：type=static 静态站 / php PHP 站 / proxy 反向代理",
 		Schema: obj(map[string]any{
-			"name":    map[string]any{"type": "string", "description": "站点标识，小写字母数字点短横线"},
-			"type":    map[string]any{"type": "string", "enum": []string{"static", "php", "proxy"}},
-			"domains": map[string]any{"type": "string", "description": "空格分隔的域名"},
-			"root":    map[string]any{"type": "string", "description": "网站根目录（static/php 必填）"},
+			"name":     map[string]any{"type": "string", "description": "站点标识，小写字母数字点短横线"},
+			"type":     map[string]any{"type": "string", "enum": []string{"static", "php", "proxy"}},
+			"domains":  map[string]any{"type": "string", "description": "空格分隔的域名"},
+			"root":     map[string]any{"type": "string", "description": "网站根目录（static/php 必填）"},
 			"upstream": map[string]any{"type": "string", "description": "反代目标（proxy 必填），如 http://127.0.0.1:3000"},
 		}),
 	},
@@ -382,7 +394,7 @@ func (m *Module) handle(c *gin.Context) {
 	var req rpcReq
 	body, err := c.GetRawData()
 	if err != nil || json.Unmarshal(body, &req) != nil {
-		writeRPC(c, rpcResp{JSONRPC: protoVer, Error: &rpcErr{Code: -32600, Message: "invalid request"}})
+		writeRPC(c, rpcResp{JSONRPC: jsonRPCVersion, Error: &rpcErr{Code: -32600, Message: "invalid request"}})
 		return
 	}
 	// 批量请求（数组）
@@ -413,17 +425,21 @@ func writeRPC(c *gin.Context, res rpcResp) {
 // dispatch 处理单条 JSON-RPC；通知类请求返回 isNotice=true（无响应体）。
 // permRec 非 nil 表示 Token 调用（按 scope 过滤工具）；authHdr/cookie 用于工具回环调用。
 func (m *Module) dispatch(permRec *auth.APITokenRec, isToken bool, authHdr, cookie string, req rpcReq) (rpcResp, bool) {
+	if req.JSONRPC != jsonRPCVersion {
+		return rpcErrResp(req.ID, -32600, "jsonrpc 必须为 2.0"), false
+	}
 	switch req.Method {
 	case "initialize":
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
-		_ = json.Unmarshal(req.Params, &p)
-		ver := p.ProtocolVersion
-		if ver == "" {
-			ver = protoVer
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &p); err != nil {
+				return rpcErrResp(req.ID, -32602, "参数错误"), false
+			}
 		}
-		return rpcResp{JSONRPC: protoVer, ID: req.ID, Result: gin.H{
+		ver := negotiateProtocolVersion(p.ProtocolVersion)
+		return rpcResp{JSONRPC: jsonRPCVersion, ID: req.ID, Result: gin.H{
 			"protocolVersion": ver,
 			"capabilities":    gin.H{"tools": gin.H{}},
 			"serverInfo":      gin.H{"name": "hanyuxin-panel", "version": core.Version},
@@ -439,7 +455,7 @@ func (m *Module) dispatch(permRec *auth.APITokenRec, isToken bool, authHdr, cook
 			}
 			items = append(items, gin.H{"name": t.Name, "description": t.Description, "inputSchema": t.Schema})
 		}
-		return rpcResp{JSONRPC: protoVer, ID: req.ID, Result: gin.H{"tools": items}}, false
+		return rpcResp{JSONRPC: jsonRPCVersion, ID: req.ID, Result: gin.H{"tools": items}}, false
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -450,11 +466,11 @@ func (m *Module) dispatch(permRec *auth.APITokenRec, isToken bool, authHdr, cook
 		}
 		text, err := m.execTool(authHdr, cookie, p.Name, p.Arguments)
 		if err != nil {
-			return rpcResp{JSONRPC: protoVer, ID: req.ID, Result: gin.H{
+			return rpcResp{JSONRPC: jsonRPCVersion, ID: req.ID, Result: gin.H{
 				"content": []gin.H{{"type": "text", "text": err.Error()}}, "isError": true,
 			}}, false
 		}
-		return rpcResp{JSONRPC: protoVer, ID: req.ID, Result: gin.H{
+		return rpcResp{JSONRPC: jsonRPCVersion, ID: req.ID, Result: gin.H{
 			"content": []gin.H{{"type": "text", "text": text}},
 		}}, false
 	default:
@@ -463,7 +479,7 @@ func (m *Module) dispatch(permRec *auth.APITokenRec, isToken bool, authHdr, cook
 }
 
 func rpcErrResp(id json.RawMessage, code int, msg string) rpcResp {
-	return rpcResp{JSONRPC: protoVer, ID: id, Error: &rpcErr{Code: code, Message: msg}}
+	return rpcResp{JSONRPC: jsonRPCVersion, ID: id, Error: &rpcErr{Code: code, Message: msg}}
 }
 
 // toolAllowed Token 自定义权限下工具是否可见/可调：工具 scope 已授权；

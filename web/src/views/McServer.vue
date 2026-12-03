@@ -210,7 +210,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../antd-compat'
 import { ArrowDown } from '../antd-compat'
@@ -223,7 +223,12 @@ const servers = ref<any[]>([])
 const javas = ref<any[]>([])
 const jLoading = ref(false)
 let timer: number | null = null
+let actionTimer: number | null = null
+let disposed = false
+let listAbort: AbortController | null = null
 let consoleWS: WebSocket | null = null
+let reconnectTimer: number | null = null
+let consoleSequence = 0
 
 const meta = ref<any>({ cores: [], sources: [] })
 
@@ -231,37 +236,49 @@ const runningCount = computed(() => servers.value.filter((s: any) => s.running).
 
 // ---- 加载 ----
 async function loadAll() {
+  if (disposed || loading.value) return
+  if (timer !== null) { window.clearTimeout(timer); timer = null }
+  const controller = new AbortController()
+  listAbort = controller
   loading.value = true
   try {
-    const [list, m] = await Promise.all([
-      api.get('/mcservers', { silent: true }) as any,
-      api.get('/mcservers/meta', { silent: true }) as any
+    // 等待两个请求都落定，任一失败也不能提前启动下一轮并与另一请求重叠。
+    const results = await Promise.allSettled([
+      api.get('/mcservers', { silent: true, signal: controller.signal }),
+      api.get('/mcservers/meta', { silent: true, signal: controller.signal })
     ])
-    servers.value = list || []
-    meta.value = m || { cores: [], sources: [] }
-    // 有安装中的任务 → 快速轮询
-    schedulePoll()
-    // 安装进度弹窗跟踪
+    if (disposed) return
+    const [list, m] = results
+    if (list.status !== 'fulfilled' || m.status !== 'fulfilled') return
+    servers.value = (list.value as any) || []
+    meta.value = m.value || { cores: [], sources: [] }
     if (instDlg.value && instServerId.value) {
-      const t = (servers.value.find((x: any) => x.server.id === instServerId.value))?.task
+      const id = instServerId.value
+      const t = servers.value.find((x: any) => x.server.id === id)?.task
       if (t) instTask.value = t
-      else {
-        const done = ((await api.get('/mcservers/tasks', { silent: true })) as any[] || [])
-          .filter(t2 => t2.server_id === instServerId.value).pop()
-        if (done) {
-          instTask.value = done
-          if (done.status !== 'running') loadAll()
-        } else instDlg.value = false
+      else if (!instTask.value || instTask.value.status === 'running') {
+        const done = ((await api.get('/mcservers/tasks', { silent: true, signal: controller.signal })) as any[] || [])
+          .filter(t2 => t2.server_id === id).pop()
+        if (disposed || !instDlg.value || instServerId.value !== id) return
+        // 终态只更新展示；不再递归刷新，也不重复查询已落定的任务。
+        if (done) instTask.value = done
+        else instDlg.value = false
       }
     }
   } catch { /* 静默（首次无实例时 404 不弹错） */ }
-  finally { loading.value = false }
+  finally {
+    listAbort = null
+    loading.value = false
+    schedulePoll()
+  }
 }
 
 function schedulePoll() {
-  if (timer) { window.clearInterval(timer); timer = null }
+  if (timer !== null) { window.clearTimeout(timer); timer = null }
+  if (disposed) return
   const hasTask = servers.value.some((s: any) => s.task || s.server.status === 'installing')
-  timer = window.setInterval(loadAll, hasTask ? 2000 : 8000)
+  // 请求完成后再计时，慢请求与手动刷新均不产生并行轮询。
+  timer = window.setTimeout(() => { timer = null; void loadAll() }, hasTask ? 2000 : 8000)
 }
 
 async function loadJavas() {
@@ -406,7 +423,10 @@ async function act(it: any, action: string) {
   } catch { return }
   await api.post(`/mcservers/i/${it.server.id}/${action}`)
   ElMessage.success(action === 'start' ? '启动指令已下发' : action === 'stop' ? '已停止' : '已重启')
-  setTimeout(loadAll, 800)
+  if (!disposed) {
+    if (actionTimer !== null) window.clearTimeout(actionTimer)
+    actionTimer = window.setTimeout(() => { actionTimer = null; void loadAll() }, 800)
+  }
 }
 
 async function onMore(key: string, it: any) {
@@ -507,20 +527,26 @@ const consoleRunning = ref(false)
 const consoleStatus = ref('')
 const logBox = ref<HTMLElement | null>(null)
 
-async function openConsole(it: any) {
+function openConsole(it: any) {
+  if (disposed) return
+  disposeConsole()
   consoleServer.value = it.server
   consoleLines.value = []
+  consoleInput.value = ''
+  consoleStatus.value = '正在连接…'
   consoleDlg.value = true
-  connectConsole()
+  connectConsole(consoleSequence, it.server.id)
 }
 
-function connectConsole() {
-  closeWS()
-  const id = consoleServer.value?.id
-  if (!id) return
+function connectConsole(sequence: number, id: number) {
+  const active = () => !disposed && consoleDlg.value && sequence === consoleSequence
+  if (!id || !active()) return
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  consoleWS = new WebSocket(`${proto}://${location.host}/api/ws/mc/${id}`)
-  consoleWS.onmessage = (ev: MessageEvent) => {
+  const ws = new WebSocket(`${proto}://${location.host}/api/ws/mc/${id}`)
+  consoleWS = ws
+  const current = () => active() && consoleWS === ws
+  ws.onmessage = (ev: MessageEvent) => {
+    if (!current()) return
     try {
       const m = JSON.parse(ev.data)
       if (m.type === 'log') pushLine(m.data)
@@ -528,41 +554,61 @@ function connectConsole() {
       else if (m.type === 'exit') { consoleRunning.value = false; pushLine('[面板] 连接关闭') }
     } catch { /* 忽略非 JSON */ }
   }
-  consoleWS.onopen = () => { consoleRunning.value = true }
-  consoleWS.onclose = () => {
+  ws.onopen = () => { if (current()) consoleRunning.value = true }
+  ws.onclose = () => {
+    if (!current()) return
+    consoleWS = null
     consoleRunning.value = false
-    if (consoleDlg.value) {
-      consoleStatus.value = '连接已断开，2 秒后重连…'
-      setTimeout(() => { if (consoleDlg.value) connectConsole() }, 2000)
-    }
+    consoleStatus.value = '连接已断开，2 秒后重连…'
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null
+      if (active()) connectConsole(sequence, id)
+    }, 2000)
   }
 }
 
 function pushLine(line: string) {
   consoleLines.value.push(line)
   if (consoleLines.value.length > 1000) consoleLines.value.splice(0, consoleLines.value.length - 1000)
-  nextTick(() => { if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight })
+  const sequence = consoleSequence
+  nextTick(() => {
+    if (!disposed && consoleDlg.value && sequence === consoleSequence && logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight
+  })
 }
 
 function sendCmd() {
   const cmd = consoleInput.value.trim()
-  if (!cmd) return
-  consoleWS?.send(JSON.stringify({ type: 'input', data: cmd }))
+  if (!cmd || !quickCmd(cmd)) return
   consoleInput.value = ''
 }
 
 function quickCmd(cmd: string) {
-  consoleWS?.send(JSON.stringify({ type: 'input', data: cmd }))
+  if (disposed || !consoleDlg.value || !consoleRunning.value || consoleWS?.readyState !== WebSocket.OPEN) return false
+  consoleWS.send(JSON.stringify({ type: 'input', data: cmd }))
+  return true
 }
 
-function closeWS() {
-  if (consoleWS) { consoleWS.onclose = null; consoleWS.close(); consoleWS = null }
+// 关闭抽屉、切实例和卸载共用销毁逻辑；失效代次同时拦截已经排队的旧事件。
+function disposeConsole() {
+  consoleSequence++
+  if (reconnectTimer !== null) { window.clearTimeout(reconnectTimer); reconnectTimer = null }
+  const ws = consoleWS
+  consoleWS = null
+  if (ws) {
+    ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
+    ws.close()
+  }
+  consoleRunning.value = false
 }
+watch(consoleDlg, (open) => { if (!open) disposeConsole() }, { flush: 'sync' })
 
 onMounted(loadAll)
 onBeforeUnmount(() => {
-  if (timer) window.clearInterval(timer)
-  closeWS()
+  disposed = true
+  if (timer !== null) { window.clearTimeout(timer); timer = null }
+  if (actionTimer !== null) { window.clearTimeout(actionTimer); actionTimer = null }
+  listAbort?.abort()
+  disposeConsole()
 })
 </script>
 

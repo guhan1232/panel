@@ -30,7 +30,6 @@ var bindShimScript = `(function(){
 	var NAMES = ["%s"];
 	var RPC = window._rpc = (window._rpc || {nextSeq: 1});
 	NAMES.forEach(function(name){
-		if (typeof window[name] !== 'function') return;
 		window[name] = function(){
 			var seq = RPC.nextSeq++;
 			var promise = new Promise(function(resolve, reject){

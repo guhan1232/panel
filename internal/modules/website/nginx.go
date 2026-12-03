@@ -20,6 +20,8 @@ import (
 
 // nginxAction 服务控制：start | stop | restart | reload。
 func nginxAction(c *gin.Context) {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	var req struct {
 		Action string `binding:"required,oneof=start stop restart reload"`
 	}
@@ -122,6 +124,8 @@ func nginxConfigRead(c *gin.Context) {
 
 // nginxConfigSave 保存配置文件：nginx -t 校验（失败不写入）→ 写入 → reload。
 func nginxConfigSave(c *gin.Context) {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	var req struct {
 		File    string `binding:"required"`
 		Dir     string `binding:"required"`
@@ -258,6 +262,8 @@ func parseServers(content string) []parsedServer {
 // nginxImportScan 扫描系统 nginx 配置（conf.d + sites-enabled），解析 server 块导入为面板站点。
 // 已导入（同名）跳过；面板自管 conf（hanyuxin_ 前缀）跳过；80 跳转段与 443 段合并为一个站点。
 func (m *Module) nginxImportScan(c *gin.Context) {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	type importItem struct {
 		File   string `json:"file"`
 		Name   string `json:"name"`
@@ -319,9 +325,9 @@ func (m *Module) nginxImportScan(c *gin.Context) {
 			}
 			row := Site{
 				Name: name, Type: typ, Root: root,
-				Domains: main.ServerName,
+				Domains:  main.ServerName,
 				Upstream: main.ProxyPass,
-				SSLCert: main.SSLCert, SSLKey: main.SSLKey,
+				SSLCert:  main.SSLCert, SSLKey: main.SSLKey,
 				ForceHTTPS: main.ForceHTTPS,
 				Enabled:    true,
 				System:     false,

@@ -98,15 +98,15 @@
         message="保存时按 ReTunnel 规则校验（语法 + 必填字段 + 端口/隧道模式合法性）" description="校验失败会自动回滚，不会影响运行中的服务；勾选保存并重启可让配置立即生效。" />
       <a-alert v-else type="info" show-icon style="margin-bottom:12px"
         message="保存时自动用工具自带命令校验语法" description="校验失败会自动回滚，不会影响运行中的服务；勾选保存并重启可让配置立即生效。" />
-      <a-textarea v-model:value="editContent" :rows="24" class="wm-mono" style="font-size:12px" :disabled="editRow?.read_only" />
+      <a-textarea v-model:value="editContent" :rows="24" class="wm-mono" style="font-size:12px" :disabled="editRow?.read_only || !editLoaded || saving" />
       <div v-if="saveError" class="tunnel-save-error">{{ saveError }}</div>
       <template #footer>
         <a-checkbox v-model:checked="editRestart" style="float:left;margin-top:6px" :disabled="!editRow?.restart_kind">
           保存并重启{{ editRow?.restart_kind ? '' : '（该实例无法重启）' }}
         </a-checkbox>
         <a-button @click="editDlg = false">取消</a-button>
-        <a-button type="primary" :loading="saving" :disabled="editRow?.read_only" @click="saveConf(false)">仅保存（校验）</a-button>
-        <a-button type="primary" :loading="saving" :disabled="editRow?.read_only" @click="saveConf(true)">保存并重启</a-button>
+        <a-button type="primary" :loading="saving" :disabled="editRow?.read_only || !editLoaded || saving" @click="saveConf(false)">仅保存（校验）</a-button>
+        <a-button type="primary" :loading="saving" :disabled="editRow?.read_only || !editLoaded || saving" @click="saveConf(true)">保存并重启</a-button>
       </template>
     </a-modal>
 
@@ -291,7 +291,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import api from '../api'
 import { ElMessage } from '../antd-compat'
 import { ReloadOutlined, PlusOutlined, ExportOutlined } from '@ant-design/icons-vue'
@@ -360,18 +360,46 @@ const editContent = ref('')
 const editRestart = ref(true)
 const saving = ref(false)
 const saveError = ref('')
+const editLoaded = ref(false)
+let editSequence = 0
+let editAbort: AbortController | null = null
 
-function openEdit(row: any, file: string) {
-  editRow.value = row
+function disposeEditor() {
+  editSequence++
+  editAbort?.abort()
+  editAbort = null
+  editLoaded.value = false
+  saving.value = false
+}
+watch(editDlg, (open) => { if (!open) disposeEditor() }, { flush: 'sync' })
+onBeforeUnmount(disposeEditor)
+
+async function openEdit(row: any, file: string) {
+  disposeEditor()
+  const sequence = editSequence
+  const controller = new AbortController()
+  editAbort = controller
+  editRow.value = { ...row }
   editFile.value = file
   editContent.value = ''
   saveError.value = ''
   editRestart.value = !!row.restart_kind
   editDlg.value = true
-  api.get('/apps/tunnel/config', { params: { id: row.id, file } }).then((d: any) => {
+  try {
+    const d: any = await api.get('/apps/tunnel/config', {
+      params: { id: row.id, file }, signal: controller.signal, silent: true
+    })
+    if (sequence !== editSequence || !editDlg.value) return
     editContent.value = d.content
     if (d.read_only) editRow.value = { ...editRow.value, read_only: true }
-  })
+    editLoaded.value = true
+  } catch (e: any) {
+    if (sequence === editSequence && !controller.signal.aborted) {
+      saveError.value = e?.message || '配置读取失败，请重新打开文件后再保存'
+    }
+  } finally {
+    if (sequence === editSequence) editAbort = null
+  }
 }
 
 const filesDlg = ref(false)
@@ -382,23 +410,27 @@ function showFiles(row: any) {
 }
 
 async function saveConf(restart: boolean) {
-  if (!editRow.value) return
+  if (!editDlg.value || !editRow.value || !editLoaded.value || editRow.value.read_only || saving.value) return
+  const sequence = editSequence
+  // 保存目标与内容来自同一次成功读取，后续切文件不能改变本次请求。
+  const snapshot = {
+    id: editRow.value.id,
+    file: editFile.value,
+    content: editContent.value,
+    restart: restart && !!editRow.value.restart_kind
+  }
   saving.value = true
   saveError.value = ''
   try {
-    const d: any = await api.post('/apps/tunnel/config', {
-      id: editRow.value.id,
-      file: editFile.value,
-      content: editContent.value,
-      restart: restart && !!editRow.value.restart_kind
-    }, { timeout: 120000 })
+    const d: any = await api.post('/apps/tunnel/config', snapshot, { timeout: 120000 })
+    if (sequence !== editSequence) return
     ElMessage.success('配置已保存' + (d?.restart || ''))
     editDlg.value = false
     scan()
   } catch (e: any) {
-    saveError.value = e?.msg || e?.message || '保存失败'
+    if (sequence === editSequence) saveError.value = e?.msg || e?.message || '保存失败'
   } finally {
-    saving.value = false
+    if (sequence === editSequence) saving.value = false
   }
 }
 
@@ -597,6 +629,8 @@ const instVer = ref('')
 const instVersions = ref<any[]>([])
 const instParams = ref<Record<string, string>>({})
 const deploying = ref(false)
+
+const instParamsTpl = computed<any[]>(() => instTpl.value?.params || [])
 
 const TEMPLATES: Record<string, { key: string; name: string; params: any[] }> = {
   'retunnel-server': {

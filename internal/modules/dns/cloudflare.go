@@ -156,21 +156,23 @@ func (p *cloudflareProvider) CreateRecord(zone, sub, rtype, value string, ttl in
 	return "", nil
 }
 
-// UpdateRecord Cloudflare 采用删旧建新（避免联合类型更新参数的繁琐拼装）。
+// UpdateRecord 先校验参数，再原位更新；任何失败都不删除旧记录或更换其 ID。
 func (p *cloudflareProvider) UpdateRecord(zone, recordID, sub, rtype, value string, ttl int) error {
+	body, ok := cfNewParam(fullName(sub, zone), rtype, value, ttl).(dns.RecordUpdateParamsBodyUnion)
+	if !ok {
+		return fmt.Errorf("Cloudflare 不支持的记录类型: %s", rtype)
+	}
+	if strings.TrimSpace(recordID) == "" {
+		return fmt.Errorf("Cloudflare 更新记录 ID 不能为空")
+	}
 	zid, err := p.zoneID(zone)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := cfCtx()
 	defer cancel()
-	if _, err := p.c.DNS.Records.Delete(ctx, recordID, dns.RecordDeleteParams{ZoneID: cf.F(zid)}); err != nil {
-		return cfErr("更新解析记录（删除旧值）", err)
-	}
-	if _, err := p.CreateRecord(zone, sub, rtype, value, ttl); err != nil {
-		return cfErr("更新解析记录（写入新值）", err)
-	}
-	return nil
+	_, err = p.c.DNS.Records.Update(ctx, recordID, dns.RecordUpdateParams{ZoneID: cf.F(zid), Body: body})
+	return cfErr("更新解析记录", err)
 }
 
 func (p *cloudflareProvider) DeleteRecord(zone, recordID string) error {

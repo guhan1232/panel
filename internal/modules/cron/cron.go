@@ -76,6 +76,7 @@ type TaskLog struct {
 }
 
 type runHandle struct {
+	taskID uint
 	cancel context.CancelFunc
 	start  time.Time
 }
@@ -88,7 +89,7 @@ type Module struct {
 	cron     *cron.Cron
 	mu       sync.Mutex
 	entries  map[uint]cron.EntryID
-	running  map[uint]*runHandle
+	running  map[uint]*runHandle // TaskLog.ID → 单次运行句柄，不能按 Task.ID 覆盖
 	dataDir  string
 	nodeExec NodeExecFunc
 }
@@ -165,41 +166,63 @@ func (m *Module) removeEntry(id uint) {
 
 // ---- 执行引擎 ----
 
+// runningTaskLocked 返回该任务任一仍在执行/收尾的实例；调用方持有 mu。
+func (m *Module) runningTaskLocked(id uint) *runHandle {
+	for _, h := range m.running {
+		if h.taskID == id {
+			return h
+		}
+	}
+	return nil
+}
+
+func (m *Module) isRunning(id uint) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runningTaskLocked(id) != nil
+}
+
 func (m *Module) run(id uint, trigger string) {
+	// 查询、并发检查与注册和删除任务互斥，避免已删任务被旧快照重新执行。
+	m.mu.Lock()
 	var t Task
 	if err := m.db.First(&t, id).Error; err != nil {
+		m.mu.Unlock()
 		return
 	}
 	if trigger == "cron" && !t.Enabled {
+		m.mu.Unlock()
 		return
 	}
-
-	m.mu.Lock()
-	if h, ok := m.running[id]; ok && !t.Concurrent {
-		m.mu.Unlock()
+	if h := m.runningTaskLocked(id); h != nil && !t.Concurrent {
 		m.db.Create(&TaskLog{
 			TaskID: id, Trigger: trigger, Status: "skipped", StartAt: time.Now(),
 			Output: fmt.Sprintf("上一实例自 %s 起仍在运行，本次已跳过", h.start.Format("15:04:05")),
 		})
+		m.mu.Unlock()
 		return
 	}
-	ctx := context.Background()
-	var cancel context.CancelFunc = func() {}
-	if t.TimeoutSec > 0 {
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(t.TimeoutSec)*time.Second)
+	log := TaskLog{TaskID: id, Trigger: trigger, Status: "running", StartAt: time.Now()}
+	if err := m.db.Create(&log).Error; err != nil {
+		m.mu.Unlock()
+		slog.Error("计划任务运行记录创建失败，未执行", "task", id, "err", err)
+		return
 	}
-	h := &runHandle{cancel: cancel, start: time.Now()}
-	m.running[id] = h
+	ctx, cancel := context.WithCancel(context.Background())
+	if t.TimeoutSec > 0 {
+		var timeoutCancel context.CancelFunc
+		ctx, timeoutCancel = context.WithTimeout(ctx, time.Duration(t.TimeoutSec)*time.Second)
+		defer timeoutCancel()
+	}
+	h := &runHandle{taskID: id, cancel: cancel, start: log.StartAt}
+	m.running[log.ID] = h
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
-		delete(m.running, id)
+		delete(m.running, log.ID)
 		m.mu.Unlock()
 		h.cancel()
 	}()
-
-	log := TaskLog{TaskID: id, Trigger: trigger, Status: "running", StartAt: time.Now()}
-	m.db.Create(&log)
 
 	exit, err, output := m.execute(ctx, &t)
 	end := time.Now()
@@ -643,15 +666,24 @@ func (m *Module) update(c *gin.Context) {
 func (m *Module) remove(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	m.mu.Lock()
-	_, running := m.running[uint(id)]
-	m.mu.Unlock()
-	if running {
+	defer m.mu.Unlock()
+	if m.runningTaskLocked(uint(id)) != nil {
 		core.Err(c, 400, "任务正在运行，请先终止后再删除")
 		return
 	}
-	m.removeEntry(uint(id))
-	m.db.Delete(&Task{}, id)
-	m.db.Where("task_id = ?", id).Delete(&TaskLog{})
+	if err := m.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&Task{}, id).Error; err != nil {
+			return err
+		}
+		return tx.Where("task_id = ?", id).Delete(&TaskLog{}).Error
+	}); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	if entryID, ok := m.entries[uint(id)]; ok {
+		delete(m.entries, uint(id))
+		m.cron.Remove(entryID)
+	}
 	core.OK(c, nil)
 }
 
@@ -687,10 +719,7 @@ func (m *Module) runNow(c *gin.Context) {
 		core.Err(c, 404, "任务不存在")
 		return
 	}
-	m.mu.Lock()
-	_, running := m.running[uint(id)]
-	m.mu.Unlock()
-	if running && !t.Concurrent {
+	if m.isRunning(uint(id)) && !t.Concurrent {
 		core.Err(c, 400, "任务正在运行中")
 		return
 	}
@@ -701,13 +730,18 @@ func (m *Module) runNow(c *gin.Context) {
 func (m *Module) stopRunning(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	m.mu.Lock()
-	h, ok := m.running[uint(id)]
+	stopped := false
+	for _, h := range m.running {
+		if h.taskID == uint(id) {
+			h.cancel()
+			stopped = true
+		}
+	}
 	m.mu.Unlock()
-	if !ok {
+	if !stopped {
 		core.Err(c, 400, "任务当前未在运行")
 		return
 	}
-	h.cancel()
 	core.OK(c, nil)
 }
 

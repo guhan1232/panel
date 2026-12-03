@@ -5,6 +5,7 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -41,7 +42,30 @@ func truncate(s string, n int) string {
 	return s
 }
 
-var sensitiveKeys = regexp.MustCompile(`(?i)(pass(word|wd|phrase)|pwd|secret|token|api[_-]?key|private[_-]?key|auth|credential)`)
+var sensitiveKeys = regexp.MustCompile(`(?i)(pass(word|wd|phrase)|pwd|secret|token|bind[_ -]?key|api[_ -]?key|private[_ -]?key|auth|credential)`)
+
+// 认证端点默认不记录任何自由字段；登录仅保留已知的非秘密标识。
+// 不对认证秘密生成摘要，历史记录也在读取时经过同一白名单。
+func sanitizeRequestBody(path string, raw []byte) string {
+	if path == "/api/auth" || strings.HasPrefix(path, "/api/auth/") {
+		out := map[string]any{}
+		var fields map[string]any
+		if len(raw) <= maxBodyCapture && json.Unmarshal(raw, &fields) == nil && path == "/api/auth/login" {
+			if username, ok := fields["username"].(string); ok {
+				out["username"] = truncate(username, 64)
+			}
+		}
+		b, _ := json.Marshal(out)
+		return string(b)
+	}
+	return sanitizeBody(raw)
+}
+
+// 回放已采样前缀后继续读取原流；Close 必须传给原始 Body。
+type sampledBody struct {
+	io.Reader
+	io.Closer
+}
 
 // maskValue 递归脱敏：命中敏感键的值打码，数组与嵌套对象继续下探，
 // 确保 SSH 私钥（private_key/passphrase 等嵌套字段）不会以明文落盘。
@@ -206,7 +230,7 @@ type auditEntry struct {
 
 // Module 审计模块。
 type Module struct {
-	db     *gorm.DB
+	db *gorm.DB
 	// dataDir 审计目录基准（取配置的数据目录，而非工作目录相对路径——D4）。
 	dataDir string
 	dataMu  sync.Mutex
@@ -322,6 +346,9 @@ func (m *Module) readAll() []auditEntry {
 		for sc.Scan() {
 			var e auditEntry
 			if json.Unmarshal(sc.Bytes(), &e) == nil {
+				if e.Body != "" {
+					e.Body = sanitizeRequestBody(e.Path, []byte(e.Body))
+				}
 				lines = append(lines, e)
 			}
 		}
@@ -334,11 +361,11 @@ func (m *Module) readAll() []auditEntry {
 }
 
 // Register 审计查询 API（挂载于鉴权组；Web 前台已移除展示，接口保留供 APP 审计页与导出使用）。
-// N18/REVIEW 附录 A：导出全量审计日志含敏感操作明细，仅 admin；list/终端记录保持原组。
+// 列表、导出和终端命令均含操作明细，只向管理员组开放。
 func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
-	api.GET("/audit/list", m.list)
+	admin.GET("/audit/list", m.list)
 	admin.GET("/audit/export", m.exportCSV)
-	api.GET("/terminal-logs", m.terminalLogs)
+	admin.GET("/terminal-logs", m.terminalLogs)
 }
 
 func (m *Module) list(c *gin.Context) {
@@ -419,9 +446,15 @@ func Middleware(m *Module) gin.HandlerFunc {
 		var bodyRaw []byte
 		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead &&
 			c.Request.Body != nil && !strings.HasPrefix(c.Request.Header.Get("Content-Type"), "multipart/form-data") {
-			b, _ := io.ReadAll(io.LimitReader(c.Request.Body, maxBodyCapture+1))
+			original := c.Request.Body
+			defer original.Close()
+			b, err := io.ReadAll(io.LimitReader(original, maxBodyCapture+1))
+			if err != nil {
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "读取请求体失败"})
+				return
+			}
 			bodyRaw = b
-			c.Request.Body = io.NopCloser(strings.NewReader(string(b)))
+			c.Request.Body = &sampledBody{Reader: io.MultiReader(bytes.NewReader(b), original), Closer: original}
 		}
 		start := time.Now()
 		c.Next()
@@ -441,7 +474,7 @@ func Middleware(m *Module) gin.HandlerFunc {
 			Time:     start.Format("2006-01-02 15:04:05"),
 		}
 		if bodyRaw != nil {
-			entry.Body = sanitizeBody(bodyRaw)
+			entry.Body = sanitizeRequestBody(c.Request.URL.Path, bodyRaw)
 		}
 		m.append(entry)
 	}

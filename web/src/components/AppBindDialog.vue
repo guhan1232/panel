@@ -8,7 +8,7 @@
       </template>
       <template v-else-if="st.bound && rebinding">
         <div class="bind-qr">
-          <QrcodeVue v-if="qrText" :value="qrText" :size="200" level="M" render-as="svg" />
+          <QrcodeVue v-if="qrText" :value="qrText" :width="200" error-correction-level="M" />
         </div>
         <p class="bind-tip">已生成新密钥并吊销旧设备会话——用 APP 重新扫码即绑定到新设备。</p>
         <a-button size="small" type="primary" ghost :disabled="!qrText" @click="copyBind">复制绑定信息</a-button>
@@ -17,7 +17,7 @@
       <!-- 已生成：显示二维码 + 轮询绑定状态 -->
       <template v-else>
         <div class="bind-qr">
-          <QrcodeVue v-if="qrText" :value="qrText" :size="200" level="M" render-as="svg" />
+          <QrcodeVue v-if="qrText" :value="qrText" :width="200" error-correction-level="M" />
           <a-spin v-else size="large" />
         </div>
         <p v-if="!st.bound" class="bind-tip">手机 APP：打开寒语馨面板 APP → 扫一扫，自动绑定并登录<br />（密钥长期有效，绑定后此码不再变化）</p>

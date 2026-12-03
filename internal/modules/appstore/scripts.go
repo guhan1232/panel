@@ -3,6 +3,9 @@
 package appstore
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -22,6 +26,164 @@ import (
 )
 
 var scriptNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,62}$`)
+var scriptParamRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+var scriptDigestRe = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var scriptPkgMu sync.Mutex
+
+const scriptSnapshotParam = "panel_snapshot"
+
+func snapshotParam(selection string) Param {
+	return Param{Key: scriptSnapshotParam, Label: "已验证脚本快照（勿修改）", Def: selection, Required: true}
+}
+
+func validateScriptParams(params []Param) error {
+	seen := map[string]bool{}
+	for _, p := range params {
+		if !scriptParamRe.MatchString(p.Key) || seen[p.Key] {
+			return fmt.Errorf("参数 key 非法或重复: %s", p.Key)
+		}
+		seen[p.Key] = true
+	}
+	return nil
+}
+
+// Script parameters are data, never Bash source. Strip inherited protocol values
+// and Bash startup hooks so a stale environment cannot supply omitted parameters.
+func scriptEnvironment(base []string, p map[string]string) ([]string, error) {
+	env := make([]string, 0, len(base)+len(p))
+	for _, entry := range base {
+		k, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(k, "PANEL_") || k == "BASH_ENV" || k == "ENV" || k == "SHELLOPTS" || k == "BASHOPTS" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	for k, v := range p {
+		if !scriptParamRe.MatchString(k) || strings.ContainsRune(v, 0) {
+			return nil, fmt.Errorf("脚本参数非法: %q", k)
+		}
+		env = append(env, "PANEL_PARAM_"+strings.ToUpper(k)+"="+v)
+	}
+	return env, nil
+}
+
+func scriptDigest(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// Both metadata and downloaded bytes are bound by the selection digest.
+// Snapshots are never overwritten; the readable install.sh is only an editor/cache copy.
+type scriptSnapshot struct {
+	Definition remoteApp `json:"definition"`
+	Content    string    `json:"content"`
+}
+
+func (m *Module) saveScriptSnapshot(def remoteApp, content string) (string, error) {
+	if def.ScriptSHA256 != "" && def.ScriptSHA256 != scriptDigest([]byte(content)) {
+		return "", fmt.Errorf("脚本 SHA256 不匹配")
+	}
+	raw, err := json.Marshal(scriptSnapshot{Definition: def, Content: content})
+	if err != nil {
+		return "", err
+	}
+	digest := scriptDigest(raw)
+	dir := filepath.Join(m.scriptPkgDir(def.Key), "snapshots")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, digest+".json")
+	if old, err := os.ReadFile(path); err == nil {
+		if scriptDigest(old) != digest {
+			return "", fmt.Errorf("脚本快照已损坏")
+		}
+		return digest, nil
+	}
+	return digest, writeScriptFile(path, raw, 0o600)
+}
+
+func writeScriptFile(path string, data []byte, mode os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".script-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err = f.Chmod(mode); err == nil {
+		_, err = f.Write(data)
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func (m *Module) readScriptSnapshot(key string) (scriptSnapshot, error) {
+	name, digest, ok := strings.Cut(strings.TrimPrefix(key, "custom:"), "@")
+	if !ok || !scriptNameRe.MatchString(name) || !scriptDigestRe.MatchString(digest) {
+		return scriptSnapshot{}, fmt.Errorf("请选择已验证的脚本快照并重试")
+	}
+	raw, err := os.ReadFile(filepath.Join(m.scriptPkgDir(name), "snapshots", digest+".json"))
+	if err != nil {
+		return scriptSnapshot{}, err
+	}
+	if scriptDigest(raw) != digest {
+		return scriptSnapshot{}, fmt.Errorf("脚本快照摘要不匹配")
+	}
+	var snapshot scriptSnapshot
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return snapshot, err
+	}
+	if snapshot.Definition.Key != name || snapshot.Definition.Kind != "script" {
+		return snapshot, fmt.Errorf("脚本快照身份不匹配")
+	}
+	return snapshot, validateScriptParams(snapshot.Definition.Params)
+}
+
+func (m *Module) selectedScript(def remoteApp) (string, error) {
+	meta := readScriptMeta(m.scriptPkgDir(def.Key), def.Key)
+	key := def.Key + "@" + meta.Snapshot
+	snapshot, err := m.readScriptSnapshot(key)
+	if err != nil {
+		return "", err
+	}
+	if !meta.Managed || !sameCatalog([]remoteApp{snapshot.Definition}, []remoteApp{def}) {
+		return "", fmt.Errorf("脚本元数据尚未同步")
+	}
+	return key, nil
+}
+
+func (m *Module) snapshotTemplate(key string) *Template {
+	snapshot, err := m.readScriptSnapshot(key)
+	if err != nil {
+		return nil
+	}
+	allowed := false
+	if strings.HasPrefix(key, "custom:") {
+		_, err := os.Stat(filepath.Join(m.scriptPkgDir(snapshot.Definition.Key), "install.sh"))
+		allowed = err == nil && !readScriptMeta(m.scriptPkgDir(snapshot.Definition.Key), snapshot.Definition.Key).Managed
+	} else {
+		for _, src := range m.loadSources() {
+			if !src.Enabled {
+				continue
+			}
+			for _, def := range src.Cache {
+				if def.Key == snapshot.Definition.Key && def.Kind == "script" {
+					allowed = true
+				}
+			}
+		}
+	}
+	if !allowed {
+		return nil
+	}
+	tpl := remoteToTemplate(snapshot.Definition)
+	tpl.Key, tpl.Script = key, snapshot.Content
+	return tpl
+}
 
 // ScriptMeta 三方脚本包元数据（商店展示 + 参数表单声明）。
 type ScriptMeta struct {
@@ -33,7 +195,8 @@ type ScriptMeta struct {
 	Icon     string  `json:"icon"`     // 图标（emoji/单字，可空）
 	Params   []Param `json:"params"`   // 参数声明（安装时表单）
 	Updated  string  `json:"updated"`
-	Managed  bool    `json:"managed,omitempty"` // 仓库源同步生成的托管包（本地脚本列表不重复展示）
+	Managed  bool    `json:"managed,omitempty"`  // 仓库源同步生成的托管包（本地脚本列表不重复展示）
+	Snapshot string  `json:"snapshot,omitempty"` // 元数据与脚本的 SHA256 绑定
 }
 
 func (m *Module) scriptsDir() string {
@@ -115,12 +278,17 @@ func (m *Module) customTemplate(name string) *Template {
 		return nil
 	}
 	meta := readScriptMeta(dir, name)
+	def := remoteApp{Key: name, Name: meta.Title, Desc: meta.Desc, Kind: "script", Version: meta.Version, Params: meta.Params, Script: string(content)}
+	digest, err := m.saveScriptSnapshot(def, string(content))
+	if err != nil {
+		return nil
+	}
 	return &Template{
 		Key:    "custom:" + name,
 		Name:   meta.Title,
 		Desc:   meta.Desc,
 		Kind:   "script",
-		Params: meta.Params,
+		Params: append(append([]Param(nil), meta.Params...), snapshotParam("custom:"+name+"@"+digest)),
 		Script: string(content),
 	}
 }
@@ -137,7 +305,12 @@ func resolveScriptContent(s string) (string, error) {
 		if !strings.HasPrefix(s, "https://") {
 			return "", fmt.Errorf("脚本地址必须为 HTTPS（脚本将以 root 执行，明文 HTTP 信道可被篡改）: %s", s)
 		}
-		client := &http.Client{Timeout: 60 * time.Second}
+		client := &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != "https" || len(via) >= 10 {
+				return fmt.Errorf("不安全或过多的脚本重定向")
+			}
+			return nil
+		}}
 		resp, err := client.Get(s)
 		if err != nil {
 			return "", fmt.Errorf("脚本下载失败: %w", err)
@@ -146,9 +319,12 @@ func resolveScriptContent(s string) (string, error) {
 		if resp.StatusCode != 200 {
 			return "", fmt.Errorf("脚本下载失败: HTTP %d", resp.StatusCode)
 		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		b, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
 		if err != nil {
 			return "", err
+		}
+		if len(b) > 4<<20 {
+			return "", fmt.Errorf("脚本超过 4MB 上限")
 		}
 		content := string(b)
 		if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "text/html") || strings.HasPrefix(strings.TrimSpace(content), "<!DOCTYPE") || strings.HasPrefix(strings.TrimSpace(content), "<html") {
@@ -189,34 +365,132 @@ func parsePanelInfo(out []byte) map[string]string {
 	return info
 }
 
-// installScript 渲染占位符 → 落盘 → bash 执行。返回状态说明与登录信息标记（可能为空）。
+// splitScriptOutput runs before persistence or error-tail construction. The JSON
+// side channel preserves arbitrary passwords (including whitespace and newlines).
+// Legacy one-line markers are accepted but never copied into ordinary logs.
+func splitScriptOutput(out []byte, info map[string]string, params map[string]string) string {
+	secrets := []string{info["PASS"]}
+	for _, line := range strings.Split(string(out), "\n") {
+		if _, value, ok := strings.Cut(line, "PANEL_INFO_PASS="); ok { secrets = append(secrets, value) }
+	}
+	for _, v := range params {
+		secrets = append(secrets, v)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "PANEL_INFO_") {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	clean := strings.Join(lines, "\n")
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		clean = strings.ReplaceAll(clean, secret, "[REDACTED]")
+		// Also suppress individual lines of multiline values and JSON-escaped forms.
+		for _, part := range strings.Split(secret, "\n") {
+			if part != "" {
+				clean = strings.ReplaceAll(clean, part, "[REDACTED]")
+			}
+		}
+		quoted, _ := json.Marshal(secret)
+		if len(quoted) > 2 {
+			clean = strings.ReplaceAll(clean, string(quoted[1:len(quoted)-1]), "[REDACTED]")
+		}
+	}
+	return clean
+}
+
+// installScript executes verified bytes, never a URL or substituted source.
 func (m *Module) installScript(tpl *Template, name string, p map[string]string) (string, map[string]string, error) {
-	content, err := resolveScriptContent(tpl.Script)
+	if !scriptNameRe.MatchString(name) {
+		return "", nil, fmt.Errorf("实例名非法")
+	}
+	content := tpl.Script
+	definitions := tpl.Params
+	for _, prm := range tpl.Params {
+		if prm.Key != scriptSnapshotParam { continue }
+		selection := p[scriptSnapshotParam]
+		base, _, _ := strings.Cut(selection, "@")
+		if base != tpl.Key { return "", nil, fmt.Errorf("脚本快照缺失或与所选应用不匹配，请刷新后重新选择") }
+		snapshot, err := m.readScriptSnapshot(selection)
+		if err != nil { return "", nil, err }
+		content, definitions = snapshot.Content, snapshot.Definition.Params
+	}
+	if strings.Contains(tpl.Key, "@") {
+		snapshot, err := m.readScriptSnapshot(tpl.Key)
+		if err != nil { return "", nil, err }
+		content, definitions = snapshot.Content, snapshot.Definition.Params
+	}
+	if strings.HasPrefix(strings.TrimSpace(content), "https://") || strings.HasPrefix(strings.TrimSpace(content), "http://") {
+		return "", nil, fmt.Errorf("脚本未绑定已验证快照，请刷新商店后重新选择")
+	}
+	if err := validateScriptParams(tpl.Params); err != nil {
+		return "", nil, err
+	}
+	params := map[string]string{}
+	for _, prm := range definitions {
+		params[prm.Key] = prm.Def
+	}
+	for k, v := range p {
+		if k != scriptSnapshotParam { params[k] = v }
+	}
+	env, err := scriptEnvironment(os.Environ(), params)
 	if err != nil {
 		return "", nil, err
 	}
-	content = substitute(content, p)
 	dir := m.scriptsDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, err
 	}
-	path := filepath.Join(dir, name+".sh")
-	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+	runDir, err := os.MkdirTemp(dir, ".run-")
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.RemoveAll(runDir)
+	// Remove old parameter-expanded snapshots left by previous executor versions.
+	_ = os.Remove(filepath.Join(dir, name+".sh"))
+	path := filepath.Join(runDir, "install.sh")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return "", nil, err
+	}
+	infoPath := filepath.Join(runDir, "info.json")
+	if err := os.WriteFile(infoPath, nil, 0o600); err != nil {
 		return "", nil, err
 	}
 	cmd := exec.Command("bash", path)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "PANEL_APP_NAME="+name)
-	out, err := CaptureRun(cmd, 30*time.Minute)
-	if err != nil {
-		// 保留脚本与输出便于排障
-		_ = os.WriteFile(path+".log", out, 0o600)
-		slog.Warn("脚本应用安装失败", "app", name, "log", filepath.Base(path)+".log")
-		return "", nil, fmt.Errorf("脚本执行失败（日志见 %s.log）: %s", name, tailStr(string(out), 300))
+	cmd.Dir = runDir
+	cmd.Env = append(env, "PANEL_APP_NAME="+name, "PANEL_INFO_FILE="+infoPath)
+	out, runErr := CaptureRun(cmd, 30*time.Minute)
+	info := parsePanelInfo(out)
+	infoBytes, readErr := os.ReadFile(infoPath)
+	if readErr == nil && len(infoBytes) > 0 {
+		var private map[string]string
+		if len(infoBytes) > 64<<10 || json.Unmarshal(infoBytes, &private) != nil {
+			// Unknown/partially written credentials cannot safely be redacted.
+			out = []byte("脚本凭据通道无效；已抑制输出")
+			runErr = fmt.Errorf("脚本凭据通道无效")
+		} else {
+			for _, k := range []string{"URL", "USER", "PASS", "PORTS"} {
+				if v, ok := private[k]; ok {
+					info[k] = v
+				}
+			}
+		}
 	}
-	_ = os.WriteFile(path+".log", out, 0o600)
+	clean := splitScriptOutput(out, info, params)
+	logPath := filepath.Join(dir, name+".sh.log")
+	if err := writeScriptFile(logPath, []byte(clean), 0o600); err != nil {
+		return "", nil, fmt.Errorf("保存脚本日志失败")
+	}
+	if runErr != nil {
+		slog.Warn("脚本应用安装失败", "app", name)
+		return "", nil, fmt.Errorf("脚本执行失败（日志见 %s.sh.log）: %s", name, tailStr(clean, 300))
+	}
 	slog.Info("脚本应用安装完成", "app", name)
-	return "脚本执行成功（日志 data/appstore/scripts/" + name + ".sh.log）", parsePanelInfo(out), nil
+	return "脚本执行成功（日志 data/appstore/scripts/" + name + ".sh.log）", info, nil
 }
 
 func tailStr(s string, n int) string {
@@ -244,9 +518,11 @@ func (m *Module) syncScriptPkgDirs(defs []remoteApp, force bool) {
 
 // materializeScriptPkg 为单个脚本应用生成/更新本地安装目录（见 syncScriptPkgDirs）。
 func (m *Module) materializeScriptPkg(def remoteApp, force bool) {
-	if !nameRe.MatchString(def.Key) {
+	if !nameRe.MatchString(def.Key) || validateScriptParams(def.Params) != nil {
 		return
 	}
+	scriptPkgMu.Lock()
+	defer scriptPkgMu.Unlock()
 	dir := m.scriptPkgDir(def.Key)
 	metaPath := filepath.Join(dir, "meta.json")
 	haveMeta := false
@@ -257,41 +533,55 @@ func (m *Module) materializeScriptPkg(def remoteApp, force bool) {
 			return // 用户自建同名脚本包，不触碰
 		}
 	}
+	var content string
+	// Reuse only immutable verified bytes, never the editable cache copy. Metadata
+	// is still republished below even when the script itself has not changed.
 	if haveMeta && !force {
-		if _, err := os.Stat(filepath.Join(dir, "install.sh")); err == nil {
-			return // 已就位且清单无更新，跳过（避免每次刷新重复下载）
+		meta := readScriptMeta(dir, def.Key)
+		if old, err := m.readScriptSnapshot(def.Key + "@" + meta.Snapshot); err == nil && old.Definition.Script == def.Script && old.Definition.ScriptSHA256 == def.ScriptSHA256 {
+			content = old.Content
 		}
 	}
-	content, err := resolveScriptContent(def.Script)
-	if err != nil {
-		slog.Warn("脚本应用安装目录生成失败", "app", def.Key, "err", err.Error())
-		return
+	if content == "" {
+		var err error
+		content, err = resolveScriptContent(def.Script)
+		if err != nil {
+			slog.Warn("脚本应用安装目录生成失败", "app", def.Key, "err", err.Error())
+			return
+		}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		slog.Warn("脚本应用安装目录创建失败", "app", def.Key, "err", err.Error())
 		return
 	}
-	// 内容无变化时不重写（避免无谓落盘）
-	if b, rerr := os.ReadFile(filepath.Join(dir, "install.sh")); rerr == nil && string(b) == content {
+	digest, err := m.saveScriptSnapshot(def, content)
+	if err != nil {
+		slog.Warn("脚本快照校验失败", "app", def.Key, "err", err.Error())
 		return
 	}
-	if err := os.WriteFile(filepath.Join(dir, "install.sh"), []byte(content), 0o700); err != nil {
-		slog.Warn("脚本应用安装目录写入失败", "app", def.Key, "err", err.Error())
-		return
+	if force || !haveMeta {
+		if err := writeScriptFile(filepath.Join(dir, "install.sh"), []byte(content), 0o700); err != nil {
+			slog.Warn("脚本应用安装目录写入失败", "app", def.Key, "err", err.Error())
+			return
+		}
 	}
 	meta := ScriptMeta{
 		Name: def.Key, Title: def.Name, Desc: def.Desc, Version: def.Version,
 		Category: def.Category, Icon: def.Icon, Params: def.Params,
-		Updated: time.Now().Format("2006-01-02 15:04"), Managed: true,
+		Updated: time.Now().Format("2006-01-02 15:04"), Managed: true, Snapshot: digest,
 	}
 	raw, _ := json.Marshal(meta)
-	_ = os.WriteFile(metaPath, raw, 0o600)
-	slog.Info("脚本应用本地安装目录已同步", "app", def.Key, "dir", dir)
+	if err := writeScriptFile(metaPath, raw, 0o600); err != nil {
+		slog.Warn("脚本元数据写入失败", "app", def.Key, "err", err.Error())
+	}
 }
 
 // CaptureRun 包装 cmd 运行并捕获合并输出。
 func CaptureRun(cmd *exec.Cmd, timeout time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	done := make(chan error, 1)
+	cmd.WaitDelay = 2 * time.Second
 	var buf strings.Builder
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
@@ -302,8 +592,9 @@ func CaptureRun(cmd *exec.Cmd, timeout time.Duration) ([]byte, error) {
 	select {
 	case err := <-done:
 		return []byte(buf.String()), err
-	case <-time.After(timeout):
+	case <-ctx.Done():
 		_ = cmd.Process.Kill()
+		<-done // Wait for output writers before reading/cleaning private temporary files.
 		return []byte(buf.String()), fmt.Errorf("脚本执行超时（%s）", timeout)
 	}
 }
@@ -378,14 +669,9 @@ func (m *Module) saveCustomScript(c *gin.Context) {
 		core.Err(c, 400, "脚本内容超过 1MB 上限")
 		return
 	}
-	// 参数 key 合法性校验（占位符替换依赖 {{key}}）
-	seen := map[string]bool{}
-	for _, p := range req.Params {
-		if !regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`).MatchString(p.Key) || seen[p.Key] {
-			core.Err(c, 400, "参数 key 非法或重复: "+p.Key)
-			return
-		}
-		seen[p.Key] = true
+	if err := validateScriptParams(req.Params); err != nil {
+		core.Err(c, 400, err.Error())
+		return
 	}
 	dir := m.scriptPkgDir(name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -476,7 +762,8 @@ func (m *Module) runCustomScript(c *gin.Context) {
 		core.Err(c, 404, err.Error())
 		return
 	}
-	tpl := &Template{Key: "script:" + name, Name: name, Kind: "script", Script: content}
+	meta := readScriptMeta(m.scriptPkgDir(name), name)
+	tpl := &Template{Key: "script:" + name, Name: name, Kind: "script", Script: content, Params: meta.Params}
 	p := orParams(req.Params)
 	status, info, err := m.installScript(tpl, req.Instance, p)
 	if err != nil {
@@ -513,7 +800,9 @@ func (m *Module) scriptLog(c *gin.Context) {
 		core.OK(c, gin.H{"log": ""})
 		return
 	}
-	core.OK(c, gin.H{"log": string(data)})
+	// Defense in depth for legacy marker-based logs (historical free-form leaked
+	// secrets still require explicit operator-led log removal/credential rotation).
+	core.OK(c, gin.H{"log": splitScriptOutput(data, parsePanelInfo(data), nil)})
 }
 
 // fetchScriptContent 代理拉取仓库托管脚本内容（面板侧请求避免浏览器跨域），

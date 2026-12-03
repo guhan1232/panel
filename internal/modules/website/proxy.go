@@ -17,6 +17,8 @@ import (
 // name: 站点标识（小写域名式）；domains: 空格分隔域名；upstream: http(s)://host:port。
 // 幂等：同名站点已存在时报错（面板层提示去网站模块管理）。
 func CreateProxySite(db *gorm.DB, dataDir, name, domains, upstream string) error {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	if !nameRe.MatchString(name) {
 		return fmt.Errorf("站点标识非法（小写字母/数字/点/短横线，2-64 位）")
 	}
@@ -43,15 +45,8 @@ func CreateProxySite(db *gorm.DB, dataDir, name, domains, upstream string) error
 	if err := m.validate(&s); err != nil {
 		return err
 	}
-	if err := db.Create(&s).Error; err != nil {
+	if err := m.saveSite(&s, true); err != nil {
 		return err
-	}
-	if err := writeConfWithCheck(confPath(s.Name, true), genConf(&s)); err != nil {
-		db.Delete(&s)
-		return err
-	}
-	if out, err := reloadNginx(); err != nil {
-		return fmt.Errorf("站点已创建，但 %s %s", out, err.Error())
 	}
 	openWebPorts()
 	slog.Info("容器反代站点已创建", "site", name, "upstream", upstream, "at", time.Now().Format("15:04:05"))

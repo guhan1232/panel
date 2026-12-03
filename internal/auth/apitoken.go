@@ -162,17 +162,42 @@ func (s *Service) mcpTokenDenied(c *gin.Context, rec *APITokenRec) bool {
 	return tokenPermDenied(c, rec)
 }
 
-// tokenPermDenied scope/readonly 通用校验（mode=full 全放行；custom 按 scopePrefixes 前缀匹配）。
-func tokenPermDenied(c *gin.Context, rec *APITokenRec) bool {
-	if rec.Mode == "full" {
-		return false
+// 交互式 WebSocket 是执行能力，GET 握手不代表只读。
+func executionPath(path string) bool {
+	for _, p := range []string{"/api/ws/terminal", "/api/ws/ssh", "/api/ws/docker-exec", "/api/ws/nodeterm"} {
+		if path == p || strings.HasPrefix(path, p+"/") {
+			return true
+		}
 	}
+	return false
+}
+
+// RequireExecution 在升级连接之前核对角色与凭据能力，不能只依赖 GET 的角色放行。
+func RequireExecution() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		role := Role(c.GetString("role"))
+		if (role != RoleAdmin && role != RoleOperator) || c.GetBool("token_readonly") {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 403, "msg": "当前凭据不具备终端执行权限"})
+			return
+		}
+		c.Next()
+	}
+}
+
+// tokenPermDenied 首先检查实际能力，再检查 scope。
+func tokenPermDenied(c *gin.Context, rec *APITokenRec) bool {
 	if rec.ReadOnly {
+		if executionPath(c.Request.URL.Path) {
+			return true
+		}
 		switch c.Request.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 		default:
 			return true
 		}
+	}
+	if rec.Mode == "full" {
+		return false
 	}
 	path := c.Request.URL.Path
 	for _, sp := range scopePrefixes {

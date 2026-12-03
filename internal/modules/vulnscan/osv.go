@@ -19,9 +19,9 @@ import (
 
 const (
 	osvQueryURL = "https://api.osv.dev/v1/query"
-	osvWorkers  = 16             // 并发查询数（OSV 单包查询实测约 0.3-0.8s；真机 528 包 8 并发 68s → 16 并发约 35s）
+	osvWorkers  = 16 // 并发查询数（OSV 单包查询实测约 0.3-0.8s；真机 528 包 8 并发 68s → 16 并发约 35s）
 	osvTimeout  = 20 * time.Second
-	osvMaxCVEs  = 40             // 单包聚合 CVE 编号上限
+	osvMaxCVEs  = 40 // 单包聚合 CVE 编号上限
 )
 
 // osvHTTPClient 复用连接池：默认 Transport 的 MaxIdleConnsPerHost=2 会让高并发单域名
@@ -56,10 +56,10 @@ type osvSeverity struct {
 
 // osvVuln 单条漏洞详情（仅取展示所需字段）。
 type osvVuln struct {
-	ID       string       `json:"id"`
-	Aliases  []string     `json:"aliases"`
-	Summary  string       `json:"summary"`
-	Severity []osvSeverity `json:"severity"`
+	ID               string        `json:"id"`
+	Aliases          []string      `json:"aliases"`
+	Summary          string        `json:"summary"`
+	Severity         []osvSeverity `json:"severity"`
 	DatabaseSpecific struct {
 		Severity string `json:"severity"`
 	} `json:"database_specific"`
@@ -94,6 +94,9 @@ func osvQueryOne(ctx context.Context, hc *http.Client, q osvQuery) ([]osvVuln, e
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, err
 	}
+	if out.Vulns == nil {
+		out.Vulns = []osvVuln{} // 成功但无漏洞，与失败项的 nil 区分
+	}
 	return out.Vulns, nil
 }
 
@@ -104,7 +107,7 @@ func osvScan(queries []osvQuery) ([][]osvVuln, error) {
 	out := make([][]osvVuln, len(queries))
 
 	// 去重：相同查询只发一次
-	dedupe := map[string]int{} // key -> 首次出现下标
+	dedupe := map[string]int{} // key -> 唯一查询下标
 	idxOf := make([]int, len(queries))
 	uniq := []osvQuery{}
 	for i, q := range queries {
@@ -118,20 +121,22 @@ func osvScan(queries []osvQuery) ([][]osvVuln, error) {
 		}
 	}
 
-	// 先做一次探测查询验证连通性，避免几百次无效请求
-	if len(uniq) > 0 {
-		probeCtx, cancel := context.WithTimeout(context.Background(), osvTimeout)
-		_, err := osvQueryOne(probeCtx, osvHTTPClient, uniq[0])
-		cancel()
-		if err != nil {
-			return nil, fmt.Errorf("OSV 数据源不可达: %w", err)
-		}
+	// 唯一查询的结果独立保存，不能写入原始输入数组的前段。
+	uniqueResults := make([][]osvVuln, len(uniq))
+	if len(uniq) == 0 {
+		return out, nil
 	}
+	// 探测也是第一个查询的结果，复用它，避免重复请求。
+	probeCtx, cancel := context.WithTimeout(context.Background(), osvTimeout)
+	probe, err := osvQueryOne(probeCtx, osvHTTPClient, uniq[0])
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("OSV 数据源不可达: %w", err)
+	}
+	uniqueResults[0] = probe
 
 	jobs := make(chan int)
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-	firstErr := error(nil)
 	for w := 0; w < osvWorkers; w++ {
 		wg.Add(1)
 		go func() {
@@ -140,42 +145,21 @@ func osvScan(queries []osvQuery) ([][]osvVuln, error) {
 				ctx, cancel := context.WithTimeout(context.Background(), osvTimeout)
 				vulns, err := osvQueryOne(ctx, osvHTTPClient, uniq[idx])
 				cancel()
-				if err != nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = err
-					}
-					mu.Unlock()
-					continue
-				}
-				out[idx] = vulns
+				if err == nil {
+					uniqueResults[idx] = vulns
+				} // 失败保留 nil；成功无漏洞是非 nil 空切片
 			}
 		}()
 	}
-	for i := range uniq {
+	for i := 1; i < len(uniq); i++ {
 		jobs <- i
 	}
 	close(jobs)
 	wg.Wait()
-	if firstErr != nil && allEmpty(out) {
-		return nil, firstErr // 全部失败才视为数据源故障；部分失败继续用已有结果
-	}
-	// 回填去重项的结果
-	for i := range queries {
-		if out[i] == nil && idxOf[i] != i {
-			out[i] = out[idxOf[i]]
-		}
+	for i, idx := range idxOf {
+		out[i] = uniqueResults[idx]
 	}
 	return out, nil
-}
-
-func allEmpty(vs [][]osvVuln) bool {
-	for _, v := range vs {
-		if len(v) > 0 {
-			return false
-		}
-	}
-	return true
 }
 
 // osvTest 数据源连通性测试（用一个无害的固定查询验证）。

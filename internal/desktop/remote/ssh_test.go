@@ -8,7 +8,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"net"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/pkg/sftp"
@@ -18,7 +20,8 @@ import (
 )
 
 // fakeSSHServer 最小 SSH 服务端：密码认证 + sftp 子系统（OS 文件系统，测试传绝对路径）。
-func fakeSSHServer(t *testing.T) (addr string, closeFn func()) {
+func fakeSSHServer(t *testing.T) (addr, fingerprint string, auth *atomic.Int32, closeFn func()) {
+	auth = &atomic.Int32{}
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -29,6 +32,7 @@ func fakeSSHServer(t *testing.T) (addr string, closeFn func()) {
 	}
 	cfg := &gossh.ServerConfig{
 		PasswordCallback: func(conn gossh.ConnMetadata, password []byte) (*gossh.Permissions, error) {
+			auth.Add(1)
 			if conn.User() == "tester" && string(password) == "secret" {
 				return &gossh.Permissions{}, nil
 			}
@@ -52,7 +56,7 @@ func fakeSSHServer(t *testing.T) (addr string, closeFn func()) {
 			go handleSSHConn(conn, cfg)
 		}
 	}()
-	return ln.Addr().String(), func() { ln.Close(); <-done }
+	return ln.Addr().String(), gossh.FingerprintSHA256(signer.PublicKey()), auth, func() { ln.Close(); <-done }
 }
 
 var errPermissionDenied = &testErr{"permission denied"}
@@ -62,6 +66,7 @@ type testErr struct{ msg string }
 func (e *testErr) Error() string { return e.msg }
 
 func handleSSHConn(conn net.Conn, cfg *gossh.ServerConfig) {
+	defer conn.Close()
 	sconn, chans, reqs, err := gossh.NewServerConn(conn, cfg)
 	if err != nil {
 		return
@@ -118,13 +123,15 @@ func testServer(host string, port int, pass string) *store.Server {
 }
 
 func TestSFTPE2E(t *testing.T) {
-	root := t.TempDir()
-	addr, closeFn := fakeSSHServer(t)
+	root := filepath.ToSlash(t.TempDir())
+	addr, pin, _, closeFn := fakeSSHServer(t)
 	defer closeFn()
 	host, portStr, _ := net.SplitHostPort(addr)
 	port, _ := net.LookupPort("tcp", portStr)
 
-	fs, err := OpenFS(testServer(host, port, "secret"), "sftp")
+	sv := testServer(host, port, "secret")
+	sv.SSH.HostKey = pin
+	fs, err := OpenFS(sv, "sftp")
 	if err != nil {
 		t.Fatalf("open sftp: %v", err)
 	}
@@ -178,13 +185,52 @@ func TestSFTPE2E(t *testing.T) {
 }
 
 func TestSSHAuthFailure(t *testing.T) {
-	addr, closeFn := fakeSSHServer(t)
+	addr, pin, auth, closeFn := fakeSSHServer(t)
 	defer closeFn()
 	host, portStr, _ := net.SplitHostPort(addr)
 	port, _ := net.LookupPort("tcp", portStr)
-
-	if _, err := DialSSH(testServer(host, port, "wrongpass")); err == nil {
+	sv := testServer(host, port, "wrongpass")
+	sv.SSH.HostKey = pin
+	if _, err := DialSSH(sv); err == nil {
 		t.Fatal("expected auth failure")
+	}
+	if auth.Load() != 1 {
+		t.Fatal("trusted server did not reach authentication")
+	}
+}
+
+func TestSSHHostKeyBeforeCredentials(t *testing.T) {
+	addr, pin, auth, closeFn := fakeSSHServer(t)
+	defer closeFn()
+	host, portStr, _ := net.SplitHostPort(addr)
+	port, _ := net.LookupPort("tcp", portStr)
+	sv := testServer(host, port, "secret")
+	if _, err := DialSSH(sv); err == nil || !strings.Contains(err.Error(), pin) {
+		t.Fatalf("first contact must reject and show fingerprint: %v", err)
+	}
+	if auth.Load() != 0 {
+		t.Fatal("credentials sent before trust")
+	}
+	sv.SSH.HostKey = pin
+	cli, err := DialSSH(sv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.Close()
+	if auth.Load() != 1 {
+		t.Fatal("trusted server not authenticated")
+	}
+
+	changedAddr, changedPin, changedAuth, changedClose := fakeSSHServer(t)
+	defer changedClose()
+	host, portStr, _ = net.SplitHostPort(changedAddr)
+	port, _ = net.LookupPort("tcp", portStr)
+	sv.SSH.Host, sv.SSH.Port = host, port // same configured pin, different presented host key
+	if _, err := DialSSH(sv); err == nil || !strings.Contains(err.Error(), "指纹变更") || !strings.Contains(err.Error(), changedPin) {
+		t.Fatalf("changed key not rejected: %v", err)
+	}
+	if changedAuth.Load() != 0 {
+		t.Fatal("changed-key server received credentials")
 	}
 }
 
@@ -194,6 +240,7 @@ func TestPathUtils(t *testing.T) {
 		{"a//b///c", "/a/b/c"},
 		{"a/b/", "/a/b"},
 		{"/x/y", "/x/y"},
+		{`/x/a\b'"<tag>&`, `/x/a\b'"<tag>&`},
 	}
 	for _, c := range cases {
 		if got := CleanPath(c[0]); got != c[1] {

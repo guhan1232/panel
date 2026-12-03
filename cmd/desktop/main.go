@@ -41,8 +41,8 @@ func main() {
 	dataDir := store.DataDir()
 	_ = os.MkdirAll(dataDir, 0o700)
 
-	// 面板默认自签 10 年证书：放行证书错误（仅本进程生效，不影响系统浏览器）
-	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--ignore-certificate-errors")
+	// WebView2 使用正常的系统 CA 校验；自签证书须由用户通过可信流程安装 CA。
+	// 不设置全局忽略证书错误的浏览器参数，也不自动信任证书错误。
 
 	autotest := hasFlag("--autotest")
 	st := store.Load(dataDir)
@@ -80,6 +80,11 @@ func main() {
 
 	b := &bridge{w: w, st: st, mgrOrigin: mgrOrigin, dataDir: dataDir, autotest: autotest}
 	b.register()
+	sourceGuard, err := installSourceBridge(w, b.receive)
+	if err != nil {
+		log.Fatal("无法安装 WebView 宿主来源校验，拒绝启动：", err)
+	}
+	defer sourceGuard.close()
 
 	// 兼容性修复：新版 WebView2 运行时中 window.external 是只读宿主对象，
 	// go-webview2 内置 Bind stub（window.external.invoke）静默失效导致所有

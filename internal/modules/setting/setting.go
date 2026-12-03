@@ -5,8 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -27,8 +27,8 @@ import (
 	"gorm.io/gorm"
 
 	"cnb.cool/hanyuxin/panel/internal/archive"
-	"cnb.cool/hanyuxin/panel/internal/config"
 	"cnb.cool/hanyuxin/panel/internal/auth"
+	"cnb.cool/hanyuxin/panel/internal/config"
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/execx"
 	"cnb.cool/hanyuxin/panel/internal/modules/cert"
@@ -36,9 +36,10 @@ import (
 )
 
 type Module struct {
-	db   *gorm.DB
-	cfg  *config.Config
-	cert *cert.Module
+	db             *gorm.DB
+	cfg            *config.Config
+	cert           *cert.Module
+	restoreCommand func(string, time.Duration, string, ...string) (string, int, error)
 }
 
 func New(db *gorm.DB, cfg *config.Config, certMod *cert.Module) *Module {
@@ -51,6 +52,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/password", m.changePassword)
 	g.POST("/profile", m.changeUsername)
 	g.POST("/panel-restore", m.panelRestore)
+	g.GET("/panel-restore/status/:id", m.panelRestoreStatus)
 	g.POST("/panel-restore/rollback", m.panelRestoreRollback)
 	g.POST("/upgrade/check", m.upgradeCheck)
 	g.POST("/upgrade/apply", m.upgradeApply)
@@ -514,18 +516,29 @@ func (m *Module) packPanelData(ctx context.Context, items []string, out string) 
 				return fmt.Errorf("数据库快照失败: %w", err)
 			}
 		case "config":
-			if m.cfg.Path == "" {
-				continue
-			}
 			data, err := os.ReadFile(m.cfg.Path)
 			if err != nil {
-				continue
+				return err
 			}
-			_ = os.WriteFile(filepath.Join(stage, "config.yaml"), data, 0o600)
+			if err := os.WriteFile(filepath.Join(stage, "config.yaml"), data, 0o600); err != nil {
+				return err
+			}
 		case "certs":
 			src := filepath.Join(m.cfg.DataDir, "certs-managed")
+			dst := filepath.Join(stage, "certs-managed")
 			if _, err := os.Stat(src); err == nil {
-				_ = copyDirLocal(src, filepath.Join(stage, "certs-managed"))
+				if err := copyDirLocal(src, dst); err != nil {
+					return err
+				}
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+			// ZipAt 不写空目录；用保留标记表达合法的空证书集合。
+			if err := os.MkdirAll(dst, 0700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(dst, ".panel-backup"), nil, 0600); err != nil {
+				return err
 			}
 		}
 	}
@@ -559,32 +572,6 @@ func copyDirLocal(src, dst string) error {
 	})
 }
 
-// buildRestoreScript 生成脱离执行的恢复脚本（停服 → 替换 → 启动 → 清理）。
-func buildRestoreScript(workDir, restoreDir, cfgPath, dataDir, exeName string, items []string) string {
-	stop := "systemctl stop hanyuxin 2>/dev/null || pkill -f \"" + exeName + "\" 2>/dev/null || true"
-	start := "systemctl start hanyuxin 2>/dev/null || (cd \"" + workDir + "\" && nohup ./" + exeName + " -c config.yaml >> panel.log 2>&1 &)"
-	itemLines := ""
-	for _, it := range items {
-		switch it {
-		case "db":
-			itemLines += "cp -f \"" + restoreDir + "/check/panel.db\" \"" + workDir + "/data/panel.db\"\n"
-		case "config":
-			itemLines += "cp -f \"" + restoreDir + "/check/config.yaml\" \"" + cfgPath + "\"\n"
-		case "certs":
-			itemLines += "rm -rf \"" + dataDir + "/certs-managed\"\n" +
-				"cp -r \"" + restoreDir + "/check/certs-managed\" \"" + dataDir + "/certs-managed\"\n"
-		}
-	}
-	return "#!/bin/sh\n" +
-		"sleep 2\n" +
-		stop + "\n" +
-		"sleep 1\n" +
-		"cd \"" + workDir + "\"\n" +
-		itemLines +
-		start + "\n" +
-		"rm -rf \"" + restoreDir + "\"\n"
-}
-
 // panelRestore 导入备份包并恢复：multipart 上传 zip（panel.db / config.yaml / certs-managed/）。
 // items 指定恢复项（缺省全恢复）；恢复前自动留存当前数据为回滚点；由 setsid 脱离脚本执行替换与重启。
 func (m *Module) panelRestore(c *gin.Context) {
@@ -597,11 +584,18 @@ func (m *Module) panelRestore(c *gin.Context) {
 	if len(items) == 0 {
 		items = []string{"db", "config", "certs"}
 	}
-	restoreDir := filepath.Join(m.cfg.DataDir, "restore-pending")
-	if err := os.MkdirAll(restoreDir, 0o700); err != nil {
-		core.Err(c, 500, err.Error())
+	restoreDir, release, err := m.reserveRestore()
+	if err != nil {
+		core.Err(c, 409, err.Error())
 		return
 	}
+	owned := false
+	defer func() {
+		if !owned {
+			_ = os.RemoveAll(restoreDir)
+			release()
+		}
+	}()
 	zipPath := filepath.Join(restoreDir, "restore.zip")
 	if err := c.SaveUploadedFile(file, zipPath); err != nil {
 		core.Err(c, 500, "保存上传失败: "+err.Error())
@@ -615,15 +609,10 @@ func (m *Module) panelRestore(c *gin.Context) {
 		core.Err(c, 400, "备份包解析失败: "+err.Error())
 		return
 	}
-	itemFiles := map[string]string{"db": "panel.db", "config": "config.yaml", "certs": "certs-managed"}
-	for _, it := range items {
-		if _, err := os.Stat(filepath.Join(checkDir, itemFiles[it])); err != nil {
-			_ = os.RemoveAll(restoreDir)
-			core.Err(c, 400, "备份包中缺少 "+itemFiles[it]+" 项，无法恢复")
-			return
-		}
+	if err := validatePanelRestore(checkDir, items, m.cfg); err != nil {
+		core.Err(c, 400, err.Error())
+		return
 	}
-	defer os.RemoveAll(checkDir)
 
 	// 回滚点：当前数据打包留存
 	rollbackZip, err := m.makeRollback(c, items)
@@ -632,17 +621,13 @@ func (m *Module) panelRestore(c *gin.Context) {
 		return
 	}
 
-	exe, _ := os.Executable()
-	workDir := filepath.Dir(exe)
-	exeName := filepath.Base(exe)
-	script := buildRestoreScript(workDir, restoreDir, m.cfg.Path, m.cfg.DataDir, exeName, items)
-	if err := os.WriteFile(filepath.Join(restoreDir, "restore.sh"), []byte(script), 0o700); err != nil {
+	if err := m.launchRestore(restoreDir, items); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
+	owned = true // 脱离任务拥有 check/，HTTP 返回不得清理。
 	slog.Info("面板恢复任务已受理", "items", strings.Join(items, ","), "rollback", filepath.Base(rollbackZip))
-	_, _, _ = execx.RunShell("setting:restore", 15*time.Second, "setsid nohup sh "+shQuote(filepath.Join(restoreDir, "restore.sh"))+" >/dev/null 2>&1 &")
-	core.OK(c, gin.H{"ok": true, "message": "恢复任务已执行：面板将在数秒内重启，恢复前数据已留存为回滚点", "rollback": filepath.Base(rollbackZip)})
+	core.OK(c, gin.H{"status": "accepted", "task": filepath.Base(restoreDir), "message": "恢复已受理，尚未完成；请查询任务状态", "rollback": filepath.Base(rollbackZip)})
 }
 
 // makeRollback 把当前面板数据打包为回滚点 zip（复用 packPanelData，条目名干净）。
@@ -672,26 +657,20 @@ func (m *Module) panelRestoreRollback(c *gin.Context) {
 			latest = e
 		}
 	}
-	restoreDir := filepath.Join(m.cfg.DataDir, "restore-pending")
-	_ = os.MkdirAll(restoreDir, 0o700)
-	zipPath := filepath.Join(restoreDir, "restore.zip")
-	in, err := os.Open(filepath.Join(bakDir, latest.Name()))
+	restoreDir, release, err := m.reserveRestore()
 	if err != nil {
-		core.Err(c, 500, err.Error())
+		core.Err(c, 409, err.Error())
 		return
 	}
-	out, err := os.Create(zipPath)
-	if err != nil {
-		in.Close()
-		core.Err(c, 500, err.Error())
-		return
-	}
-	_, _ = io.Copy(out, in)
-	in.Close()
-	out.Close()
+	owned := false
+	defer func() {
+		if !owned {
+			_ = os.RemoveAll(restoreDir)
+			release()
+		}
+	}()
 	checkDir := filepath.Join(restoreDir, "check")
-	_ = os.RemoveAll(checkDir)
-	if err := archive.UnZip(zipPath, checkDir); err != nil {
+	if err := archive.UnZip(filepath.Join(bakDir, latest.Name()), checkDir); err != nil {
 		core.Err(c, 400, "回滚点解析失败: "+err.Error())
 		return
 	}
@@ -703,23 +682,23 @@ func (m *Module) panelRestoreRollback(c *gin.Context) {
 			items = append(items, it)
 		}
 	}
-	if len(items) == 0 {
-		items = []string{"db", "config", "certs"}
+	if err := validatePanelRestore(checkDir, items, m.cfg); err != nil {
+		core.Err(c, 400, err.Error())
+		return
 	}
-	exe, _ := os.Executable()
-	workDir := filepath.Dir(exe)
-	exeName := filepath.Base(exe)
-	script := buildRestoreScript(workDir, restoreDir, m.cfg.Path, m.cfg.DataDir, exeName, items)
-	_ = os.WriteFile(filepath.Join(restoreDir, "restore.sh"), []byte(script), 0o700)
-	_, _, _ = execx.RunShell("setting:rollback", 15*time.Second, "setsid nohup sh "+shQuote(filepath.Join(restoreDir, "restore.sh"))+" >/dev/null 2>&1 &")
-	core.OK(c, gin.H{"ok": true, "message": "回滚任务已执行（使用 " + latest.Name() + "），面板将重启"})
+	if err := m.launchRestore(restoreDir, items); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	owned = true
+	core.OK(c, gin.H{"status": "accepted", "task": filepath.Base(restoreDir), "message": "回滚已受理（使用 " + latest.Name() + "），尚未完成"})
 }
 
 // ---- 面板在线自升级：产物走 CNB Release 附件（不受 git raw 100MiB 限制）----
 
 type upgradeArchEntry struct {
-	URL      string   `json:"url"`             // 主下载地址（旧字段，保持兼容）
-	URLs     []string `json:"urls,omitempty"`  // 备用地址列表（主地址失败依次回退）
+	URL      string   `json:"url"`            // 主下载地址（旧字段，保持兼容）
+	URLs     []string `json:"urls,omitempty"` // 备用地址列表（主地址失败依次回退）
 	SHA256   string   `json:"sha256"`
 	Encoding string   `json:"encoding,omitempty"` // "" | gzip（gzip 时下载内容自动解压后校验/安装）
 }

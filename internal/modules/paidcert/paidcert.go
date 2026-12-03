@@ -5,17 +5,21 @@
 package paidcert
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -47,28 +51,32 @@ type xinsslCfg struct {
 // PaidOrder 本地订单跟踪表（上游订单的本地镜像，状态经「同步」刷新）。
 type PaidOrder struct {
 	ID          uint      `gorm:"primaryKey" json:"id"`
-	OrderID     string    `gorm:"size:64;uniqueIndex" json:"order_id"`  // XinSSL 证书编号（如 PCxxxx）
+	OrderID     string    `gorm:"size:64;uniqueIndex" json:"order_id"` // XinSSL 证书编号（如 PCxxxx）
 	ProductID   int       `json:"product_id"`
 	ProductName string    `gorm:"size:128" json:"product_name"`
 	Brand       string    `gorm:"size:64" json:"brand"`
-	AuditType   string    `gorm:"size:16" json:"audit_type"`            // DV | OV | EV
-	Domains     string    `gorm:"size:1024" json:"domains"`             // JSON 数组
+	AuditType   string    `gorm:"size:16" json:"audit_type"` // DV | OV | EV
+	Domains     string    `gorm:"size:1024" json:"domains"`  // JSON 数组
 	Months      int       `json:"months"`
-	Validate    string    `gorm:"size:16" json:"validate"`              // dns | file | email
-	Status      string    `gorm:"size:32" json:"status"`                // 上游状态（pending/issued/...）
-	Amount      string    `gorm:"size:32" json:"amount"`                // 实际扣费金额（尽力提取）
-	CertDir     string    `gorm:"size:256" json:"cert_dir"`             // 导入托管证书库后的目录
-	Challenge   string    `gorm:"type:text" json:"-"`                   // 最近一次验证挑战快照（JSON）
+	Validate    string    `gorm:"size:16" json:"validate"`  // dns | file | email
+	Status      string    `gorm:"size:32" json:"status"`    // 上游状态（pending/issued/...）
+	Amount      string    `gorm:"size:32" json:"amount"`    // 实际扣费金额（尽力提取）
+	CertDir     string    `gorm:"size:256" json:"cert_dir"` // 导入托管证书库后的目录
+	Challenge   string    `gorm:"type:text" json:"-"`       // 最近一次验证挑战快照（JSON）
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func (PaidOrder) TableName() string { return "paid_cert_orders" }
 
+type certImporter interface {
+	ImportCert(certPEM, keyPEM []byte, source string) (*certm.ImportResult, error)
+}
+
 type Module struct {
 	db      *gorm.DB
 	dataDir string
-	cert    *certm.Module
+	cert    certImporter
 }
 
 func New(db *gorm.DB, dataDir string, certMod *certm.Module) *Module {
@@ -368,15 +376,15 @@ func (m *Module) removeOrder(c *gin.Context) {
 }
 
 type createOrderReq struct {
-	ProductID int             `json:"product_id" binding:"required"`
-	ProductName string        `json:"product_name"`
-	Brand     string          `json:"brand"`
-	AuditType string          `json:"audit_type"`
-	Domains   []string        `json:"domains" binding:"required"`
-	Validate  string          `json:"validate" binding:"required"`
-	Months    int             `json:"months"`
-	EmailSuffix string        `json:"email_suffix"`
-	Extra     map[string]any  `json:"extra"` // OV/EV 联系人与公司信息等字段透传
+	ProductID   int            `json:"product_id" binding:"required"`
+	ProductName string         `json:"product_name"`
+	Brand       string         `json:"brand"`
+	AuditType   string         `json:"audit_type"`
+	Domains     []string       `json:"domains" binding:"required"`
+	Validate    string         `json:"validate" binding:"required"`
+	Months      int            `json:"months"`
+	EmailSuffix string         `json:"email_suffix"`
+	Extra       map[string]any `json:"extra"` // OV/EV 联系人与公司信息等字段透传
 }
 
 func (m *Module) createOrder(c *gin.Context) {
@@ -707,7 +715,10 @@ func (m *Module) doImport(cl *xinssl.Client, row *PaidOrder) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s", apiErrMsg(err))
 	}
-	certPEM, keyPEM := extractPEMBundle(data)
+	certPEM, keyPEM, err := extractPEMBundle(data)
+	if err != nil {
+		return "", fmt.Errorf("上游证书 PEM 损坏: %w", err)
+	}
 	if certPEM == "" {
 		return "", fmt.Errorf("上游响应中未找到证书 PEM")
 	}
@@ -869,19 +880,30 @@ func atoi64(s string) (int64, int) {
 
 // extractPEMBundle 从上游证书响应的任意结构中提取证书链与私钥 PEM：
 // 兼容 map（常见键 cert/certificate/fullchain/private_key/key 等）、纯 PEM 字符串、嵌套结构。
-func extractPEMBundle(v any) (certPEM, keyPEM string) {
+func extractPEMBundle(v any) (certPEM, keyPEM string, err error) {
 	var texts []string
 	collectTexts(v, &texts, 0)
+	seenCerts := map[string]bool{}
 	for _, t := range texts {
-		c, k := splitPEMBundle(t)
-		if c != "" && certPEM == "" {
-			certPEM = c
+		c, k, err := splitPEMBundle(t)
+		if err != nil {
+			return "", "", err
+		}
+		// 上游可能把叶子、链分开，也可能同时返回 cert 和 fullchain。
+		for rest := []byte(c); len(rest) > 0; {
+			block, remaining := pem.Decode(rest)
+			encoded := string(pem.EncodeToMemory(block))
+			if !seenCerts[encoded] {
+				certPEM += encoded
+				seenCerts[encoded] = true
+			}
+			rest = remaining
 		}
 		if k != "" && keyPEM == "" {
 			keyPEM = k
 		}
 	}
-	return certPEM, keyPEM
+	return certPEM, keyPEM, nil
 }
 
 func collectTexts(v any, out *[]string, depth int) {
@@ -894,13 +916,22 @@ func collectTexts(v any, out *[]string, depth int) {
 			*out = append(*out, t)
 		}
 	case map[string]any:
-		// 常见键优先
-		for _, k := range []string{"cert", "certificate", "cert_pem", "fullchain", "fullchain_pem", "pem",
+		// 完整链优先，确定性遍历，避免 map 顺序随机及同字段重复收集。
+		seen := map[string]bool{}
+		for _, k := range []string{"fullchain", "fullchain_pem", "cert", "certificate", "cert_pem", "chain", "ca_bundle", "pem",
 			"key", "private_key", "key_pem", "privkey", "privkey_pem"} {
 			collectTexts(t[k], out, depth+1)
+			seen[k] = true
 		}
-		for _, vv := range t {
-			collectTexts(vv, out, depth+1)
+		var keys []string
+		for k := range t {
+			if !seen[k] {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			collectTexts(t[k], out, depth+1)
 		}
 	case []any:
 		for _, vv := range t {
@@ -910,34 +941,52 @@ func collectTexts(v any, out *[]string, depth int) {
 }
 
 // splitPEMBundle 把含混合 PEM 块的文本拆分为证书链与私钥（保持原顺序拼接证书）。
-func splitPEMBundle(s string) (certPEM, keyPEM string) {
-	var certs []string
-	rest := s
-	for {
-		i := strings.Index(rest, "-----BEGIN ")
-		if i < 0 {
-			break
+func splitPEMBundle(s string) (certPEM, keyPEM string, err error) {
+	rest := bytes.TrimSpace([]byte(s))
+	begin := []byte("-----BEGIN ")
+	for len(rest) > 0 {
+		if !bytes.HasPrefix(rest, begin) {
+			return "", "", fmt.Errorf("PEM 块外存在无效内容")
 		}
-		j := strings.Index(rest[i:], "-----END ")
-		if j < 0 {
-			break
+		// pem.Decode 会跳过损坏块寻找下一个有效块，因此一次只给它一个候选块。
+		end := len(rest)
+		if next := bytes.Index(rest[len(begin):], begin); next >= 0 {
+			end = len(begin) + next
 		}
-		end := strings.Index(rest[i+j:], "-----")
-		if end < 0 {
-			break
+		block, trailing := pem.Decode(rest[:end])
+		if block == nil || len(bytes.TrimSpace(trailing)) != 0 {
+			return "", "", fmt.Errorf("PEM 块不完整或编码无效")
 		}
-		block := rest[i : i+j+end+5]
-		if strings.Contains(block, "PRIVATE KEY") {
-			if keyPEM == "" {
-				keyPEM = strings.TrimSpace(block) + "\n"
+		encoded := string(pem.EncodeToMemory(block))
+		switch block.Type {
+		case "CERTIFICATE":
+			if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+				return "", "", fmt.Errorf("证书解析失败: %w", err)
 			}
-		} else if strings.Contains(block, "CERTIFICATE") {
-			certs = append(certs, strings.TrimSpace(block))
+			certPEM += encoded
+		case "RSA PRIVATE KEY", "EC PRIVATE KEY", "PRIVATE KEY":
+			var err error
+			switch block.Type {
+			case "RSA PRIVATE KEY":
+				_, err = x509.ParsePKCS1PrivateKey(block.Bytes)
+			case "EC PRIVATE KEY":
+				_, err = x509.ParseECPrivateKey(block.Bytes)
+			case "PRIVATE KEY":
+				_, err = x509.ParsePKCS8PrivateKey(block.Bytes)
+			}
+			if err != nil {
+				return "", "", fmt.Errorf("私钥解析失败 (%s): %w", block.Type, err)
+			}
+			if keyPEM == "" {
+				keyPEM = encoded
+			}
+		default:
+			if strings.Contains(block.Type, "PRIVATE KEY") {
+				return "", "", fmt.Errorf("不支持的私钥类型: %s", block.Type)
+			}
+			// 公钥、CSR 等其它完整 PEM 块不作为证书或私钥导入。
 		}
-		rest = rest[i+j+end+5:]
+		rest = bytes.TrimSpace(rest[end:])
 	}
-	if len(certs) > 0 {
-		certPEM = strings.Join(certs, "\n") + "\n"
-	}
-	return certPEM, keyPEM
+	return certPEM, keyPEM, nil
 }

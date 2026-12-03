@@ -27,13 +27,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, useAttrs, useSlots, type VNode } from 'vue'
+import { computed, ref, useAttrs, useSlots, watch, type VNode } from 'vue'
 import WmEmptyState from './WmEmptyState.vue'
 
 defineOptions({ inheritAttrs: false })
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
+    data?: any[]
+    dataSource?: any[]
+    rowKey?: string | ((record: any, index: number) => string | number)
     compact?: boolean
     emptyTitle?: string
     emptyDescription?: string
@@ -101,10 +104,14 @@ const columns = computed(() =>
 )
 
 const rawRows = computed<any[]>(() => {
-  const d = attrs['data-source'] ?? attrs.data ?? []
+  const d = props.dataSource ?? props.data ?? []
   return Array.isArray(d) ? d : []
 })
-const rows = computed(() => rawRows.value.map((r: any, i: number) => ({ ...r, __wmKey: r?.id ?? r?.key ?? i })))
+const rows = computed(() => rawRows.value.map((r: any, i: number) => ({
+  ...r,
+  __wmKey: typeof props.rowKey === 'function' ? props.rowKey(r, i)
+    : props.rowKey ? r[props.rowKey] : r?.path ?? r?.id ?? r?.key ?? i
+})))
 const rowKey = (record: any) => record.__wmKey
 
 const tableSize = computed<'small' | 'middle' | 'large'>(() =>
@@ -119,6 +126,23 @@ const scroll = computed(() => {
 
 const hasSelection = computed(() => columnNodes.value.some((n) => (n.props || {}).type === 'selection'))
 const selectedKeys = ref<Array<string | number>>([])
+function emitSelection(selectedRows: any[]) {
+  const handler = attrs.onSelectionChange
+  if (typeof handler === 'function') handler(selectedRows)
+}
+function clearSelection() {
+  selectedKeys.value = []
+  emitSelection([])
+}
+defineExpose({ clearSelection })
+
+// 数据替换后只保留仍存在的稳定键，并同步父组件的行对象。
+watch(rows, (current) => {
+  if (!selectedKeys.value.length) return
+  const selected = current.filter(r => selectedKeys.value.includes(rowKey(r)))
+  selectedKeys.value = selected.map(rowKey)
+  emitSelection(selected)
+}, { flush: 'sync' })
 const rowSelection = computed(() =>
   hasSelection.value
     ? {
@@ -126,8 +150,7 @@ const rowSelection = computed(() =>
         selectedRowKeys: selectedKeys.value,
         onChange: (keys: Array<string | number>, selectedRows: any[]) => {
           selectedKeys.value = keys
-          const handler = attrs.onSelectionChange
-          if (typeof handler === 'function') handler(selectedRows)
+          emitSelection(selectedRows)
         }
       }
     : undefined

@@ -1,33 +1,41 @@
-# CNB 流水线：
-# 1) main push：后端 vet/test/build + 前端构建（质量门）
-# 2) $ tag_push（panel-v* tag）：单 stage 全流程
-#    -> 构建两架构服务端二进制（ldflags 注入版本）
-#    -> 产物发布到 CNB Release 附件（主域名 /-/releases/download/{tag}/{file} 匿名 302 可下载，
-#       不受 git raw 单文件 100MiB 限制；DNS SDK 引入后 amd64 ~104MiB）
-#    -> upgrade-manifest.json 回写 main/release/（小文件 raw 不受限），老版本面板默认清单地址保持可用
-#    -> 清理旧面板 Release：只保留最新 KEEP_RELEASES 个（仅匹配 panel-v*，不动 app-release 等 APP 产物）
+# main 与 panel tag 使用相同质量门：发布回归 + go vet/test/build + 前端干净重建/嵌入产物 SHA256 比对。
+# 发布协议见 scripts/panel-release.mjs：Git ref CAS 锁（不超时抢占），版本单调，附件全量验算，
+# main + 锁原子 CAS 回写后才提升 latest、清理严格旧版本。仅保留最新 1 个面板 Release，APP 不动。
+# 已有旧 tag 的流水线文件不会被此改动追溯替换：上线前必须停止旧发布任务，旧 tag 重跑须使用此新版配置。
 main:
   push:
-    - name: backend-test
+    - name: quality-gate
       runner:
         cpus: 4
       docker:
         image: golang:1.26.11
       stages:
-        - name: vet
-          script: go vet ./...
-        - name: test
-          script: go test ./...
-        - name: build
-          script: CGO_ENABLED=0 go build ./...
-    - name: frontend-build
-      runner:
-        cpus: 4
-      docker:
-        image: node:22-alpine
-      stages:
-        - name: build
-          script: cd web && npm ci --no-audit --no-fund && npm run build
+        - name: node-runtime
+          # 官方 Node 22.23.5 固定版本及 SHA256；来源：
+          # https://nodejs.org/dist/v22.23.5/SHASUMS256.txt （2026-12-03 核对）
+          # Go Debian 镜像自带 curl/tar/xz/git；缺少工具或摘要不符均直接失败。
+          script: &node-runtime |
+            set -eu
+            case "$(uname -m)" in
+              x86_64) NODE_ARCH=x64; NODE_SHA=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8 ;;
+              aarch64) NODE_ARCH=arm64; NODE_SHA=2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09 ;;
+              *) echo "unsupported Node runner architecture"; exit 1 ;;
+            esac
+            NODE_TMP=$(mktemp -d)
+            trap 'rm -rf "$NODE_TMP"' EXIT
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-$NODE_ARCH.tar.xz" -o "$NODE_TMP/node.tar.xz"
+            printf '%s  %s\n' "$NODE_SHA" "$NODE_TMP/node.tar.xz" | sha256sum -c -
+            tar -xJf "$NODE_TMP/node.tar.xz" -C /usr/local --strip-components=1
+            node --version
+            npm --version
+            go version
+        - name: regression-and-build
+          script: |
+            set -eu
+            cd "$CNB_BUILD_WORKSPACE"
+            cd "$(git rev-parse --show-toplevel)"
+            node scripts/ci-gate.mjs all
 
 $:
   tag_push:
@@ -37,122 +45,14 @@ $:
       docker:
         image: golang:1.26.11
       stages:
-        - name: build-and-publish
+        - name: node-runtime
+          script: *node-runtime
+        - name: gate-build-and-publish
           script: |
-            set -e
-            VER=$(echo "$CNB_BRANCH" | sed -n 's/^panel-v//p')
-            if [ -z "$VER" ]; then echo "skip: not panel-v* tag"; exit 0; fi
-            TAG="$CNB_BRANCH"
-            echo "version: $VER"
+            set -eu
+            case "$CNB_BRANCH" in panel-v*) ;; *) echo "skip: not panel-v* tag"; exit 0 ;; esac
             cd "$CNB_BUILD_WORKSPACE"
-            REPO=$(find "$(pwd)" -maxdepth 3 -name go.mod | head -1 | xargs dirname)
-            echo "repo: $REPO"
-            cd "$REPO"
-
-            # ---- 构建两架构 ----
-            LDFLAGS="-s -w -X cnb.cool/hanyuxin/panel/internal/core.Version=$VER"
-            mkdir -p dist
-            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/hanyuxin-linux-amd64 ./cmd/server
-            GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/hanyuxin-linux-arm64 ./cmd/server
-            A64=$(sha256sum dist/hanyuxin-linux-amd64 | awk '{print $1}')
-            ARM=$(sha256sum dist/hanyuxin-linux-arm64 | awk '{print $1}')
-            # 清单：二进制走 Release 附件下载地址（urls 数组供 0.42.16+ 面板多地址回退）
-            printf '{
-              "version": "%s",
-              "notes": "%s",
-              "arch": {
-                "amd64": { "url": "https://cnb.cool/%s/-/releases/download/%s/hanyuxin-linux-amd64", "sha256": "%s", "encoding": "" },
-                "arm64": { "url": "https://cnb.cool/%s/-/releases/download/%s/hanyuxin-linux-arm64", "sha256": "%s", "encoding": "" }
-              }
-            }
-            ' "$VER" "hanyuxin-panel $VER (CNB cloud build)" "$CNB_REPO_SLUG" "$TAG" "$A64" "$CNB_REPO_SLUG" "$TAG" "$ARM" > dist/upgrade-manifest.json
-            cat dist/upgrade-manifest.json
-
-            # ---- 发布到 CNB Release 附件 ----
-            API="https://api.cnb.cool"
-            SLUG="$CNB_REPO_SLUG"
-            # 1) release 不存在则创建（提取链末尾 grep 可能无匹配，必须 || true 兜底，
-            #    否则 set -e 会在 404 分支直接终止脚本）
-            REL_ID=$(curl -s -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" \
-              "$API/$SLUG/-/releases/tags/$TAG" | grep -oE '"id": *"?[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
-            if [ -z "$REL_ID" ]; then
-              echo "creating release $TAG"
-              curl -s -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" -H "Content-Type: application/json" \
-                "$API/$SLUG/-/releases" \
-                -d "{\"tag_name\":\"$TAG\",\"name\":\"hanyuxin-panel $VER\",\"body\":\"hanyuxin-panel $VER (CNB cloud build)\",\"draft\":false,\"prerelease\":false,\"make_latest\":\"true\"}" \
-                -o /tmp/rel.json
-              echo "create resp: $(head -c 400 /tmp/rel.json)"
-              REL_ID=$(grep -oE '"id": *"?[0-9]+' /tmp/rel.json | head -1 | grep -oE '[0-9]+' || true)
-              if [ -z "$REL_ID" ]; then
-                sleep 2
-                REL_ID=$(curl -s -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" \
-                  "$API/$SLUG/-/releases/tags/$TAG" | grep -oE '"id": *"?[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
-              fi
-            fi
-            if [ -z "$REL_ID" ]; then echo "ERROR: cannot resolve release id"; cat /tmp/rel.json 2>/dev/null; exit 1; fi
-            echo "release id: $REL_ID"
-
-            # 2) 逐文件上传附件：预签名上传地址 -> PUT -> 确认（ttl=0 永久）
-            for F in dist/hanyuxin-linux-amd64 dist/hanyuxin-linux-arm64 dist/upgrade-manifest.json; do
-              NAME=$(basename "$F")
-              SZ=$(stat -c%s "$F")
-              curl -s -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" -H "Content-Type: application/json" \
-                "$API/$SLUG/-/releases/$REL_ID/asset-upload-url" \
-                -d "{\"asset_name\":\"$NAME\",\"size\":$SZ,\"overwrite\":true,\"ttl\":0}" > /tmp/up.json
-              UURL=$(sed 's/\\u0026/\&/g; s/\\\//\//g' /tmp/up.json | grep -oE '"upload_url":"[^"]+"' | head -1 | sed 's/^"upload_url":"//; s/"$//')
-              VURL=$(sed 's/\\u0026/\&/g; s/\\\//\//g' /tmp/up.json | grep -oE '"verify_url":"[^"]+"' | head -1 | sed 's/^"verify_url":"//; s/"$//')
-              if [ -z "$UURL" ]; then echo "ERROR: no upload_url for $NAME"; cat /tmp/up.json; exit 1; fi
-              CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT --upload-file "$F" "$UURL")
-              case "$CODE" in 200|201|204) ;; *) echo "ERROR: PUT $NAME HTTP $CODE"; exit 1;; esac
-              if [ -n "$VURL" ]; then
-                curl -s -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$VURL" -o /dev/null -w "confirm $NAME: %{http_code}\n"
-              fi
-              echo "asset uploaded: $NAME ($SZ bytes)"
-            done
-
-            # 3) 匿名下载自检（Range GET，200/206/302 均视为可用）
-            for F in hanyuxin-linux-amd64 hanyuxin-linux-arm64 upgrade-manifest.json; do
-              CODE=$(curl -s -o /dev/null -w "%{http_code}" -r 0-0 "https://cnb.cool/$SLUG/-/releases/download/$TAG/$F")
-              echo "check $F: HTTP $CODE"
-              case "$CODE" in 200|206|302) ;; *) echo "ERROR: $F not downloadable anonymously"; exit 1;; esac
-            done
-
-            # ---- upgrade-manifest.json 回写 main/release/（小文件 raw 不受限，老版本面板清单地址兼容）----
-            git config user.email "git@hanyuxin.cn"
-            git config user.name "hanyuxin"
-            git remote set-url origin "https://cnb:$CNB_TOKEN@cnb.cool/$CNB_REPO_SLUG.git"
-            git fetch origin main
-            git checkout -B main origin/main
-            mkdir -p release
-            cp dist/upgrade-manifest.json release/
-            # 大文件二进制不再入库 git（历史已占用，仅移除跟踪）
-            git rm -r --cached --ignore-unmatch release/hanyuxin-linux-* > /dev/null 2>&1 || true
-            git add release/
-            git commit -m "release: panel v$VER (CNB Release build)" || { echo "no manifest changes"; exit 0; }
-            git push origin main
-            echo "panel v$VER published: Release assets + manifest on main/release/"
-
-            # ---- 清理旧面板 Release：只保留本次发布的 $TAG，其余 panel-v* 全删；APP 的 app-release 等不受影响 ----
-            # 发布与自检均成功后才清理；清理失败不阻断发布（|| true 兜底）
-            echo "cleanup: keep panel release $TAG, delete other panel-v*"
-            curl -s -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" \
-              "$API/$SLUG/-/releases?page=1&page-size=100" > /tmp/rel-list.json || true
-            # 只匹配 release 对象（"id" 紧邻 "tag_name"），asset 的 id 后跟 path 不会误命中；
-            # 提取 id|tag_name，仅留 panel-v*。用本次 TAG 作保留判定，不依赖 API 排序
-            grep -oE '"id":"[0-9]+","tag_name":"[^"]+"' /tmp/rel-list.json 2>/dev/null \
-              | sed -E 's/"id":"([0-9]+)","tag_name":"([^"]+)"/\1|\2/' \
-              | grep -E '\|panel-v' > /tmp/panel-rels.txt || true
-            TOTAL=$(wc -l < /tmp/panel-rels.txt 2>/dev/null || echo 0)
-            echo "panel releases found: $TOTAL"
-            # 安全闸：列表中必须能找到本次发布的 TAG，否则不删任何东西（防 API 异常误删）
-            if grep -qF "|$TAG" /tmp/panel-rels.txt; then
-              grep -vF "|$TAG" /tmp/panel-rels.txt | while IFS='|' read -r RID RTAG; do
-                [ -z "$RID" ] && continue
-                echo "deleting old panel release: $RTAG (id=$RID)"
-                curl -s -X DELETE -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" \
-                  "$API/$SLUG/-/releases/$RID" -o /dev/null -w "  delete $RTAG: HTTP %{http_code}\n" || true
-              done
-            else
-              echo "cleanup skip: current tag $TAG not found in list"
-            fi
-            echo "cleanup done"
+            cd "$(git rev-parse --show-toplevel)"
+            # 必须通过全部门禁才构建发布二进制/获取发布锁；typecheck/test 可选，build/产物比对不可选。
+            node scripts/ci-gate.mjs all
+            node scripts/panel-release.mjs publish

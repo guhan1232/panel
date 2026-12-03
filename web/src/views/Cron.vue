@@ -72,10 +72,12 @@
           <a-form-item v-if="form.type === 'shell'" label="执行位置">
             <a-select v-model:value="form.node_id" style="width: 100%">
               <a-select-option :value="0">本机（面板所在服务器）</a-select-option>
-              <a-select-option v-for="nd in nodes" :key="nd.id" :value="nd.id">{{ nd.name }}（远程）</a-select-option>
+              <a-select-option v-if="form.node_id && !nodes.some(nd => nd.id === form.node_id)" :value="form.node_id" disabled>原节点 #{{ form.node_id }}（待验证或已失效）</a-select-option>
+              <a-select-option v-for="nd in nodes" :key="nd.id" :value="nd.id">{{ nd.name }}（远程{{ nd.online ? '' : '，离线' }}）</a-select-option>
             </a-select>
             <div class="hint">远程执行经 Agent 通道下发；离线节点任务会执行失败。</div>
           </a-form-item>
+          <WmNotice v-if="nodeIssue" tone="warning">{{ nodeIssue }} 请刷新节点或明确选择执行位置，不会自动改为本机。<a-button type="link" size="small" @click="loadNodes">刷新节点</a-button></WmNotice>
           <a-form-item v-if="form.type === 'shell'" label="脚本内容">
             <a-textarea v-model:value="form.command"  :rows="8" placeholder="bash 命令，如：&#10;tar -czf /tmp/backup.tar.gz /data" />
           </a-form-item>
@@ -125,7 +127,7 @@
       </a-form>
       <template #footer>
         <a-button @click="dlg = false">取消</a-button>
-        <a-button type="primary" :loading="saving" @click="save">保存</a-button>
+        <a-button type="primary" :loading="saving" :disabled="!!nodeIssue" @click="save">保存</a-button>
       </template>
     </a-drawer>
 
@@ -191,13 +193,28 @@ const enabledCount = computed(() => tasks.value.filter((t: any) => t.enabled).le
 const emptyForm = () => ({ id: 0, name: '', type: 'shell', spec: '*/5 * * * *', command: '', source: '', keep: 1, url: '', db_engine: 'mysql', db_name: '', pattern: '', size_mb: 50, keep_days: 30, prune_mode: 'images', keep_minutes: 1440, timeout_sec: 0, concurrent: false, notify_fail: 0, node_id: 0 })
 const form = reactive(emptyForm())
 const nodes = ref<any[]>([])
+const nodesLoaded = ref(false)
+const nodesLoading = ref(false)
+const nodeIssue = computed(() => {
+  if (!form.node_id) return ''
+  if (nodesLoading.value) return '正在验证原执行节点。'
+  if (!nodesLoaded.value) return '节点列表读取失败，无法确认原执行节点。'
+  if (!nodes.value.some(nd => nd.id === form.node_id)) return `原执行节点 #${form.node_id} 已失效。`
+  return ''
+})
 
 async function loadNodes() {
+  if (nodesLoading.value) return
+  nodesLoading.value = true
   try {
     const list: any[] = (await api.get('/nodes')) as any
     nodes.value = list.map((x: any) => ({ id: x.node.id, name: x.node.name, online: x.online }))
+    nodesLoaded.value = true
   } catch {
     nodes.value = []
+    nodesLoaded.value = false
+  } finally {
+    nodesLoading.value = false
   }
 }
 
@@ -218,8 +235,9 @@ function openCreate() {
 }
 
 function openEdit(row: any) {
+  loadNodes()
   Object.assign(form, emptyForm(), {
-    id: row.id, name: row.name, type: row.type, spec: row.spec, command: row.command,
+    id: row.id, name: row.name, type: row.type, spec: row.spec, command: row.command, node_id: row.node_id ?? 0,
     timeout_sec: row.timeout_sec, concurrent: row.concurrent, notify_fail: row.notify_fail
   })
   try {
@@ -252,6 +270,8 @@ function payload() {
 }
 
 async function save() {
+  if (saving.value) return
+  if (nodeIssue.value) { ElMessage.warning(nodeIssue.value); return }
   saving.value = true
   try {
     if (form.id) await api.put(`/tasks/${form.id}`, payload())

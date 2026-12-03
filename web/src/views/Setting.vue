@@ -128,7 +128,7 @@
         <div v-if="faSecret">
           <p class="wm-text-muted">用寒语馨面板 APP「扫码绑定」扫描以下二维码（APP 即验证器，动态码在 APP 内查看）；也可手动录入密钥到其他验证器后输入动态码确认：</p>
           <p class="wm-mono"><b>{{ faSecret }}</b></p>
-          <QrcodeVue :value="faURL" :size="170" level="M" render-as="svg" style="background:#fff;padding:8px;border-radius:8px" />
+          <QrcodeVue :value="faURL" :width="170" error-correction-level="M" style="background:#fff;padding:8px;border-radius:8px" />
           <p class="hint wm-mono">{{ faURL }}</p>
           <a-input v-model:value="faCode" placeholder="6 位动态码" style="width: 220px" />
           <a-button type="primary" size="small" :loading="faSaving" @click="confirm2fa">确认启用</a-button>
@@ -590,7 +590,7 @@
     <a-modal v-model:open="restoreDlg" title="导入备份包恢复面板" ok-text="开始恢复" cancel-text="取消" :confirm-loading="restoring" @ok="doRestore" width="520px">
       <a-form layout="vertical">
         <a-form-item label="备份包（zip）" required>
-          <input type="file" accept=".zip" @change="e => restoreFile = e.target?.files?.[0] || null" />
+          <input type="file" accept=".zip" @change="onRestoreFile" />
         </a-form-item>
         <a-form-item label="恢复项">
           <a-checkbox-group v-model:value="restoreItems" :options="[{ label: '数据库（账号/设置/站点等）', value: 'db' }, { label: '配置（端口/入口/TLS）', value: 'config' }, { label: '托管证书', value: 'certs' }]" />
@@ -990,9 +990,15 @@ async function disable2fa() {
 
 async function checkUpgrade() {
   // 升级检查会发起外部请求（拉取清单），按审查要求改 POST（viewer 已被非 GET 拦截）
-  upInfo.value = (await api.post('/setting/upgrade/check', {})) as any
+  upChecking.value = true
+  try {
+    upInfo.value = (await api.post('/setting/upgrade/check', {})) as any
+  } finally {
+    upChecking.value = false
+  }
 }
 
+const upChecking = ref(false)
 const upgrading = ref(false)
 let settingAlive = true // N23：升级等待轮询不随卸载停止的修复
 onBeforeUnmount(() => {
@@ -1035,6 +1041,10 @@ async function applyUpgrade() {
 const restoreDlg = ref(false)
 const restoring = ref(false)
 const restoreFile = ref<File | null>(null)
+
+function onRestoreFile(e: Event) {
+  restoreFile.value = (e.target as HTMLInputElement)?.files?.[0] || null
+}
 const restoreItems = ref<string[]>(['db', 'config', 'certs'])
 const rollbackBusy = ref(false)
 const hasRollback = ref(false)
@@ -1552,7 +1562,7 @@ async function copyPrompt() {
 
 async function loadMcpEnv() {
   try { fwStatus.value = await api.get('/firewall/status') } catch { /* 忽略 */ }
-  try { tlsEnabled.value = !!(await api.get('/setting/tls/status'))?.tls?.enabled } catch { /* 忽略 */ }
+  try { tlsEnabled.value = !!(await api.get('/setting/tls/status') as any)?.tls?.enabled } catch { /* 忽略 */ }
 }
 
 async function loadTokens() {

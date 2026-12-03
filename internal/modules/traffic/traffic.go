@@ -26,7 +26,7 @@ type SiteTrafficDaily struct {
 	Site      string    `gorm:"size:64;uniqueIndex:idx_traffic_day_site" json:"site"`
 	Day       string    `gorm:"size:10;uniqueIndex:idx_traffic_day_site" json:"day"` // YYYY-MM-DD（按日志时间所在天）
 	PV        int64     `json:"pv"`
-	UV        int64     `json:"uv"` // 当日活跃 IP 数（flush 时按 last_day 重算）
+	UV        int64     `json:"uv"` // 当日活跃 IP 数（按独立日访客集合去重）
 	BytesSent int64     `json:"bytes_sent"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -40,7 +40,7 @@ type SiteTrafficIP struct {
 	BytesSent int64     `json:"bytes_sent"`
 	FirstAt   time.Time `json:"first_at"`
 	LastAt    time.Time `gorm:"index:idx_traffic_ip_last" json:"last_at"`
-	LastDay   string    `gorm:"size:10;index" json:"last_day"` // 最近访问所在天（当日 UV 依据）
+	LastDay   string    `gorm:"size:10;index" json:"last_day"` // 最近访问所在天（不用于计算 UV）
 	Country   string    `gorm:"size:64" json:"country"`
 	Province  string    `gorm:"size:64" json:"province"`
 	City      string    `gorm:"size:64" json:"city"`
@@ -50,11 +50,20 @@ type SiteTrafficIP struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// TrafficOffset 日志增量解析进度（文件大小回退视为轮转，从头重读）。
+// SiteTrafficVisitor 每日 UV 的持久去重集合，与滚动 IP 明细独立保留。
+// 旧版本已丢失的历史日访客集合无法反推，迁移只补可确定的 last_day。
+type SiteTrafficVisitor struct {
+	Site string `gorm:"primaryKey;size:64"`
+	Day  string `gorm:"primaryKey;size:10"`
+	IP   string `gorm:"primaryKey;size:64"`
+}
+
+// TrafficOffset 日志增量解析进度，与统计在同一事务内提交。
 type TrafficOffset struct {
 	Path    string    `gorm:"primaryKey;size:256" json:"path"`
 	Offset  int64     `json:"offset"`
-	Inode   uint64    `json:"inode"` // Linux 下校验文件轮转（Windows 恒 0，退化为 size 判断）
+	Inode   uint64    `json:"inode"`            // Linux 下校验文件轮转（Windows 恒 0，退化为 size 判断）
+	Anchor  string    `gorm:"size:64" json:"-"` // offset 前 128 字节的指纹，辅助识别截断后快速增长
 	Updated time.Time `json:"updated"`
 }
 
@@ -71,8 +80,9 @@ type Module struct {
 	running  atomic.Bool  // collectAll 防重入（ticker 与手动刷新并发）
 	lastScan atomic.Int64 // 最近一次完整解析的 unix 时间
 
-	mu  sync.Mutex
-	buf map[aggKey]*aggVal // 内存聚合缓冲（每分钟 flush 落库）
+	mu      sync.Mutex
+	buf     map[aggKey]*aggVal       // 待提交统计，失败后保留重试
+	offsets map[string]TrafficOffset // 与 buf 对应的完整行进度
 
 	locQueue chan string // 待补全归属地的 IP（非阻塞入队，满了丢弃）
 }
@@ -84,7 +94,7 @@ func New(db *gorm.DB) *Module {
 
 // Start 迁移数据表并启动采集循环（默认开启）。
 func (m *Module) Start() error {
-	if err := m.db.AutoMigrate(&SiteTrafficDaily{}, &SiteTrafficIP{}, &TrafficOffset{}); err != nil {
+	if err := m.migrate(); err != nil {
 		return err
 	}
 	if core.GetSetting(m.db, KEnabled) == "" {
@@ -100,6 +110,21 @@ func (m *Module) Start() error {
 	go m.locWorker()
 	go m.cleanLoop()
 	return nil
+}
+
+func (m *Module) migrate() error {
+	return m.db.Transaction(func(tx *gorm.DB) error {
+		newVisitors := !tx.Migrator().HasTable(&SiteTrafficVisitor{})
+		if err := tx.AutoMigrate(&SiteTrafficDaily{}, &SiteTrafficIP{}, &SiteTrafficVisitor{}, &TrafficOffset{}); err != nil {
+			return err
+		}
+		if newVisitors {
+			// 只补旧版仍可证明的日访客，不伪造已经丢失的历史集合，也不清零原汇总。
+			return tx.Exec(`INSERT INTO site_traffic_visitors (site, day, ip)
+				SELECT site, last_day, ip FROM site_traffic_ips WHERE last_day <> ''`).Error
+		}
+		return nil
+	})
 }
 
 // Enabled 统计是否开启（默认开）。
@@ -201,13 +226,13 @@ func (m *Module) summary(c *gin.Context) {
 	_ = m.db.Model(&SiteTrafficDaily{}).Distinct().Pluck("site", &siteNames)
 
 	core.OK(c, gin.H{
-		"enabled":    m.Enabled(),
-		"days":       dayList,
-		"series":     series,
-		"today":      today,
-		"total":      gin.H{"pv": totalPV, "bytes": totalBytes, "ips": totalIPs},
-		"sites":      siteNames,
-		"last_scan":  m.lastScanTime(),
+		"enabled":   m.Enabled(),
+		"days":      dayList,
+		"series":    series,
+		"today":     today,
+		"total":     gin.H{"pv": totalPV, "bytes": totalBytes, "ips": totalIPs},
+		"sites":     siteNames,
+		"last_scan": m.lastScanTime(),
 	})
 }
 

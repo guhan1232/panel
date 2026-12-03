@@ -50,6 +50,8 @@ func (s *Server) Handler() http.Handler {
 		html := strings.Replace(string(ui.AppHTML()), "__LOCAL_TOKEN__", s.Token, 1)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
 		_, _ = w.Write([]byte(html))
 	})
 

@@ -42,24 +42,24 @@ var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$`)
 
 // Site 站点定义。
 type Site struct {
-	ID         uint      `gorm:"primaryKey" json:"id"`
-	Name       string    `gorm:"uniqueIndex;size:64" json:"name"` // 小写域名式标识
-	Type       string    `gorm:"size:16" json:"type"`             // static | php | proxy
-	Root       string    `gorm:"size:256" json:"root"`            // 静态/PHP 站根目录
-	PHPSocket  string    `gorm:"size:128" json:"php_socket"`      // unix:/run/php/php-fpm.sock 或 127.0.0.1:9000
-	Upstream   string    `gorm:"size:256" json:"upstream"`        // proxy_pass 目标
-	Locations  string    `gorm:"type:text" json:"locations"`      // 附加反代规则 JSON: [{prefix,target}]
-	Domains    string    `gorm:"size:512" json:"domains"`         // 空格分隔
-	SSLCert    string    `gorm:"size:256" json:"ssl_cert"`
-	SSLKey     string    `gorm:"size:256" json:"ssl_key"`
-	SubType    string    `json:"sub_type"` // 分类：html|php|proxy|java|node|go|python|dotnet|other（Tab 区分）
-	ForceHTTPS bool      `json:"force_https"`
-	DnsAccountID uint    `gorm:"default:0" json:"dns_account_id"` // 建站/改站自动解析用的 DNS 账户（0=不解析）
-	AccessMode string    `gorm:"size:8" json:"access_mode"`       // 域名接入模式：direct|cdn|none（''=旧调用方未声明，后端自动异步解析）
-	Enabled    bool      `json:"enabled"`
-	System     bool      `json:"system"`  // 系统站点（面板反代等），不在网站页显示
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	Name         string    `gorm:"uniqueIndex;size:64" json:"name"` // 小写域名式标识
+	Type         string    `gorm:"size:16" json:"type"`             // static | php | proxy
+	Root         string    `gorm:"size:256" json:"root"`            // 静态/PHP 站根目录
+	PHPSocket    string    `gorm:"size:128" json:"php_socket"`      // unix:/run/php/php-fpm.sock 或 127.0.0.1:9000
+	Upstream     string    `gorm:"size:256" json:"upstream"`        // proxy_pass 目标
+	Locations    string    `gorm:"type:text" json:"locations"`      // 附加反代规则 JSON: [{prefix,target}]
+	Domains      string    `gorm:"size:512" json:"domains"`         // 空格分隔
+	SSLCert      string    `gorm:"size:256" json:"ssl_cert"`
+	SSLKey       string    `gorm:"size:256" json:"ssl_key"`
+	SubType      string    `json:"sub_type"` // 分类：html|php|proxy|java|node|go|python|dotnet|other（Tab 区分）
+	ForceHTTPS   bool      `json:"force_https"`
+	DnsAccountID uint      `gorm:"default:0" json:"dns_account_id"` // 建站/改站自动解析用的 DNS 账户（0=不解析）
+	AccessMode   string    `gorm:"size:8" json:"access_mode"`       // 域名接入模式：direct|cdn|none（''=旧调用方未声明，后端自动异步解析）
+	Enabled      bool      `json:"enabled"`
+	System       bool      `json:"system"` // 系统站点（面板反代等），不在网站页显示
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 type proxyLoc struct {
@@ -70,6 +70,7 @@ type proxyLoc struct {
 type Module struct {
 	db      *gorm.DB
 	dataDir string
+	runtime *siteRuntime // nil 使用真实 I/O；回归测试注入临时目录/模拟命令
 }
 
 func New(db *gorm.DB, dataDir string) *Module { return &Module{db: db, dataDir: dataDir} }
@@ -196,17 +197,6 @@ log_format hanyuxin '$remote_addr - $remote_user [$time_local] '
 // accLogPlainRe 匹配「未指定格式名」的站点 access_log 行（已带 hanyuxin 的不匹配）。
 var accLogPlainRe = regexp.MustCompile(`(?m)^(\s*)access_log\s+(/var/log/nginx/hanyuxin_[^\s;]+\.access\.log)\s*;`)
 
-// ensureLogFormatFile 确保日志格式定义文件存在：站点 conf 的 access_log 引用
-// hanyuxin 格式，定义缺失时 nginx -t 直接 unknown log format。写 conf 前自愈
-// 只补缺失文件，不覆盖已有内容（可能被用户改过，内容校准由 EnsureLogFormat 负责）。
-func ensureLogFormatFile() error {
-	formatPath := filepath.Join(confDir, logFormatFile)
-	if _, err := os.Stat(formatPath); err == nil {
-		return nil
-	}
-	return os.WriteFile(formatPath, []byte(logFormatContent), 0o644)
-}
-
 // EnsureLogFormat 确保 Nginx 站点日志使用带 X-Forwarded-For 的 hanyuxin 格式（幂等，可重复调用）：
 //  1. 写入/校准 conf.d/hanyuxin-logformat.conf；
 //  2. 存量站点 conf（含 .conf.off）的 access_log 追加 hanyuxin 格式名；
@@ -214,6 +204,8 @@ func ensureLogFormatFile() error {
 //
 // 未安装 nginx 时静默跳过；reload 失败不回滚配置（下次启动自动生效）。
 func (m *Module) EnsureLogFormat() error {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	if _, err := os.Stat(confDir); err != nil {
 		return nil // 未安装 nginx
 	}
@@ -281,32 +273,6 @@ func (m *Module) EnsureLogFormat() error {
 	return nil
 }
 
-
-// writeConfWithCheck 写入配置并 nginx -t 校验；失败恢复原内容。
-func writeConfWithCheck(path, content string) error {
-	if _, err := os.Stat(confDir); err != nil {
-		return fmt.Errorf("未找到 %s，请先安装 nginx", confDir)
-	}
-	// 生成的 conf 引用 hanyuxin 日志格式，先确保定义文件存在
-	if err := ensureLogFormatFile(); err != nil {
-		return err
-	}
-	old, oldErr := os.ReadFile(path)
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return err
-	}
-	out, code, err := execx.Run("website", 30*time.Second, "nginx", "-t")
-	if err != nil {
-		if oldErr == nil {
-			_ = os.WriteFile(path, old, 0o644)
-		} else {
-			_ = os.Remove(path)
-		}
-		return fmt.Errorf("nginx 配置校验失败(exit %d)，已回滚: %s", code, strings.TrimSpace(out))
-	}
-	return nil
-}
-
 func reloadNginx() (string, error) {
 	out, code, err := execx.Run("website", 30*time.Second, "nginx", "-s", "reload")
 	if err != nil {
@@ -337,6 +303,8 @@ func nginxStatus(c *gin.Context) {
 }
 
 func nginxReload(c *gin.Context) {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	if out, err := reloadNginx(); err != nil {
 		core.Err(c, 500, out+" "+err.Error())
 		return
@@ -410,6 +378,8 @@ func (m *Module) validate(s *Site) error {
 }
 
 func (m *Module) create(c *gin.Context) {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	var s Site
 	if err := c.ShouldBindJSON(&s); err != nil {
 		core.BindErr(c, err)
@@ -436,17 +406,8 @@ func (m *Module) create(c *gin.Context) {
 		writePlaceholder(filepath.Join(root, "index.html"), placeholderIndex)
 		writePlaceholder(filepath.Join(root, "404.html"), placeholder404)
 	}
-	if err := m.db.Create(&s).Error; err != nil {
+	if err := m.saveSite(&s, true); err != nil {
 		core.Err(c, 500, err.Error())
-		return
-	}
-	if err := writeConfWithCheck(confPath(s.Name, true), genConf(&s)); err != nil {
-		m.db.Delete(&s)
-		core.Err(c, 400, err.Error())
-		return
-	}
-	if out, err := reloadNginx(); err != nil {
-		core.Err(c, 400, "站点已创建，但 "+out+" "+err.Error())
 		return
 	}
 	// 站点启用 80/443 对外服务：放行防火墙（未装防火墙时静默跳过）
@@ -471,6 +432,8 @@ func openWebPorts() {
 }
 
 func (m *Module) update(c *gin.Context) {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	id, _ := strconv.Atoi(c.Param("id"))
 	var s Site
 	if err := m.db.First(&s, id).Error; err != nil {
@@ -482,7 +445,7 @@ func (m *Module) update(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
-	oldName := s.Name
+	// Name/Enabled/System/CreatedAt 使用锁内读取的旧值，编辑不能改变启停状态。
 	s.Type, s.Root, s.PHPSocket = req.Type, req.Root, req.PHPSocket
 	s.Upstream, s.Locations, s.Domains = req.Upstream, req.Locations, req.Domains
 	s.SSLCert, s.SSLKey, s.ForceHTTPS = req.SSLCert, req.SSLKey, req.ForceHTTPS
@@ -492,20 +455,8 @@ func (m *Module) update(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	if err := m.db.Save(&s).Error; err != nil {
+	if err := m.saveSite(&s, false); err != nil {
 		core.Err(c, 500, err.Error())
-		return
-	}
-	if oldName != s.Name {
-		_ = os.Remove(confPath(oldName, true))
-		_ = os.Remove(confPath(oldName, false))
-	}
-	if err := writeConfWithCheck(confPath(s.Name, true), genConf(&s)); err != nil {
-		core.Err(c, 400, err.Error())
-		return
-	}
-	if _, err := reloadNginx(); err != nil {
-		core.Err(c, 400, err.Error())
 		return
 	}
 	// 域名变更时自动解析（仅旧调用方；Web 流程声明 access_mode 由同步接入接管）
@@ -516,10 +467,16 @@ func (m *Module) update(c *gin.Context) {
 }
 
 func (m *Module) remove(c *gin.Context) {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	id, _ := strconv.Atoi(c.Param("id"))
 	var s Site
 	if err := m.db.First(&s, id).Error; err != nil {
 		core.Err(c, 404, "站点不存在")
+		return
+	}
+	if err := m.applySiteConfig(&s, nil, func(tx *gorm.DB) error { return tx.Delete(&s).Error }); err != nil {
+		core.Err(c, 500, err.Error())
 		return
 	}
 	// files=1：同时删除网站文件。仅限锚定目录 /www/wwwroot 下的根目录（导入站点等
@@ -538,17 +495,12 @@ func (m *Module) remove(c *gin.Context) {
 	// 删除链路（尽力而为，不阻断站点移除）：恒枢云 CDN 站点 + 接入解析记录
 	_, cdnErrs := cdn.DestroyForSite(m.db, s.ID)
 	dnsm.RemoveForSite(m.db, s.DnsAccountID, s.Name, splitDomains(s.Domains))
-	_ = os.Remove(confPath(s.Name, true))
-	_ = os.Remove(confPath(s.Name, false))
-	m.db.Delete(&s)
-	if _, err := reloadNginx(); err != nil {
-		core.Err(c, 400, err.Error())
-		return
-	}
 	core.OK(c, gin.H{"warn": warn, "cdn_errors": cdnErrs})
 }
 
 func (m *Module) toggle(c *gin.Context) {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	id, _ := strconv.Atoi(c.Param("id"))
 	var s Site
 	if err := m.db.First(&s, id).Error; err != nil {
@@ -556,24 +508,8 @@ func (m *Module) toggle(c *gin.Context) {
 		return
 	}
 	s.Enabled = !s.Enabled
-	if err := m.db.Save(&s).Error; err != nil {
+	if err := m.saveSite(&s, false); err != nil {
 		core.Err(c, 500, err.Error())
-		return
-	}
-	target := confPath(s.Name, s.Enabled)
-	// 切换：删除两个可能的旧文件后按新状态写
-	_ = os.Remove(confPath(s.Name, true))
-	_ = os.Remove(confPath(s.Name, false))
-	if s.Enabled {
-		if err := writeConfWithCheck(target, genConf(&s)); err != nil {
-			s.Enabled = false
-			m.db.Save(&s)
-			core.Err(c, 400, err.Error())
-			return
-		}
-	}
-	if _, err := reloadNginx(); err != nil {
-		core.Err(c, 400, err.Error())
 		return
 	}
 	core.OK(c, gin.H{"enabled": s.Enabled})
@@ -592,32 +528,20 @@ func (m *Module) panelProxySite(c *gin.Context) {
 
 // panelProxyToggle 启用/停用面板反代（设置页开关）。
 func (m *Module) panelProxyToggle(c *gin.Context) {
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
 	var s Site
 	if err := m.db.Where("system = ? AND name = ?", true, "panel-proxy").First(&s).Error; err != nil {
 		core.Err(c, 404, "面板反代站点不存在")
 		return
 	}
 	s.Enabled = !s.Enabled
-	if err := m.db.Model(&s).Update("enabled", s.Enabled).Error; err != nil {
+	if err := m.saveSite(&s, false); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
 	if s.Enabled {
-		if err := writeConfWithCheck(confPath(s.Name, true), genConf(&s)); err != nil {
-			core.Err(c, 400, err.Error())
-			return
-		}
-		if out, err := reloadNginx(); err != nil {
-			core.Err(c, 400, out+" "+err.Error())
-			return
-		}
 		openWebPorts()
-	} else {
-		_ = os.Remove(confPath(s.Name, true))
-		if out, err := reloadNginx(); err != nil {
-			core.Err(c, 400, out+" "+err.Error())
-			return
-		}
 	}
 	core.OK(c, gin.H{"enabled": s.Enabled})
 }

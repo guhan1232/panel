@@ -128,19 +128,19 @@ type Template struct {
 
 // AppInst 已安装实例。
 type AppInst struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	Name      string    `gorm:"uniqueIndex;size:40" json:"name"`
-	AppKey    string    `gorm:"size:32" json:"app_key"`
-	Kind      string    `gorm:"size:16" json:"kind"`   // compose | native（历史空值按 compose）
-	Tool      bool      `json:"tool"`                  // native 工具类（无 systemd 服务）
-	Binary    string    `gorm:"size:64" json:"binary"` // native 二进制名 / package 的 systemd 单元
-	Pkgs      string    `gorm:"size:256" json:"pkgs"`  // package 空格分隔的包名（卸载用）
-	Params    string    `gorm:"type:text" json:"params"`
-	Version   string    `gorm:"size:64" json:"version"` // 安装/升级时选定的版本
+	ID      uint   `gorm:"primaryKey" json:"id"`
+	Name    string `gorm:"uniqueIndex;size:40" json:"name"`
+	AppKey  string `gorm:"size:32" json:"app_key"`
+	Kind    string `gorm:"size:16" json:"kind"`   // compose | native（历史空值按 compose）
+	Tool    bool   `json:"tool"`                  // native 工具类（无 systemd 服务）
+	Binary  string `gorm:"size:64" json:"binary"` // native 二进制名 / package 的 systemd 单元
+	Pkgs    string `gorm:"size:256" json:"pkgs"`  // package 空格分隔的包名（卸载用）
+	Params  string `gorm:"type:text" json:"params"`
+	Version string `gorm:"size:64" json:"version"` // 安装/升级时选定的版本
 	// 脚本应用通过 PANEL_INFO_* 输出标记回显的登录信息（空=无）
-	LoginURL  string    `gorm:"column:login_url;size:255" json:"login_url"`
-	LoginUser string    `gorm:"column:login_user;size:64" json:"login_user"`
-	LoginPass string    `gorm:"column:login_pass;size:255" json:"login_pass"`
+	LoginURL  string `gorm:"column:login_url;size:255" json:"login_url"`
+	LoginUser string `gorm:"column:login_user;size:64" json:"login_user"`
+	LoginPass string `gorm:"column:login_pass;size:255" json:"login_pass"`
 	// 安装时自动放行的端口（逗号分隔，数据库类应用不自动放行）
 	OpenPorts string    `gorm:"column:open_ports;size:255" json:"open_ports"`
 	CreatedAt time.Time `json:"created_at"`
@@ -1262,23 +1262,23 @@ volumes:
 				unit = "postgresql@" + ver + "-main"
 				return pre, pkgs, post, unit, note, nil
 			}
-            // PGDG yum 仓库：阿里云/腾讯云镜像已收录 repos/yum（含 reporpms），默认走镜像
-            var yumBase string
-            var yumNote string
-            switch srcID {
-            case "official", "off":
-            	yumBase, yumNote = "https://download.postgresql.org/pub/repos/yum", "PGDG 官方源"
-            case "", "auto", "aliyun", "tencent":
-            	yumBase, yumNote = "https://download.postgresql.org/pub/repos/yum", "PGDG 官方源"
-            	if msrc, ok := aptMirrorSource(srcID); ok && msrc.PgdgYum != "" {
-            		yumBase = msrc.PgdgYum
-            		yumNote = "PGDG → " + msrc.Name
-            	}
-            }
-            pre = []string{
-            	"dnf -qy install " + yumBase + "/reporpms/EL-$(rpm -E %{rhel} 2>/dev/null || echo 9)-x86_64/pgdg-redhat-repo-latest.noarch.rpm || yum install -y " + yumBase + "/reporpms/EL-7-x86_64/pgdg-redhat-repo-latest.noarch.rpm",
-            	"dnf -qy module disable postgresql 2>/dev/null || true",
-            }
+			// PGDG yum 仓库：阿里云/腾讯云镜像已收录 repos/yum（含 reporpms），默认走镜像
+			var yumBase string
+			var yumNote string
+			switch srcID {
+			case "official", "off":
+				yumBase, yumNote = "https://download.postgresql.org/pub/repos/yum", "PGDG 官方源"
+			case "", "auto", "aliyun", "tencent":
+				yumBase, yumNote = "https://download.postgresql.org/pub/repos/yum", "PGDG 官方源"
+				if msrc, ok := aptMirrorSource(srcID); ok && msrc.PgdgYum != "" {
+					yumBase = msrc.PgdgYum
+					yumNote = "PGDG → " + msrc.Name
+				}
+			}
+			pre = []string{
+				"dnf -qy install " + yumBase + "/reporpms/EL-$(rpm -E %{rhel} 2>/dev/null || echo 9)-x86_64/pgdg-redhat-repo-latest.noarch.rpm || yum install -y " + yumBase + "/reporpms/EL-7-x86_64/pgdg-redhat-repo-latest.noarch.rpm",
+				"dnf -qy module disable postgresql 2>/dev/null || true",
+			}
 			pkgs = []string{"postgresql" + ver + "-server"}
 			unit = "postgresql-" + ver
 			post = []string{fmt.Sprintf("/usr/pgsql-%s/bin/postgresql-%s-setup initdb || true", ver, ver)}
@@ -1500,7 +1500,9 @@ func orStr(p map[string]string, key, def string) string {
 type Module struct {
 	db      *gorm.DB
 	dataDir string
-	srcMu   sync.Mutex // N27：源清单读-改-写串行化（后台刷新与增删改并发时后写覆盖先写）
+	// dataCommand is injectable for offline backup/install failure tests.
+	dataCommand func(string, time.Duration, string, ...string) (string, int, error)
+	srcMu       sync.Mutex // N27：源清单读-改-写串行化（后台刷新与增删改并发时后写覆盖先写）
 	// 清单刷新并发闸：定时/访问触发的后台刷新共用，TryLock 防止并发重复拉取
 	refreshMu   sync.Mutex
 	lastRefresh atomic.Int64 // 最近一次自动刷新开始时间（unix 秒，0=从未）
@@ -1839,7 +1841,6 @@ func installDocker(c *gin.Context) {
 	core.OK(c, nil)
 }
 
-
 // ---- 路由处理 ----
 
 // listVersions 拉取指定模板的可选版本清单。
@@ -2118,6 +2119,8 @@ func (m *Module) statusText(r *AppInst) string {
 }
 
 func (m *Module) install(c *gin.Context) {
+	appDataMu.Lock()
+	defer appDataMu.Unlock()
 	var req struct {
 		AppKey  string            `json:"app_key" binding:"required"`
 		Name    string            `json:"name" binding:"required"`
@@ -2295,25 +2298,168 @@ func (m *Module) installCompose(tpl *Template, name string, p map[string]string,
 	if p["network"] == "host" {
 		content = applyHostNetwork(content)
 	}
-	dir := m.dir(name)
-	if err := os.MkdirAll(filepath.Join(dir, "conf"), 0o755); err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "www"), 0o755); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(m.composeFile(name), []byte(content), 0o644); err != nil {
-		return "", err
-	}
-	out, code, err := execx.Run("appstore", 15*time.Minute,
-		"docker", composeArgs(m.composeFile(name), "up", "-d")...)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		msg := tailOf(out)
-		if msg == "" {
-			msg = err.Error()
+	return m.installComposeData(name, content)
+}
+
+// validateComposeBinds 拒绝实例目录外的可写 bind：这些宿主路径无法被安装任务
+// 快照或回滚。只读挂载与 socket 端点不含实例数据（如 Portainer 模板的
+// /var/run/docker.sock），回滚无需还原，予以放行。
+func validateComposeBinds(dir string, cfg resolvedCompose) error {
+	for _, svc := range cfg.Services {
+		for _, v := range svc.Volumes {
+			if v.Type != "bind" || v.ReadOnly {
+				continue
+			}
+			if fi, e := os.Lstat(v.Source); e == nil && fi.Mode()&os.ModeSocket != 0 {
+				continue
+			}
+			rel, e := filepath.Rel(dir, v.Source)
+			if e != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				return fmt.Errorf("安装未完成：外部可写 bind 路径 %s 不支持自动安全回滚", v.Source)
+			}
 		}
-		return "", fmt.Errorf("部署失败(exit %d): %s", code, msg)
+	}
+	return nil
+}
+
+// installComposeData stages generated configuration and keeps the original directory
+// untouched until success. The caller serializes this with backup/restore/uninstall.
+func (m *Module) installComposeData(name, content string) (string, error) {
+	dir, err := filepath.Abs(m.dir(name))
+	if err != nil {
+		return "", err
+	}
+	if err = os.MkdirAll(filepath.Dir(dir), 0755); err != nil {
+		return "", err
+	}
+	existed := false
+	if fi, e := os.Lstat(dir); e == nil {
+		if !fi.IsDir() {
+			return "", fmt.Errorf("实例路径不是普通目录，拒绝重装")
+		}
+		existed = true
+	} else if !os.IsNotExist(e) {
+		return "", e
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(dir), ".install-")
+	if err != nil {
+		return "", err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	generated := filepath.Join(stage, "docker-compose.yml")
+	if err = os.WriteFile(generated, []byte(content), 0600); err != nil {
+		return "", err
+	}
+	args := func(action ...string) []string {
+		return append([]string{"compose", "--project-directory", dir, "-f", generated}, action...)
+	}
+	resolved, err := m.dataRun(time.Minute, "docker", args("config", "--format", "json")...)
+	if err != nil {
+		return "", err
+	}
+	volumes, err := composeVolumeMapping([]byte(resolved))
+	if err != nil {
+		return "", err
+	}
+	var cfg resolvedCompose
+	if err = json.Unmarshal([]byte(resolved), &cfg); err != nil {
+		return "", err
+	}
+	// 实例目录外的可写 bind 数据无法被本任务快照/回滚；只读挂载与 socket 端点
+	// （如 Portainer 模板的 /var/run/docker.sock）不含实例数据，回滚无需还原。
+	if err := validateComposeBinds(dir, cfg); err != nil {
+		return "", err
+	}
+	prior, err := m.dataRun(time.Minute, "docker", args("ps", "-aq")...)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(prior) != "" {
+		return "", fmt.Errorf("同项目容器仍存在，拒绝重装以免修改既有资源")
+	}
+	allVolumes, err := m.dataRun(time.Minute, "docker", "volume", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		return "", err
+	}
+	present := map[string]bool{}
+	for _, v := range strings.Fields(allVolumes) {
+		present[v] = true
+	}
+	oldVolumes, newVolumes := []backupVolume{}, []backupVolume{}
+	for _, v := range volumes {
+		if present[v.Name] {
+			oldVolumes = append(oldVolumes, v)
+		} else {
+			newVolumes = append(newVolumes, v)
+		}
+	}
+	if err = m.exportVolumes(stage, oldVolumes); err != nil {
+		return "", err
+	}
+	original := filepath.Join(stage, "original")
+	if existed {
+		if err = os.Rename(dir, original); err != nil {
+			return "", err
+		}
+	}
+	started := false
+	fail := func(cause error) (string, error) {
+		if started {
+			if _, e := m.dataRun(5*time.Minute, "docker", args("down")...); e != nil {
+				keep = true
+				return "", fmt.Errorf("安装未完成: %v；停止此次容器失败: %v；原数据保留于 %s", cause, e, stage)
+			}
+			if e := m.restoreVolumes(stage, oldVolumes); e != nil {
+				keep = true
+				return "", fmt.Errorf("安装未完成: %v；卷回滚失败: %v；原数据保留于 %s", cause, e, stage)
+			}
+			for _, v := range newVolumes {
+				if _, e := m.dataRun(time.Minute, "docker", "volume", "rm", v.Name); e != nil {
+					keep = true
+				}
+			}
+		}
+		// dir is now exclusively this attempt's copy, never the retained original.
+		if e := os.RemoveAll(dir); e != nil {
+			keep = true
+			return "", fmt.Errorf("安装未完成: %v；清理失败: %v；原数据保留于 %s", cause, e, stage)
+		}
+		if existed {
+			if e := os.Rename(original, dir); e != nil {
+				keep = true
+				return "", fmt.Errorf("安装未完成: %v；原目录回滚失败: %v；保留于 %s", cause, e, stage)
+			}
+		}
+		if keep {
+			return "", fmt.Errorf("安装未完成，原配置和数据已恢复，但新卷清理失败（保留 %s）: %w", stage, cause)
+		}
+		return "", fmt.Errorf("安装未完成，原配置和数据已保留: %w", cause)
+	}
+	if existed {
+		if err = m.copyAppTree(original, dir); err != nil {
+			return fail(err)
+		}
+	}
+	for _, sub := range []string{"conf", "www"} {
+		if err = os.MkdirAll(filepath.Join(dir, sub), 0755); err != nil {
+			return fail(err)
+		}
+	}
+	compose := filepath.Join(dir, "docker-compose.yml")
+	if err = os.Remove(compose); err != nil && !os.IsNotExist(err) {
+		return fail(err)
+	}
+	if err = os.WriteFile(compose, []byte(content), 0644); err != nil {
+		return fail(err)
+	}
+	started = true
+	if _, err = m.dataRun(15*time.Minute, "docker", composeArgs(compose, "up", "-d")...); err != nil {
+		return fail(err)
 	}
 	return "容器已启动", nil
 }
@@ -2652,6 +2798,8 @@ func baseNames(files []string) []string {
 }
 
 func (m *Module) uninstall(c *gin.Context) {
+	appDataMu.Lock()
+	defer appDataMu.Unlock()
 	r, ok := m.loadInst(c)
 	if !ok {
 		return
@@ -2694,9 +2842,15 @@ func (m *Module) uninstall(c *gin.Context) {
 			_, _, _ = execx.Run("appstore", 30*time.Second, "systemctl", "daemon-reload")
 		}
 	} else {
-		_, _, _ = execx.Run("appstore", 10*time.Minute, "docker", composeArgs(m.composeFile(r.Name), "down")...)
+		if _, err := m.dataRun(10*time.Minute, "docker", composeArgs(m.composeFile(r.Name), "down")...); err != nil {
+			core.Err(c, 500, "卸载未完成，保留实例记录与数据: "+err.Error())
+			return
+		}
 	}
-	m.db.Delete(&r)
+	if err := m.db.Delete(&r).Error; err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
 	if req.RemoveData {
 		if r.Kind == "native" {
 			_ = os.RemoveAll(m.nativeDir(r.Name))
@@ -3619,9 +3773,9 @@ func githubVersionList(repo string) []string {
 
 // retunnelReleasesCache ReTunnel 版本缓存（releases JSON 拉取有网络开销）。
 var retunnelReleasesCache struct {
-	mu sync.Mutex
+	mu   sync.Mutex
 	tags []string
-	at time.Time
+	at   time.Time
 }
 
 // retunnelReleases 拉取（带 5 分钟缓存）ReTunnel 仓库 releases JSON。

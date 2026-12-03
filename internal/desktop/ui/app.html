@@ -243,6 +243,10 @@
       <label id="sshKeyLabel">SSH 私钥（可选，OpenSSH PEM 原文，DPAPI 加密保存）</label>
       <textarea id="fSSHKey" spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
     </div>
+    <div class="field">
+      <label>SSH 主机指纹（SHA256:...，通过可信渠道核对后填写；保存时需明确确认）</label>
+      <input id="fSSHHostKey" placeholder="未填写时拒绝认证，并在连接错误中显示待核对指纹" autocomplete="off">
+    </div>
     <h4>FTP 直连</h4>
     <div class="row">
       <div class="field">
@@ -350,7 +354,7 @@ function openAdd(){
   editingId = null; importedKey = '';
   $('#dlgTitle').textContent = '添加面板';
   ['#fName','#fHost','#fEntrance','#fUser','#fPass','#fImport',
-   '#fSSHHost','#fSSHPort','#fSSHUser','#fSSHPass','#fSSHKey',
+   '#fSSHHost','#fSSHPort','#fSSHUser','#fSSHPass','#fSSHKey','#fSSHHostKey',
    '#fFTPHost','#fFTPPort','#fFTPUser','#fFTPPass'].forEach(s => $(s).value = '');
   $('#importLabel').textContent = '从二维码导入（可选）：粘贴 Web 端「绑定 APP」二维码内容，自动填地址与安全入口';
   $('#clearPassRow').style.display = 'none';
@@ -361,6 +365,14 @@ function openAdd(){
   $('#probeOut').textContent = ''; $('#probeOut').className = 'probe';
   showImportErr('');
   dlg.showModal();
+}
+
+// 导入后手工改地址不能把刚导入的旧身份凭据带到另一个地址。
+for (const id of ['#fHost', '#fEntrance']){
+  $(id).addEventListener('input', () => { importedKey = ''; });
+}
+for (const id of ['#fHost', '#fSSHHost', '#fSSHPort']){
+  $(id).addEventListener('input', () => { $('#fSSHHostKey').value = ''; });
 }
 
 $('#fHost').addEventListener('change', () => {
@@ -380,6 +392,7 @@ function editPanel(id){
   $('#fUser').value = s.username; $('#fPass').value = ''; $('#fImport').value = '';
   $('#fSSHHost').value = s.ssh.ssh_host || ''; $('#fSSHPort').value = s.ssh.ssh_port || '';
   $('#fSSHUser').value = s.ssh.ssh_user || ''; $('#fSSHPass').value = ''; $('#fSSHKey').value = '';
+  $('#fSSHHostKey').value = s.ssh.ssh_host_key || '';
   $('#fFTPHost').value = s.ftp.ftp_host || ''; $('#fFTPPort').value = s.ftp.ftp_port || '';
   $('#fFTPUser').value = s.ftp.ftp_user || ''; $('#fFTPPass').value = '';
   $('#importLabel').textContent = s.has_bind_key
@@ -405,7 +418,9 @@ async function doImport(){
   $('#fHost').value = r.host;
   $('#fEntrance').value = r.entrance;
   if (r.name && !$('#fName').value.trim()) $('#fName').value = r.name;
-  if (r.key){ importedKey = r.key; showImportOk('已读取绑定密钥：打开面板时自动登录，无需账号密码'); }
+  importedKey = r.key || '';
+  $('#fSSHHostKey').value = '';
+  if (r.key){ showImportOk('已读取绑定密钥：打开面板时自动登录，无需账号密码'); }
   else showImportOk('已填充面板地址与安全入口');
 }
 $('#fImport').addEventListener('paste', () => setTimeout(() => { if ($('#fImport').value.trim()) doImport(); }, 120));
@@ -417,7 +432,8 @@ async function doSave(){
     username: $('#fUser').value, password: $('#fPass').value, bind_key: importedKey,
     clear: $('#fClear').checked,
     ssh: { ssh_host: $('#fSSHHost').value.trim(), ssh_port: parseInt($('#fSSHPort').value) || 0,
-      ssh_user: $('#fSSHUser').value.trim(), ssh_password: $('#fSSHPass').value, ssh_key: $('#fSSHKey').value },
+      ssh_user: $('#fSSHUser').value.trim(), ssh_password: $('#fSSHPass').value, ssh_key: $('#fSSHKey').value,
+      ssh_host_key: $('#fSSHHostKey').value.trim() },
     ftp: { ftp_host: $('#fFTPHost').value.trim(), ftp_port: parseInt($('#fFTPPort').value) || 0,
       ftp_user: $('#fFTPUser').value.trim(), ftp_password: $('#fFTPPass').value }
   };
@@ -441,7 +457,7 @@ let activeTab = null, termSeq = 0;
 
 function refreshTermPicker(){
   $('#termServerPick').innerHTML = servers.filter(s => s.ssh.ready)
-    .map(s => `<option value="${s.id}">${esc(s.name)}（${esc(s.ssh.ssh_host || s.ssh.ssh_host)}）</option>`).join('')
+    .map(s => `<option value="${s.id}">${esc(s.name)}（${esc(s.ssh.ssh_host || s.host)}）</option>`).join('')
     || '<option value="">—— 先在「服务器」页配置 SSH ——</option>';
 }
 function newTermFromPick(){
@@ -579,7 +595,6 @@ function fmtSize(n){
 }
 function joinPath(dir, name){ return (dir === '/' ? '' : dir) + '/' + name; }
 function baseName(p){ return p.split('/').pop() || '/'; }
-function jsq(s){ return s.replaceAll('\'', '\\\''); }
 
 async function loadFiles(){
   if (!fileState.serverId){ $('#fileList').innerHTML = '<div class="empty">先在「服务器」页添加面板</div>'; return; }
@@ -592,33 +607,63 @@ async function loadFiles(){
   let entries;
   try { entries = (await httpOp('list', {path: fileState.cwd})).entries; }
   catch(e){ toast('读取失败：' + e.message, 'err'); entries = []; }
-  const parts = fileState.cwd.split('/').filter(Boolean);
-  let html = '<a onclick="fileCd(\'/\')">/</a> ', acc = '';
-  for (const p of parts){
-    acc += '/' + p;
-    html += `<a onclick="fileCd('${jsq(acc)}')">${esc(p)}</a> / `;
+  renderFiles(entries, fileState.cwd);
+}
+
+// 文件名与路径只能进入文本节点/闭包，不进入 HTML 或内联 JavaScript。
+function renderFiles(entries, cwd){
+  const crumb = $('#crumb');
+  crumb.replaceChildren();
+  function crumbLink(label, path){
+    const link = document.createElement('a');
+    link.textContent = label;
+    link.addEventListener('click', () => fileCd(path));
+    crumb.append(link, document.createTextNode(' / '));
   }
-  $('#crumb').innerHTML = html;
+  crumbLink('/', '/');
+  let acc = '';
+  for (const part of cwd.split('/').filter(Boolean)){
+    acc += '/' + part;
+    crumbLink(part, acc);
+  }
   entries.sort((a,b) => (b.is_dir - a.is_dir) || a.name.localeCompare(b.name));
+  const list = $('#fileList');
+  list.replaceChildren();
   if (!entries.length){
-    $('#fileList').innerHTML = '<div class="empty">目录为空</div>';
+    const empty = document.createElement('div');
+    empty.className = 'empty'; empty.textContent = '目录为空'; list.append(empty);
     return;
   }
-  $('#fileList').innerHTML = '<table><tr><th style="width:38%">名称</th><th>大小</th><th>权限</th><th>修改时间</th><th style="width:230px">操作</th></tr>' +
-    entries.map(f => {
-      const fp = jsq(joinPath(fileState.cwd, f.name));
-      const nameCell = f.is_dir
-        ? `<td class="name dir" onclick="fileCd('${fp}')">📁 ${esc(f.name)}</td>`
-        : `<td class="name" onclick="download('${fp}')">📄 ${esc(f.name)}</td>`;
-      return '<tr>' + nameCell +
-        `<td class="dim">${f.is_dir ? '目录' : fmtSize(f.size)}</td>` +
-        `<td class="dim">${esc(f.mode)}</td><td class="dim">${esc(f.mtime)}</td>` +
-        '<td class="dim">' +
-        `<button class="ghost mini" onclick="download('${fp}')">下载</button>` +
-        `<button class="ghost mini" onclick="renamePrompt('${fp}', ${f.is_dir})">改名</button>` +
-        `<button class="danger mini" onclick="delPrompt('${fp}', ${f.is_dir})">删除</button>` +
-        '</td></tr>';
-    }).join('') + '</table>';
+  const table = document.createElement('table');
+  const header = document.createElement('tr');
+  for (const label of ['名称','大小','权限','修改时间','操作']){
+    const th = document.createElement('th'); th.textContent = label; header.append(th);
+  }
+  table.append(header);
+  for (const f of entries){
+    const fp = joinPath(cwd, f.name), isDir = !!f.is_dir;
+    const row = document.createElement('tr');
+    function cell(text, cls){
+      const td = document.createElement('td');
+      td.textContent = text; td.className = cls; row.append(td); return td;
+    }
+    const name = cell(f.name, isDir ? 'name dir' : 'name');
+    name.addEventListener('click', () => isDir ? fileCd(fp) : download(fp));
+    cell(isDir ? '目录' : fmtSize(f.size), 'dim');
+    cell(f.mode, 'dim'); cell(f.mtime, 'dim');
+    const ops = cell('', 'dim');
+    for (const [label, cls, action] of [
+      ['下载', 'ghost mini', () => download(fp)],
+      ['改名', 'ghost mini', () => renamePrompt(fp, isDir)],
+      ['删除', 'danger mini', () => delPrompt(fp, isDir)]
+    ]){
+      const button = document.createElement('button');
+      button.textContent = label; button.className = cls;
+      button.addEventListener('click', action); ops.append(button);
+    }
+    table.append(row);
+  }
+  list.append(table);
 }
 
 function fileCd(p){ fileState.cwd = p; loadFiles(); }

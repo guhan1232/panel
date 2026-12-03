@@ -22,6 +22,22 @@ import (
 
 var portSpecRe = regexp.MustCompile(`^\d+(-\d+)?(,\d+(-\d+)?)*$`)
 
+// 命令执行边界，离线测试使用替身，绝不触碰宿主防火墙。
+var runFirewall = execx.Run
+
+func validateDirection(r *FirewallRule, tool string) error {
+	if r.Direction != "" && r.Direction != "in" && r.Direction != "out" {
+		return fmt.Errorf("方向须为 in/out: %s", r.Direction)
+	}
+	if tool != "ufw" && tool != "firewalld" {
+		return fmt.Errorf("不支持的防火墙: %s", tool)
+	}
+	if tool == "firewalld" && r.Direction == "out" {
+		return fmt.Errorf("firewalld 暂不支持出站方向 out，未执行任何规则命令")
+	}
+	return nil
+}
+
 // panelListen 面板监听地址（install/sync 时防自锁放行）。
 var panelListen string
 
@@ -34,7 +50,7 @@ type FirewallRule struct {
 	Action    string    `gorm:"size:8" json:"action"`    // accept | deny
 	Direction string    `gorm:"size:8" json:"direction"` // in | out
 	Remark    string    `gorm:"size:128" json:"remark"`
-	Auto      bool      `json:"auto"` // 系统生成（防扫描预置等）
+	Auto      bool      `json:"auto"`               // 系统生成（防扫描预置等）
 	Applied   string    `gorm:"type:text" json:"-"` // 已执行命令（删除/同步重放用）
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -63,10 +79,10 @@ func Register(api gin.IRouter, listen string, gdb *gorm.DB) {
 }
 
 func detect() (string, error) {
-	if out, _, err := execx.Run("firewall", 10*time.Second, "ufw", "--version"); err == nil && strings.Contains(out, "ufw") {
+	if out, _, err := runFirewall("firewall", 10*time.Second, "ufw", "--version"); err == nil && strings.Contains(out, "ufw") {
 		return "ufw", nil
 	}
-	if _, _, err := execx.Run("firewall", 10*time.Second, "firewall-cmd", "--version"); err == nil {
+	if _, _, err := runFirewall("firewall", 10*time.Second, "firewall-cmd", "--version"); err == nil {
 		return "firewalld", nil
 	}
 	return "", fmt.Errorf("未检测到 ufw 或 firewalld（面板需部署在 Linux 上）")
@@ -74,13 +90,13 @@ func detect() (string, error) {
 
 // detectPM 探测包管理器（debian→apt，rhel→dnf/yum）。
 func detectPM() (string, error) {
-	if _, _, err := execx.Run("firewall", 5*time.Second, "apt-get", "--version"); err == nil {
+	if _, _, err := runFirewall("firewall", 5*time.Second, "apt-get", "--version"); err == nil {
 		return "apt", nil
 	}
-	if _, _, err := execx.Run("firewall", 5*time.Second, "dnf", "--version"); err == nil {
+	if _, _, err := runFirewall("firewall", 5*time.Second, "dnf", "--version"); err == nil {
 		return "dnf", nil
 	}
-	if _, _, err := execx.Run("firewall", 5*time.Second, "yum", "--version"); err == nil {
+	if _, _, err := runFirewall("firewall", 5*time.Second, "yum", "--version"); err == nil {
 		return "yum", nil
 	}
 	return "", fmt.Errorf("未识别的包管理器（仅支持 apt/dnf/yum 系发行版）")
@@ -107,10 +123,10 @@ func status(c *gin.Context) {
 	enabled := false
 	antiScan := core.GetSetting(dbh, KAntiScan) == "1"
 	if tool == "ufw" {
-		out, _, _ := execx.Run("firewall", 10*time.Second, "ufw", "status")
+		out, _, _ := runFirewall("firewall", 10*time.Second, "ufw", "status")
 		enabled = strings.Contains(out, "Status: active")
 	} else {
-		out, _, err := execx.Run("firewall", 10*time.Second, "firewall-cmd", "--state")
+		out, _, err := runFirewall("firewall", 10*time.Second, "firewall-cmd", "--state")
 		enabled = err == nil && strings.TrimSpace(out) == "running"
 	}
 	core.OK(c, gin.H{"tool": tool, "enabled": enabled, "anti_scan": antiScan})
@@ -137,18 +153,18 @@ func switchFw(c *gin.Context) {
 		sshPorts := detectSSHPorts()
 		if tool == "ufw" {
 			for _, p := range sshPorts {
-				_, _, _ = execx.Run("firewall", 15*time.Second, "ufw", "allow", p+"/tcp")
+				_, _, _ = runFirewall("firewall", 15*time.Second, "ufw", "allow", p+"/tcp")
 			}
-			_, _, _ = execx.Run("firewall", 15*time.Second, "ufw", "allow", panelPort()+"/tcp")
-			out, code, err = execx.Run("firewall", 60*time.Second, "ufw", "--force", "enable")
+			_, _, _ = runFirewall("firewall", 15*time.Second, "ufw", "allow", panelPort()+"/tcp")
+			out, code, err = runFirewall("firewall", 60*time.Second, "ufw", "--force", "enable")
 		} else {
-			out, code, err = execx.Run("firewall", 60*time.Second, "sh", "-c", "systemctl enable --now firewalld")
+			out, code, err = runFirewall("firewall", 60*time.Second, "sh", "-c", "systemctl enable --now firewalld")
 			if err == nil && code == 0 {
 				for _, p := range sshPorts {
-					_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
+					_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
 				}
-				_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
-				_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--reload")
+				_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
+				_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 			}
 		}
 		if err != nil || code != 0 {
@@ -159,9 +175,9 @@ func switchFw(c *gin.Context) {
 		return
 	}
 	if tool == "ufw" {
-		out, code, err = execx.Run("firewall", 60*time.Second, "ufw", "disable")
+		out, code, err = runFirewall("firewall", 60*time.Second, "ufw", "disable")
 	} else {
-		out, code, err = execx.Run("firewall", 60*time.Second, "sh", "-c", "systemctl disable --now firewalld")
+		out, code, err = runFirewall("firewall", 60*time.Second, "sh", "-c", "systemctl disable --now firewalld")
 	}
 	if err != nil || code != 0 {
 		core.Err(c, 500, fmt.Sprintf("关闭 %s 失败(exit %d): %s", tool, code, out))
@@ -210,10 +226,10 @@ func expandGroups(spec string) ([]string, error) {
 
 // appliedCmd 已应用的命令（删除/同步重放）。
 type appliedCmd struct {
-	Args            []string `json:"args,omitempty"`            // ufw 参数（不含 ufw 本体）
-	FwCmdArgs       []string `json:"fw_cmd_args,omitempty"`     // firewalld 参数（不含 firewall-cmd 本体）
+	Args            []string `json:"args,omitempty"`               // ufw 参数（不含 ufw 本体）
+	FwCmdArgs       []string `json:"fw_cmd_args,omitempty"`        // firewalld 参数（不含 firewall-cmd 本体）
 	RemoveFwCmdArgs []string `json:"remove_fw_cmd_args,omitempty"` // firewalld 删除参数
-	RemoveArgs      []string `json:"remove_args,omitempty"`     // ufw 删除参数
+	RemoveArgs      []string `json:"remove_args,omitempty"`        // ufw 删除参数
 	// 旧版字段（v0.42.18 之前）：Shell 回放存在拼接注入风险，已废弃——
 	// 仅为 JSON 兼容保留定义，删除/同步不再执行 Shell 回放。
 	Shell       string `json:"shell,omitempty"`
@@ -257,7 +273,10 @@ func ufwArgs(r *FirewallRule, group string, withComment bool) []string {
 
 // firewalldRuleArgs 生成一条规则的 firewall-cmd 参数数组（不经 shell，杜绝拼接注入）。
 // Source 已在 applyRule 中严格校验为合法 IP/CIDR；端口与协议均为白名单值。
-func firewalldRuleArgs(r *FirewallRule, group string) (args, removeArgs []string) {
+func firewalldRuleArgs(r *FirewallRule, group string) (args, removeArgs []string, err error) {
+	if err = validateDirection(r, "firewalld"); err != nil {
+		return nil, nil, err
+	}
 	if r.Source == "" && r.Action == "accept" && r.Direction == "in" {
 		port := strings.ReplaceAll(group, ":", "-")
 		args = []string{"--permanent", "--add-port=" + port + "/" + r.Protocol}
@@ -281,7 +300,6 @@ func firewalldRuleArgs(r *FirewallRule, group string) (args, removeArgs []string
 		parts = append(parts, "accept")
 	}
 	rich := "rule " + strings.Join(parts, " ")
-	_ = r.Direction // firewalld 出站需 direct 规则，这里统一入站富规则
 	args = []string{"--permanent", "--add-rich-rule=" + rich}
 	removeArgs = []string{"--permanent", "--remove-rich-rule=" + rich}
 	return
@@ -307,6 +325,9 @@ func validateSource(source string) error {
 
 // applyRule 执行规则（ufw/firewalld），返回已应用命令记录。
 func applyRule(r *FirewallRule, tool string) ([]appliedCmd, error) {
+	if err := validateDirection(r, tool); err != nil {
+		return nil, err
+	}
 	groups, err := expandGroups(r.Ports)
 	if err != nil {
 		return nil, err
@@ -318,19 +339,22 @@ func applyRule(r *FirewallRule, tool string) ([]appliedCmd, error) {
 	for _, g := range groups {
 		if tool == "ufw" {
 			args := ufwArgs(r, g, true)
-			out, code, err := execx.Run("firewall", 30*time.Second, "ufw", args...)
+			out, code, err := runFirewall("firewall", 30*time.Second, "ufw", args...)
 			if err != nil && strings.Contains(out, "comment") {
 				// 老版本 ufw 不支持 comment，去注释重试
 				args = ufwArgs(r, g, false)
-				out, code, err = execx.Run("firewall", 30*time.Second, "ufw", args...)
+				out, code, err = runFirewall("firewall", 30*time.Second, "ufw", args...)
 			}
 			if err != nil {
 				return cmds, fmt.Errorf("ufw 执行失败(exit %d): %s", code, out)
 			}
 			cmds = append(cmds, appliedCmd{Args: args, RemoveArgs: append([]string{"delete"}, args...)})
 		} else {
-			fwArgs, fwRemove := firewalldRuleArgs(r, g)
-			out, code, err := execx.Run("firewall", 30*time.Second, "firewall-cmd", fwArgs...)
+			fwArgs, fwRemove, err := firewalldRuleArgs(r, g)
+			if err != nil {
+				return cmds, err
+			}
+			out, code, err := runFirewall("firewall", 30*time.Second, "firewall-cmd", fwArgs...)
 			if err != nil && (strings.Contains(out, "ALREADY_ENABLED") || strings.Contains(out, "already")) {
 				err = nil
 			}
@@ -341,30 +365,41 @@ func applyRule(r *FirewallRule, tool string) ([]appliedCmd, error) {
 		}
 	}
 	if tool == "firewalld" {
-		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--reload")
+		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
 	return cmds, nil
 }
 
 // removeRule 删除规则：ufw 回放参数数组；firewalld 按规则对象重新生成删除参数。
 // 存量数据中的 Shell 字符串记录不再回放（避免执行历史遗留的拼接命令）。
-func removeRule(r *FirewallRule) {
-	tool, _ := detect()
+func removeRule(r *FirewallRule) error {
+	tool, err := detect()
+	if err != nil {
+		return err
+	}
+	if err := validateDirection(r, tool); err != nil {
+		return err
+	}
 	groups, err := expandGroups(r.Ports)
-	if err == nil {
-		for _, g := range groups {
-			if tool == "ufw" {
-				args := ufwArgs(r, g, r.Remark != "")
-				_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", append([]string{"delete"}, args...)...)
-			} else {
-				_, fwRemove := firewalldRuleArgs(r, g)
-				_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", fwRemove...)
+	if err != nil {
+		return err
+	}
+	for _, g := range groups {
+		if tool == "ufw" {
+			args := ufwArgs(r, g, r.Remark != "")
+			_, _, _ = runFirewall("firewall", 30*time.Second, "ufw", append([]string{"delete"}, args...)...)
+		} else {
+			_, fwRemove, err := firewalldRuleArgs(r, g)
+			if err != nil {
+				return err
 			}
+			_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", fwRemove...)
 		}
 	}
 	if tool == "firewalld" {
-		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--reload")
+		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
+	return nil
 }
 
 // detectSSHPorts 探测 sshd 实际监听端口：ss -tlnp 为准（多端口/多地址监听全部纳入），
@@ -372,7 +407,7 @@ func removeRule(r *FirewallRule) {
 // 防自锁关键：sshd 多端口监听时只放行其中一个，另一端口会被默认拒绝锁外。
 func detectSSHPorts() []string {
 	set := map[string]bool{}
-	if out, _, err := execx.Run("firewall", 5*time.Second, "sh", "-c",
+	if out, _, err := runFirewall("firewall", 5*time.Second, "sh", "-c",
 		"ss -tlnp 2>/dev/null | awk '/[s]shd/{print $4}'"); err == nil {
 		for _, f := range strings.Fields(out) {
 			if i := strings.LastIndex(f, ":"); i >= 0 {
@@ -382,7 +417,7 @@ func detectSSHPorts() []string {
 			}
 		}
 	}
-	if out, _, err := execx.Run("firewall", 5*time.Second, "sh", "-c",
+	if out, _, err := runFirewall("firewall", 5*time.Second, "sh", "-c",
 		"grep -Ei '^[[:space:]]*Port[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null"); err == nil {
 		for _, line := range strings.Split(out, "\n") {
 			if f := strings.Fields(line); len(f) >= 2 {
@@ -407,13 +442,13 @@ func detectSSHPorts() []string {
 func allowSSHPorts(tool string) {
 	for _, p := range detectSSHPorts() {
 		if tool == "ufw" {
-			_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", p+"/tcp")
+			_, _, _ = runFirewall("firewall", 30*time.Second, "ufw", "allow", p+"/tcp")
 		} else {
-			_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
+			_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
 		}
 	}
 	if tool != "ufw" {
-		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--reload")
+		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
 }
 
@@ -425,10 +460,10 @@ func ensureBase() {
 	}
 	allowSSHPorts(tool)
 	if tool == "ufw" {
-		_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", panelPort()+"/tcp")
+		_, _, _ = runFirewall("firewall", 30*time.Second, "ufw", "allow", panelPort()+"/tcp")
 	} else {
-		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
-		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--reload")
+		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
+		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
 }
 
@@ -445,7 +480,7 @@ func seedIfEmpty() {
 	}
 	now := time.Now()
 	if tool == "ufw" {
-		out, _, _ := execx.Run("firewall", 15*time.Second, "ufw", "status")
+		out, _, _ := runFirewall("firewall", 15*time.Second, "ufw", "status")
 		seen := map[string]bool{}
 		for _, line := range strings.Split(out, "\n") {
 			f := strings.Fields(line)
@@ -472,7 +507,7 @@ func seedIfEmpty() {
 			dbh.Create(&row)
 		}
 	} else {
-		out, _, _ := execx.Run("firewall", 15*time.Second, "firewall-cmd", "--list-ports", "--permanent")
+		out, _, _ := runFirewall("firewall", 15*time.Second, "firewall-cmd", "--list-ports", "--permanent")
 		for _, p := range strings.Fields(out) {
 			port, proto := p, "tcp"
 			if i := strings.Index(p, "/"); i > 0 {
@@ -516,6 +551,10 @@ func addRule(c *gin.Context) {
 		return
 	}
 	r := FirewallRule{Protocol: req.Protocol, Ports: strings.ReplaceAll(req.Ports, "，", ","), Source: strings.TrimSpace(req.Source), Action: req.Action, Direction: req.Direction, Remark: strings.TrimSpace(req.Remark)}
+	if err := validateDirection(&r, tool); err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
 	cmds, err := applyRule(&r, tool)
 	if err != nil {
 		core.Err(c, 500, err.Error())
@@ -536,7 +575,10 @@ func delRule(c *gin.Context) {
 		core.Err(c, 404, "规则不存在")
 		return
 	}
-	removeRule(&r)
+	if err := removeRule(&r); err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
 	dbh.Delete(&r)
 	core.OK(c, nil)
 }
@@ -554,6 +596,14 @@ func importRules(c *gin.Context) {
 	if err != nil {
 		core.Err(c, 400, err.Error())
 		return
+	}
+	// 整批预检方向，避免前面的入站规则已生效后才发现不支持的出站规则。
+	for i := range req.Rules {
+		req.Rules[i].Direction = strings.ToLower(strings.TrimSpace(req.Rules[i].Direction))
+		if err := validateDirection(&req.Rules[i], tool); err != nil {
+			core.Err(c, 400, err.Error())
+			return
+		}
 	}
 	ok, fail := 0, 0
 	var lastErr string
@@ -616,9 +666,15 @@ func syncRules(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	ensureBase()
 	var rows []FirewallRule
 	dbh.Order("id ASC").Find(&rows)
+	for i := range rows {
+		if err := validateDirection(&rows[i], tool); err != nil {
+			core.Err(c, 400, err.Error())
+			return
+		}
+	}
+	ensureBase()
 	ok, fail := 0, 0
 	var lastErr string
 	for i := range rows {
@@ -660,7 +716,7 @@ func antiScan(c *gin.Context) {
 	if req.Enabled {
 		if tool == "ufw" {
 			for _, p := range detectSSHPorts() {
-				_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "limit", p+"/tcp")
+				_, _, _ = runFirewall("firewall", 30*time.Second, "ufw", "limit", p+"/tcp")
 			}
 		}
 		for _, p := range antiScanPorts {
@@ -690,7 +746,7 @@ func antiScan(c *gin.Context) {
 	}
 	if tool == "ufw" {
 		for _, p := range detectSSHPorts() {
-			_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "limit", p+"/tcp")
+			_, _, _ = runFirewall("firewall", 30*time.Second, "ufw", "limit", p+"/tcp")
 		}
 	}
 	core.SetSetting(dbh, KAntiScan, "0")
@@ -712,23 +768,23 @@ func install(c *gin.Context) {
 	var code int
 	sshPorts := detectSSHPorts()
 	if pm == "apt" {
-		out, code, err = execx.Run("firewall", 600*time.Second, "sh", "-c", "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw")
+		out, code, err = runFirewall("firewall", 600*time.Second, "sh", "-c", "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw")
 		tool = "ufw"
 		if err != nil {
 			core.Err(c, 500, fmt.Sprintf("安装 ufw 失败(exit %d): %s", code, out))
 			return
 		}
 		for _, p := range sshPorts {
-			_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", p+"/tcp")
+			_, _, _ = runFirewall("firewall", 30*time.Second, "ufw", "allow", p+"/tcp")
 		}
-		_, _, _ = execx.Run("firewall", 30*time.Second, "ufw", "allow", panelPort()+"/tcp")
-		out, code, err = execx.Run("firewall", 30*time.Second, "ufw", "--force", "enable")
+		_, _, _ = runFirewall("firewall", 30*time.Second, "ufw", "allow", panelPort()+"/tcp")
+		out, code, err = runFirewall("firewall", 30*time.Second, "ufw", "--force", "enable")
 		if err != nil {
 			core.Err(c, 500, fmt.Sprintf("启用 ufw 失败(exit %d): %s（已放行 SSH %s 与面板端口 %s）", code, out, strings.Join(sshPorts, "/"), panelPort()))
 			return
 		}
 	} else {
-		out, code, err = execx.Run("firewall", 600*time.Second, "sh", "-c", pm+" install -y firewalld && systemctl enable --now firewalld")
+		out, code, err = runFirewall("firewall", 600*time.Second, "sh", "-c", pm+" install -y firewalld && systemctl enable --now firewalld")
 		tool = "firewalld"
 		if err != nil {
 			core.Err(c, 500, fmt.Sprintf("安装 firewalld 失败(exit %d): %s", code, out))
@@ -736,10 +792,10 @@ func install(c *gin.Context) {
 		}
 		// 防自锁：SSH（全部实际监听端口）与面板端口一并放行
 		for _, p := range sshPorts {
-			_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
+			_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
 		}
-		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
-		_, _, _ = execx.Run("firewall", 30*time.Second, "firewall-cmd", "--reload")
+		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
+		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
 	slog.Info("防火墙安装完成", "tool", tool, "panel_port", panelPort(), "ssh_ports", strings.Join(sshPorts, "/"))
 	core.OK(c, gin.H{"ok": true, "tool": tool, "ssh_ports": sshPorts,

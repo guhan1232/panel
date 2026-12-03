@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 	"gorm.io/gorm"
 
+	"cnb.cool/hanyuxin/panel/internal/auth"
 	"cnb.cool/hanyuxin/panel/internal/config"
 	"cnb.cool/hanyuxin/panel/internal/execx"
 	"cnb.cool/hanyuxin/panel/internal/platform"
@@ -83,14 +84,14 @@ func Register(api gin.IRouter, db *gorm.DB) {
 	if err := db.AutoMigrate(&TerminalLog{}); err != nil {
 		slog.Warn("终端记录表迁移失败", "err", err)
 	}
-	api.GET("/ws/terminal", func(c *gin.Context) { handle(c, db) })
+	api.GET("/ws/terminal", auth.RequireExecution(), func(c *gin.Context) { handle(c, db) })
 }
 
 // RegisterDockerExec 容器终端 WS：?name=<容器名>&sh=bash。
 // docker exec 交互（复用本机终端 PTY 通道）；sh 缺省 bash，bash 不存在自动回退 sh。
 // 输入逐行落 TerminalLog（与本机/SSH 终端同一记录器），保证留痕完整。
 func RegisterDockerExec(api gin.IRouter, db *gorm.DB) {
-	api.GET("/ws/docker-exec", func(c *gin.Context) { handleDockerExec(c, db) })
+	api.GET("/ws/docker-exec", auth.RequireExecution(), func(c *gin.Context) { handleDockerExec(c, db) })
 }
 
 // RegisterSSH 多标签 SSH 终端 WS：?host_id=N 或 ?quick=1（临时连接，凭据在首条消息里，用后即弃）。
@@ -99,13 +100,14 @@ func RegisterSSH(api gin.IRouter, db *gorm.DB, cfg *config.Config) {
 	if err := db.AutoMigrate(&SSHHost{}); err != nil {
 		slog.Warn("SSH 主机表迁移失败", "err", err)
 	}
-	api.GET("/ws/ssh", func(c *gin.Context) { handleSSH(c, db) })
+	api.GET("/ws/ssh", auth.RequireExecution(), func(c *gin.Context) { handleSSH(c, db) })
 }
 
 // handleSSH SSH 远程终端会话。
 // 连接方式二选一：
 //  1. ?host_id=N —— 使用收藏主机存储的加密凭据；
 //  2. 首条 wsMsg{Type:"cred", ...} —— 临时快速连接，凭据仅存于本次会话内存，连接结束即丢弃。
+//
 // 会话空闲（无 input）超过 idleSeconds 触发提醒帧 {type:"idle"}，前端弹窗确认；再超时服务端断开。
 func handleSSH(c *gin.Context, db *gorm.DB) {
 	ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)

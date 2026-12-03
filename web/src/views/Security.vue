@@ -453,7 +453,6 @@ async function confirmFix(components: string[]) {
   fixJob.summary = ''
   fixJob.step = ''
   fixJob.total = components.length || fixableCount.value
-  fixJob.success = 0
   fixJob.failed = 0
   stopFixPoll()
   fixTimer = setInterval(pollFix, 2000)

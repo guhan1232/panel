@@ -1138,6 +1138,7 @@ async function deleteBackup(file: string) {
 // ---- 一键检查更新 ----
 const upgrading = ref('')
 const updateResult = ref<{ name: string; changed: boolean; output: string } | null>(null)
+const updateDlg = ref(false)
 
 // ---- 更新历史 ----
 const historyDlg = ref(false)
@@ -1160,6 +1161,7 @@ async function checkUpdate(row: any) {
   try {
     const d: any = await api.post(`/apps/docker/compose/${encodeURIComponent(name)}/upgrade`, {}, { timeout: 920000 })
     updateResult.value = { name, changed: !!d.changed, output: d.output || '' }
+    updateDlg.value = true
     if (d.changed) ElMessage.success(`${name} 已更新到最新镜像并重建`)
     else ElMessage.info(`${name} 已是最新版本`)
     load()

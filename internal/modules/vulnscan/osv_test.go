@@ -1,6 +1,127 @@
 package vulnscan
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type osvTransport func(*http.Request) (*http.Response, error)
+
+func (f osvTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestOSVScanMappingAndFailures(t *testing.T) {
+	cases := []struct {
+		name    string
+		inputs  []string
+		want    []string
+		wantErr bool
+	}{
+		{"adjacent", []string{"A", "A", "B"}, []string{"A", "A", "B"}, false},
+		{"non-adjacent", []string{"A", "B", "A", "C", "B"}, []string{"A", "B", "A", "C", "B"}, false},
+		{"empty-and-failed", []string{"empty", "http-error", "empty", "bad-json", "timeout", "http-error"}, []string{"empty", "failed", "empty", "failed", "failed", "failed"}, false},
+		{"partial", []string{"A", "http-error", "B", "A", "http-error", "empty"}, []string{"A", "failed", "B", "A", "failed", "empty"}, false},
+		{"all-empty", []string{"empty", "empty"}, []string{"empty", "empty"}, false},
+		{"probe-failed", []string{"http-error", "A"}, nil, true},
+		{"no-queries", nil, []string{}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			counts := map[string]int{}
+			old := osvHTTPClient
+			osvHTTPClient = &http.Client{Transport: osvTransport(func(r *http.Request) (*http.Response, error) {
+				var q osvQuery
+				if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+					return nil, err
+				}
+				name := q.Package.Name
+				mu.Lock()
+				counts[name]++
+				mu.Unlock()
+				status, body := 200, `{"vulns":[{"id":"`+name+`"}]}`
+				switch name {
+				case "empty":
+					body = `{}`
+				case "http-error":
+					status, body = 503, `unavailable`
+				case "bad-json":
+					body = `{invalid`
+				case "timeout":
+					return nil, context.DeadlineExceeded
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})}
+			t.Cleanup(func() { osvHTTPClient = old })
+			var queries []osvQuery
+			for _, name := range tc.inputs {
+				queries = append(queries, osvQuery{Package: osvPkg{Name: name, Ecosystem: "Debian:12"}, Version: "1"})
+			}
+			results, err := osvScan(queries)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error: %v", err)
+			}
+			if !tc.wantErr {
+				got := make([]string, len(results))
+				for i, vulns := range results {
+					switch {
+					case vulns == nil:
+						got[i] = "failed"
+					case len(vulns) == 0:
+						got[i] = "empty"
+					default:
+						got[i] = vulns[0].ID
+					}
+				}
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("got %v, want %v", got, tc.want)
+				}
+			}
+			wantCounts := map[string]int{}
+			for _, name := range tc.inputs {
+				wantCounts[name] = 1
+				if tc.wantErr {
+					break
+				}
+			}
+			if !reflect.DeepEqual(counts, wantCounts) {
+				t.Fatalf("requests: %v want %v (probe must not be repeated)", counts, wantCounts)
+			}
+		})
+	}
+}
+
+func TestOSVScanDedupeUsesFullQuery(t *testing.T) {
+	old := osvHTTPClient
+	osvHTTPClient = &http.Client{Transport: osvTransport(func(r *http.Request) (*http.Response, error) {
+		var q osvQuery
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			return nil, err
+		}
+		data, _ := json.Marshal(map[string]any{"vulns": []osvVuln{{ID: q.Package.Ecosystem + "/" + q.Version}}})
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(string(data))), Request: r}, nil
+	})}
+	t.Cleanup(func() { osvHTTPClient = old })
+	queries := []osvQuery{
+		{Package: osvPkg{Name: "pkg", Ecosystem: "Debian:12"}, Version: "1"},
+		{Package: osvPkg{Name: "pkg", Ecosystem: "Debian:12"}, Version: "2"},
+		{Package: osvPkg{Name: "pkg", Ecosystem: "Debian:13"}, Version: "1"},
+	}
+	results, err := osvScan(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, q := range queries {
+		if len(results[i]) != 1 || results[i][0].ID != q.Package.Ecosystem+"/"+q.Version {
+			t.Fatalf("result %d: %v", i, results[i])
+		}
+	}
+}
 
 // 已知官方示例分数验证 CVSS v3.1 基础分计算。
 func TestCVSSBaseScore(t *testing.T) {

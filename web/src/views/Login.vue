@@ -76,7 +76,7 @@
             <div class="qr-wrap">
               <template v-if="qrState !== 'expired'">
                 <div class="qr-box" :class="{ 'qr-box--scanned': qrState === 'scanned' }">
-                  <QrcodeVue v-if="qrText" :value="qrText" :size="188" level="M" render-as="svg" />
+                  <QrcodeVue v-if="qrText" :value="qrText" :width="188" error-correction-level="M" />
                   <div v-if="qrState === 'scanned'" class="qr-scan-mask">
                     <MobileOutlined class="qr-scan-mask__icon" />
                     <span>已扫码 · 请在手机上确认</span>

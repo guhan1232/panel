@@ -97,7 +97,7 @@ func main() {
 	token := flag.String("t", "", "节点接入 token（面板-节点管理页获取；建议配合 systemd EnvironmentFile 传入，避免出现在 ps/命令历史）")
 	tokenFile := flag.String("token-file", "", "token 文件路径（0600，优先于 -t；面板 SSH 接入默认使用此方式，token 不出现在 ps/unit）")
 	name := flag.String("name", "", "节点名称（默认取主机名）")
-	caPin := flag.String("ca-pin", "", "面板 TLS 证书 SPKI SHA256 指纹（hex 或 base64）。提供后严格校验面板证书；缺省仅建议自签环境使用（中间人可冒充面板下发 root 命令）")
+	caPin := flag.String("ca-pin", "", "面板 TLS 证书 SPKI SHA256 指纹（hex 或 base64，须通过可信渠道核对）。指定后仅允许 TLS 并严格校验 pin；未指定时使用系统 CA 校验")
 	flag.Parse()
 
 	// token 解析：-token-file 优先（0600 文件，防 ps/命令历史泄露）
@@ -160,14 +160,9 @@ func run(server, token, nodeName, hostname, caPin string, quit <-chan os.Signal)
 	// token/name 不再进入 URL 查询参数（可能落入反代访问日志），改为握手后首条 hello 携带；
 	// 面板同时兼容旧版 query 方式（v0.42.20+ 优先 hello）。
 	dialURL := wsURL + "/api/ws/agent"
-	tlsCfg := &tls.Config{InsecureSkipVerify: true} //nolint:gosec // 自签面板兜底；配置 --ca-pin 后强制校验
-	if pin := strings.TrimSpace(caPin); pin != "" {
-		tlsCfg.InsecureSkipVerify = false
-		tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			return verifyCAPin(rawCerts, pin)
-		}
-	} else {
-		slog.Warn("未配置 --ca-pin，TLS 证书校验已跳过；中间人可冒充面板向本机下发 root 命令。建议执行：openssl s_client -connect <面板> </dev/null 2>/dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256")
+	tlsCfg, err := agentTLSConfig(wsURL, caPin)
+	if err != nil {
+		return err
 	}
 	dialer := &websocket.Dialer{TLSClientConfig: tlsCfg, HandshakeTimeout: 15 * time.Second}
 	ws, _, err := dialer.Dial(dialURL, nil)
@@ -214,6 +209,34 @@ func run(server, token, nodeName, hostname, caPin string, quit <-chan os.Signal)
 			handleTermClose(in)
 		}
 	}
+}
+
+// agentTLSConfig 将系统 CA 信任与显式 SPKI pin 信任分开。pin 是唯一信任锚，
+// 不先做 CA 校验（允许自签）；任何 pin 不匹配均在 WebSocket/hello 发送前失败。
+func agentTLSConfig(wsURL, caPin string) (*tls.Config, error) {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	pin := strings.TrimSpace(caPin)
+	if pin == "" {
+		return cfg, nil
+	}
+	u, err := url.Parse(wsURL)
+	if err != nil || u.Scheme != "wss" || u.Host == "" {
+		return nil, fmt.Errorf("配置 --ca-pin 时必须使用 https/wss，禁止明文传输")
+	}
+	// 配置错误在连接前报出，而不是退回无校验模式。
+	hexPin, hexErr := hex.DecodeString(pin)
+	base64Pin, base64Err := base64.StdEncoding.DecodeString(pin)
+	if (hexErr != nil || len(hexPin) != sha256.Size) && (base64Err != nil || len(base64Pin) != sha256.Size) {
+		return nil, fmt.Errorf("--ca-pin 必须是 SHA256 hex 或 base64 指纹")
+	}
+	cfg.InsecureSkipVerify = true //nolint:gosec // 由下面的严格 pin 校验替代 CA 校验，绝不无条件放行
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		if len(cs.PeerCertificates) == 0 {
+			return fmt.Errorf("面板未出示证书")
+		}
+		return verifyCAPin([][]byte{cs.PeerCertificates[0].Raw}, pin)
+	}
+	return cfg, nil
 }
 
 // verifyCAPin 校验面板证书 SPKI SHA256 指纹（接受 hex 或 base64 两种写法）。

@@ -8,7 +8,9 @@
 package store
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/url"
 	"os"
@@ -29,6 +31,7 @@ type SSHConfig struct {
 	User     string `json:"ssh_user"`     // 空 = root
 	Password string `json:"ssh_password"` // dpapi: 密文
 	Key      string `json:"ssh_key"`      // dpapi: 密文（私钥 PEM，可选）
+	HostKey  string `json:"ssh_host_key"` // 人工核对并确认的 SSH SHA256 指纹（绑定实际 host:port）
 }
 
 // FTPConfig FTP 直连配置。
@@ -69,6 +72,7 @@ type View struct {
 		User        string `json:"ssh_user"`
 		HasPassword bool   `json:"has_password"`
 		HasKey      bool   `json:"has_key"`
+		HostKey     string `json:"ssh_host_key"`
 		Ready       bool   `json:"ready"`
 	} `json:"ssh"`
 	FTP struct {
@@ -131,13 +135,14 @@ func (s *Store) saveLocked() {
 	}
 }
 
-// Get 按 ID 取（引用只读使用）。
+// Get 按 ID 取快照，避免异步连接与管理页编辑共享可变凭据/地址。
 func (s *Store) Get(id string) *Server {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, sv := range s.Servers {
 		if sv.ID == id {
-			return sv
+			copy := *sv
+			return &copy
 		}
 	}
 	return nil
@@ -190,6 +195,7 @@ func (sv *Server) view() *View {
 	v.SSH.Host, v.SSH.Port, v.SSH.User = sv.SSHTarget()
 	v.SSH.HasPassword = sv.SSH.Password != ""
 	v.SSH.HasKey = sv.SSH.Key != ""
+	v.SSH.HostKey = sv.SSH.HostKey
 	v.SSH.Ready = sv.HasSSH()
 	v.FTP.Host, v.FTP.Port, v.FTP.User = sv.FTPTarget()
 	v.FTP.HasPassword = sv.FTP.Password != ""
@@ -211,6 +217,9 @@ type SavePayload struct {
 	Clear    bool      `json:"clear"`
 	SSH      SSHConfig `json:"ssh"`
 	FTP      FTPConfig `json:"ftp"`
+	// HostKeyConfirmed 由宿主在用户确认指纹后置位：目标变化时，
+	// 未确认的指纹（表单回填）一律剥除，已确认的才允许绑定新目标。
+	HostKeyConfirmed bool `json:"-"`
 }
 
 var ErrInvalidPanel = &strErr{"面板地址或安全入口无效"}
@@ -222,12 +231,17 @@ func (e *strErr) Error() string { return e.msg }
 // Upsert 应用载荷（校验 + 密文语义处理 + 持久化）。
 func (s *Store) Upsert(p SavePayload) (*Server, error) {
 	host, entrance := NormalizePanelInput(strings.TrimSpace(p.Host), strings.TrimSpace(p.Entrance))
+	if err := ValidateSSHHostKey(strings.TrimSpace(p.SSH.HostKey)); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var sv *Server
-	for _, cur := range s.Servers {
+	index := -1
+	for i, cur := range s.Servers {
 		if cur.ID == p.ID {
-			sv = cur
+			copy := *cur
+			sv, index = &copy, i
 			break
 		}
 	}
@@ -236,7 +250,12 @@ func (s *Store) Upsert(p SavePayload) (*Server, error) {
 			return nil, ErrInvalidPanel
 		}
 		sv = &Server{ID: NewID(), CreatedAt: time.Now()}
-		s.Servers = append(s.Servers, sv)
+	}
+	oldSSHHost, oldSSHPort, _ := sv.SSHTarget()
+	// 地址或入口改变代表新的面板身份：空值不再表示沿用旧凭据。
+	// 只有本次显式提供的新凭据才可关联新身份。
+	if (host != "" && host != sv.Host) || (entrance != "" && entrance != sv.Entrance) {
+		sv.BindKey, sv.Password = "", ""
 	}
 	if strings.TrimSpace(p.Name) != "" {
 		sv.Name = strings.TrimSpace(p.Name)
@@ -259,6 +278,16 @@ func (s *Store) Upsert(p SavePayload) (*Server, error) {
 	sv.SSH.Host = strings.TrimSpace(p.SSH.Host)
 	sv.SSH.Port = p.SSH.Port
 	sv.SSH.User = strings.TrimSpace(p.SSH.User)
+	sv.SSH.HostKey = strings.TrimSpace(p.SSH.HostKey)
+	newSSHHost, newSSHPort, _ := sv.SSHTarget()
+	if oldSSHHost != newSSHHost || oldSSHPort != newSSHPort {
+		// 表单回填的旧指纹不能自动信任新地址；只有宿主确认框通过
+		// （HostKeyConfirmed）的指纹才允许绑定新目标。
+		if !p.HostKeyConfirmed {
+			sv.SSH.HostKey = ""
+		}
+		sv.SSH.Password, sv.SSH.Key = "", ""
+	}
 	if err := ApplySecret(&sv.SSH.Password, p.SSH.Password, p.Clear); err != nil {
 		return nil, err
 	}
@@ -271,8 +300,26 @@ func (s *Store) Upsert(p SavePayload) (*Server, error) {
 	if err := ApplySecret(&sv.FTP.Password, p.FTP.Password, p.Clear); err != nil {
 		return nil, err
 	}
+	if index < 0 {
+		s.Servers = append(s.Servers, sv)
+	} else {
+		s.Servers[index] = sv
+	}
 	s.saveLocked()
-	return sv, nil
+	copy := *sv
+	return &copy, nil
+}
+
+// ValidateSSHHostKey 仅接受 OpenSSH SHA256 指纹；空值表示尚未受信。
+func ValidateSSHHostKey(fingerprint string) error {
+	if fingerprint == "" {
+		return nil
+	}
+	data, err := base64.RawStdEncoding.Strict().DecodeString(strings.TrimPrefix(fingerprint, "SHA256:"))
+	if !strings.HasPrefix(fingerprint, "SHA256:") || err != nil || len(data) != 32 {
+		return errors.New("SSH 主机指纹必须是 OpenSSH SHA256:... 格式")
+	}
+	return nil
 }
 
 // ApplySecret 密文字段更新语义。

@@ -5,8 +5,8 @@ package dbmgr
 import (
 	"context"
 	cryptorand "crypto/rand"
-	"encoding/hex"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -239,6 +239,7 @@ func (m *Module) installMariaDB(c *gin.Context) {
 //   - Ubuntu：apt 官方源直接安装 mysql-server；
 //   - Debian：apt 无 mysql 包，添加 MySQL 官方 APT 仓库后安装（失败时提示改用 MariaDB 备选）。
 //   - RHEL：dnf/yum 官方 mysql-server 包。
+//
 // 安装后自动修复 root 认证（Error 1698：把 root 改为密码认证并生成随机强密码），凭据写入面板连接配置。
 func (m *Module) installMySQL(c *gin.Context) {
 	var out string
@@ -1031,7 +1032,8 @@ func (m *Module) backupDelete(c *gin.Context) {
 	core.OK(c, gin.H{"ok": true})
 }
 
-// backupRestore 从备份文件恢复数据库（危险操作：整库覆盖，需 force 确认 + 审计）。
+// backupRestore 执行 dump：MySQL 按 dump 覆盖；PostgreSQL 在单事务中导入到现有库，
+// 不自动删除现有对象；对象/约束冲突立即失败并回滚，建议目标为空库。需 force 确认。
 func (m *Module) backupRestore(c *gin.Context) {
 	var req struct {
 		File  string `json:"file" binding:"required"`
@@ -1042,7 +1044,7 @@ func (m *Module) backupRestore(c *gin.Context) {
 		return
 	}
 	if !req.Force {
-		core.Err(c, 400, "恢复将整库覆盖当前数据，需传 force=true 确认")
+		core.Err(c, 400, "恢复会执行备份 SQL；PostgreSQL 为单事务导入（不清空现有库，冲突回滚），MySQL 按 dump 覆盖，需传 force=true 确认")
 		return
 	}
 	if !backupFileRe.MatchString(req.File) {
@@ -1099,8 +1101,7 @@ func (m *Module) backupRestore(c *gin.Context) {
 		if cfg.SSLMode == "" {
 			cfg.SSLMode = "disable"
 		}
-		script = fmt.Sprintf("set -o pipefail\nexport PGPASSWORD=%s\nexport PGSSLMODE=%s\ngunzip -c %s | psql -h %s -p %d -U %s -d %s",
-			shQuote(cfg.Password), shQuote(cfg.SSLMode), shQuote(backupPath), shQuote(cfg.Host), cfg.Port, shQuote(cfg.User), shQuote(database))
+		script = postgresRestoreScript(backupPath, cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.SSLMode, database)
 	}
 	if out2, code, err := execx.RunShell("dbmgr:restore", 30*time.Minute, script); err != nil {
 		core.Err(c, 500, fmt.Sprintf("恢复失败(exit %d): %s", code, tailOf(out2)))
@@ -1109,6 +1110,21 @@ func (m *Module) backupRestore(c *gin.Context) {
 	core.OK(c, gin.H{"ok": true})
 }
 
+// postgresRestoreScript 仅支持本模块 pg_dump 生成的普通 SQL（无 --create）。
+// 必须先完整解压校验，再启动事务：流式管道在 gzip 尾部损坏时可能已被 psql 提交。
+// -X 禁用本机 psqlrc，-f 与 --single-transaction 让全部 SQL 共用事务；
+// ON_ERROR_STOP 保证 SQL 错误返回非零，连接退出时未提交事务由 PostgreSQL 回滚。
+func postgresRestoreScript(path, host string, port int, user, password, sslMode, database string) string {
+	return fmt.Sprintf(`set -eu
+umask 077
+stage=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$stage"' EXIT
+export PGPASSWORD=%s
+export PGSSLMODE=%s
+gunzip -c -- %s > "$stage/restore.sql" || exit 1
+psql -X --set=ON_ERROR_STOP=1 --single-transaction -h %s -p %d -U %s -d %s --file="$stage/restore.sql"
+`, shQuote(password), shQuote(sslMode), shQuote(path), shQuote(host), port, shQuote(user), shQuote(database))
+}
 
 // applyMySQLLightweight 小内存机（≤4GB）安装后自适应轻量化：
 // 写独立配置文件（不碰发行版默认值），重启探活失败自动回滚删除；任何异常只记日志，不影响安装结果。

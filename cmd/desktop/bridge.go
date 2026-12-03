@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
+	"reflect"
 	"strings"
 	"syscall"
 	"time"
@@ -33,12 +34,13 @@ type bridge struct {
 	mgrOrigin string
 	dataDir   string
 	autotest  bool
+	bindings  map[string]reflect.Value
 }
 
 // register 注册全部绑定。注意绑定在 UI 线程同步执行：网络类操作放
 // goroutine + Dispatch 回调（如 srvProbe），其余仅做内存/磁盘快速操作。
 func (b *bridge) register() {
-	_ = b.w.Bind("appInfo", func() map[string]interface{} {
+	_ = b.bind("appInfo", func() map[string]interface{} {
 		return map[string]interface{}{
 			"version":    appVersion,
 			"data_dir":   b.dataDir,
@@ -46,12 +48,12 @@ func (b *bridge) register() {
 		}
 	})
 
-	_ = b.w.Bind("srvList", func() []*store.View { return b.st.ListViews() })
+	_ = b.bind("srvList", func() []*store.View { return b.st.ListViews() })
 
 	// srvSave JSON 载荷式新增/更新（含 SSH/FTP 直连配置）。
 	// password/bind_key/ssh_password/ssh_key/ftp_password 语义：
 	// 空串=保持不变，"\x00clear"=清除；payload.clear=true 全清。
-	_ = b.w.Bind("srvSave", func(payload string) map[string]interface{} {
+	_ = b.bind("srvSave", func(payload string) map[string]interface{} {
 		var p store.SavePayload
 		if err := json.Unmarshal([]byte(payload), &p); err != nil {
 			return map[string]interface{}{"ok": false, "msg": "参数解析失败：" + err.Error()}
@@ -61,16 +63,42 @@ func (b *bridge) register() {
 		if p.ID == "" && (p.Host == "" || p.Entrance == "") {
 			return map[string]interface{}{"ok": false, "msg": "面板地址与安全入口不能为空（面板 config.yaml 的 entrance，或 Web 端二维码中的 entrance 参数）"}
 		}
+		p.SSH.HostKey = strings.TrimSpace(p.SSH.HostKey)
+		if err := store.ValidateSSHHostKey(p.SSH.HostKey); err != nil {
+			return map[string]interface{}{"ok": false, "msg": err.Error()}
+		}
+		old := b.st.Get(p.ID)
+		target := store.Server{Host: p.Host, SSH: p.SSH}
+		if target.Host == "" && old != nil {
+			target.Host = old.Host
+		}
+		host, port, _ := target.SSHTarget()
+		// 指纹变化或连接目标变化都必须重新确认身份；回填的旧指纹
+		// 不因地址变化就自动信任新目标。
+		needTrustConfirm := p.SSH.HostKey != "" && old != nil && func() bool {
+			if old.SSH.HostKey != p.SSH.HostKey {
+				return true
+			}
+			oh, op, _ := old.SSHTarget()
+			return oh != host || op != port
+		}()
+		if old == nil {
+			needTrustConfirm = p.SSH.HostKey != ""
+		}
+		if needTrustConfirm && !confirmSSHTrust(b.w.Window(), host, port, p.SSH.HostKey) {
+			return map[string]interface{}{"ok": false, "msg": "未确认 SSH 主机身份，配置未保存"}
+		}
+		p.HostKeyConfirmed = needTrustConfirm
 		if _, err := b.st.Upsert(p); err != nil {
 			return map[string]interface{}{"ok": false, "msg": err.Error()}
 		}
 		return map[string]interface{}{"ok": true}
 	})
 
-	_ = b.w.Bind("srvDelete", func(id string) bool { return b.st.Remove(id) })
+	_ = b.bind("srvDelete", func(id string) bool { return b.st.Remove(id) })
 
 	// srvImport 解析「绑定 APP」/扫码登录二维码内容（hanyuxin://bind|login?...）或完整面板地址。
-	_ = b.w.Bind("srvImport", func(text string) map[string]interface{} {
+	_ = b.bind("srvImport", func(text string) map[string]interface{} {
 		host, entrance, key := store.ParseBindText(text)
 		if host == "" {
 			return map[string]interface{}{"ok": false, "msg": "无法识别：需要 hanyuxin:// 二维码内容或 http(s) 面板地址"}
@@ -80,7 +108,7 @@ func (b *bridge) register() {
 	})
 
 	// srvOpen 在内置浏览器中打开面板（入口串 /s/<entrance> 写入入口 Cookie）。
-	_ = b.w.Bind("srvOpen", func(id string) string {
+	_ = b.bind("srvOpen", func(id string) string {
 		sv := b.st.Get(id)
 		if sv == nil {
 			return "not found"
@@ -103,7 +131,7 @@ func (b *bridge) register() {
 	})
 
 	// srvProbe 异步探测面板可达性（网络调用放 goroutine，避免卡 UI 线程）。
-	_ = b.w.Bind("srvProbe", func(host, entrance string) string {
+	_ = b.bind("srvProbe", func(host, entrance string) string {
 		host, entrance = store.NormalizePanelInput(strings.TrimSpace(host), strings.TrimSpace(entrance))
 		go func() {
 			res := probePanel(host, entrance, 8*time.Second)
@@ -114,14 +142,14 @@ func (b *bridge) register() {
 		return "started"
 	})
 
-	_ = b.w.Bind("appHome", func() string {
+	_ = b.bind("appHome", func() string {
 		b.w.SetTitle("寒语馨面板")
 		b.w.Navigate(b.mgrOrigin)
 		return "ok"
 	})
 
 	// appOpenExternal 在系统默认浏览器打开（仅允许 http/https）。
-	_ = b.w.Bind("appOpenExternal", func(raw string) string {
+	_ = b.bind("appOpenExternal", func(raw string) string {
 		u := strings.TrimSpace(raw)
 		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
 			return "blocked"
@@ -133,7 +161,7 @@ func (b *bridge) register() {
 
 // registerTestLog autotest 诊断绑定（写入数据目录 autotest.log）。
 func (b *bridge) registerTestLog() {
-	_ = b.w.Bind("__testLog", func(msg string) string {
+	_ = b.bind("__testLog", func(msg string) string {
 		appendAutolog(b.dataDir, timeNow()+" [BIND] "+msg+"\n")
 		return "ok"
 	})
@@ -148,7 +176,7 @@ type probeResult struct {
 
 // probePanel 探测 https://host/s/<entrance>。
 // CookieJar 必须带：面板对未带入口 Cookie 的首页会再次 302 回 /s/<entrance>，
-// 无 Cookie 会陷入重定向循环；自签证书放行校验。
+// 无 Cookie 会陷入重定向循环；证书按正常系统 CA 校验。
 func probePanel(host, entrance string, timeout time.Duration) probeResult {
 	if host == "" {
 		return probeResult{OK: false, Msg: "面板地址无效"}
@@ -162,7 +190,7 @@ func probePanel(host, entrance string, timeout time.Duration) probeResult {
 		Timeout: timeout,
 		Jar:     jar,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 4 {
@@ -191,6 +219,15 @@ func probePanel(host, entrance string, timeout time.Duration) probeResult {
 
 var shell32 = syscall.NewLazyDLL("shell32.dll")
 var procShellExecuteW = shell32.NewProc("ShellExecuteW")
+
+// confirmSSHTrust 使用宿主原生确认框，默认选“否”；页面不能替用户自动确认。
+func confirmSSHTrust(owner unsafe.Pointer, host string, port int, fingerprint string) bool {
+	text, _ := syscall.UTF16PtrFromString(fmt.Sprintf("SSH 主机：%s:%d\n指纹：%s\n\n请通过服务器控制台等独立可信渠道核对指纹。\n指纹变化可能意味着中间人攻击，不要仅依据连接错误提示替换。\n\n已核对并信任此主机？", host, port, fingerprint))
+	title, _ := syscall.UTF16PtrFromString("确认 SSH 主机身份")
+	result, _, _ := syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(
+		uintptr(owner), uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), 0x4|0x30|0x100)
+	return result == 6 // IDYES (MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2)
+}
 
 // shellOpen 调 ShellExecuteW 用系统默认程序打开链接。
 func shellOpen(u string) {

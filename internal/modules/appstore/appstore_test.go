@@ -61,6 +61,15 @@ func TestRefreshSourcesForce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	m := New(db, dir)
 	m.saveSources([]AppSource{{ID: "s1", Name: "测试源", URL: srv.URL + "/catalog.json", Enabled: true}})
 

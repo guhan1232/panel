@@ -494,9 +494,9 @@ const certEmail = ref(localStorage.getItem('wm_acme_email') || '')
 const arCert = ref<{ ok: boolean; text: string } | null>(null)
 
 // 站点域名中可签发证书的部分（泛域名保留，纯 IP 跳过——DNS-01 不支持 IP）
-function certDomains(): string[] {
+function certDomains(domains = form.domains): string[] {
   const out: string[] = []
-  for (const d of (form.domains || '').toLowerCase().split(/[ ,;\n]+/)) {
+  for (const d of (domains || '').toLowerCase().split(/[ ,;\n]+/)) {
     const t = d.trim()
     if (!t || !t.includes('.')) continue
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(t) || t.includes(':')) continue
@@ -549,13 +549,13 @@ function goCdnSetting() {
   router.push('/setting?tab=access')
 }
 
-function cdnPayload() {
+function cdnPayload(config = cdnCfg) {
   return {
-    package_id: cdnCfg.package_id || 0,
-    origin_addr: cdnCfg.origin_addr.trim(),
-    origin_protocol: cdnCfg.origin_protocol,
-    force_https: cdnCfg.force_https,
-    dns_account_id: cdnCfg.dns_account_id || 0
+    package_id: config.package_id || 0,
+    origin_addr: config.origin_addr.trim(),
+    origin_protocol: config.origin_protocol,
+    force_https: config.force_https,
+    dns_account_id: config.dns_account_id || 0
   }
 }
 
@@ -587,7 +587,7 @@ function buildAccessRows(kind: 'direct' | 'cdn', r: any) {
       rows.push({ domain: it.domain, dns: dnsTxt, cdn: cdnTxt, ok: it.action !== 'failed' && (!d || d.status === 'success'), msg: (it.warnings || []).join('；') })
     }
   }
-  arRows.value = rows
+  return rows
 }
 const loading = ref(false)
 const dlg = ref(false)
@@ -596,6 +596,15 @@ const installing = ref(false)
 
 const emptyForm = () => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [] as any[], ssl_cert: '', force_https: false, dns_account_id: 0 as any, access_mode: 'direct' })
 const form = reactive(emptyForm())
+let editorSequence = 0
+function beginEditor() {
+  editorSequence++
+  saving.value = false
+  arDlg.value = false
+  arRows.value = []
+  arCert.value = null
+}
+onBeforeUnmount(() => { editorSequence++ })
 
 // 网站根目录：统一锚定 /www/wwwroot，按站点标识自动填充；用户手动改过即不再覆盖
 const ROOT_BASE = '/www/wwwroot'
@@ -687,6 +696,7 @@ async function load() {
 const CATE_NAME: Record<string, string> = { html: 'HTML项目', php: 'PHP项目', proxy: '反向代理', java: 'Java项目', node: 'Node项目', go: 'Go项目', python: 'Python项目', dotnet: '.Net项目', other: '其他项目' }
 
 function openCreate(cate?: string) {
+  beginEditor()
   Object.assign(form, emptyForm())
   form.extra = []
   rootTouched.value = false
@@ -706,6 +716,7 @@ function openCreate(cate?: string) {
 }
 
 function openEdit(row: any) {
+  beginEditor()
   const s = row
   rootTouched.value = true // 编辑模式不自动覆盖已有根目录
   rootAuto.value = ''
@@ -746,95 +757,109 @@ function payload() {
 }
 
 async function save() {
-  // 接入前置校验（不阻断站点保存本身的字段校验）
-  const autoCert = form.ssl_cert === AUTO_CERT
-  if (form.access_mode === 'direct' && !form.dns_account_id) {
+  if (saving.value) return
+  // 第一个 await 前冻结整个工作流；签发期间允许打开别的站点，但不再读取共享表单。
+  const sequence = editorSequence
+  const current = () => sequence === editorSequence
+  const snapshot = {
+    id: form.id, body: payload(), autoCert: form.ssl_cert === AUTO_CERT,
+    domains: certDomains(), email: certEmail.value.trim(), dnsAccountId: form.dns_account_id,
+    cdn: cdnPayload({ ...cdnCfg, dns_account_id: form.dns_account_id || 0 }),
+    hasCdn: !!(cdnMap.value[form.id] || []).length
+  }
+  const mode = snapshot.body.access_mode
+  if (mode === 'direct' && !snapshot.dnsAccountId) {
     ElMessage.warning('直接接入需要选择 DNS 账户，或改选其他接入方式')
     return
   }
-  if (autoCert && !form.dns_account_id) {
+  if (snapshot.autoCert && !snapshot.dnsAccountId) {
     ElMessage.warning('自动申请证书需要 DNS 账户（DNS-01 验证）：请在「域名接入」处选择')
     return
   }
-  if (form.access_mode === 'cdn' && !cdnStatus.value.valid) {
+  if (mode === 'cdn' && !cdnStatus.value.valid) {
     ElMessage.warning('CDN API 密钥未配置或已失效：请到「系统设置 → 接入与扩展」配置后再选择 CDN 加速')
     return
   }
   saving.value = true
   arCert.value = null
+  arRows.value = []
+  let accessRows: any[] = []
+  let certResult: { ok: boolean; text: string } | null = null
+  const warn = (message: string) => { if (current()) ElMessage.warning(message) }
   try {
-    let siteId = form.id
-    if (form.id) await api.put(`/sites/${form.id}`, payload())
-    else siteId = ((await api.post('/sites', payload())) as any).id
-    dlg.value = false
-    ElMessage.success('已保存并重载 Nginx')
-    load()
-    // 域名接入流程（同步执行）：站点已建 → （CDN）开通 CDN 站点 → 写 DNS 解析 → （自动证书）DNS-01 签发
-    if (form.access_mode === 'direct') {
+    let siteId = snapshot.id
+    if (siteId) await api.put(`/sites/${siteId}`, snapshot.body)
+    else siteId = ((await api.post('/sites', snapshot.body)) as any).id
+    if (current()) {
+      dlg.value = false
+      ElMessage.success('已保存并重载 Nginx')
+      load()
+    }
+    // 保存 → 域名接入 → DNS-01 签发 → 绑定，始终使用同一站点的快照。
+    if (mode === 'direct') {
       try {
-        const r: any = await api.post('/dns/resolve-site', { site_id: siteId, dns_account_id: form.dns_account_id })
-        buildAccessRows('direct', r)
+        const r: any = await api.post('/dns/resolve-site', { site_id: siteId, dns_account_id: snapshot.dnsAccountId })
+        accessRows = buildAccessRows('direct', r)
       } catch (e: any) {
-        ElMessage.warning(`站点已保存，但解析执行失败：${e?.message || e}。可在站点行「CDN」弹窗或「域名解析」页重试`)
+        warn(`站点已保存，但解析执行失败：${e?.message || e}。可在站点行「CDN」弹窗或「域名解析」页重试`)
       }
-    } else if (form.access_mode === 'cdn') {
-      cdnCfg.dns_account_id = form.dns_account_id || 0
+    } else if (mode === 'cdn') {
       try {
-        const r: any = await api.post(`/cdn/sites/${siteId}`, cdnPayload())
-        buildAccessRows('cdn', r)
+        const r: any = await api.post(`/cdn/sites/${siteId}`, snapshot.cdn)
+        accessRows = buildAccessRows('cdn', r)
       } catch (e: any) {
-        ElMessage.warning(`站点已保存，但 CDN 接入失败：${e?.message || e}。可在站点行「CDN」弹窗重试`)
+        warn(`站点已保存，但 CDN 接入失败：${e?.message || e}。可在站点行「CDN」弹窗重试`)
       }
     }
-    // 自动申请证书（DNS-01，所有接入方式均可；签发成功回填站点 SSL 路径并重载）
-    if (autoCert) {
-      const cdoms = certDomains()
+    if (snapshot.autoCert) {
+      const cdoms = snapshot.domains
       if (!cdoms.length) {
-        arCert.value = { ok: false, text: '证书自动签发跳过：站点没有可签发的域名（纯 IP 不支持 DNS 验证）' }
+        certResult = { ok: false, text: '证书自动签发跳过：站点没有可签发的域名（纯 IP 不支持 DNS 验证）' }
       } else {
-        // 签发与绑定分步报错：签发成功的证书已落盘，绑定失败可到站点编辑的 SSL 下拉重选
         let issued: any = null
         try {
           issued = await api.post('/certs/issue-account', {
-            domains: cdoms, email: certEmail.value.trim(), dns_account_id: form.dns_account_id
+            domains: cdoms, email: snapshot.email, dns_account_id: snapshot.dnsAccountId
           }, { timeout: 360000 })
-          if (certEmail.value.trim()) localStorage.setItem('wm_acme_email', certEmail.value.trim())
+          if (current() && snapshot.email) localStorage.setItem('wm_acme_email', snapshot.email)
         } catch (e: any) {
-          arCert.value = { ok: false, text: `证书自动签发失败：${e?.message || e}。站点仍可 HTTP 访问；可在「SSL 证书」页重试签发后到站点编辑绑定` }
+          certResult = { ok: false, text: `证书自动签发失败：${e?.message || e}。站点仍可 HTTP 访问；可在「SSL 证书」页重试签发后到站点编辑绑定` }
         }
         if (issued?.dir) {
           try {
-            const p2 = { ...payload(), ssl_cert: (issued.dir as string) + '/fullchain.pem', ssl_key: (issued.dir as string) + '/privkey.pem' }
+            const p2 = { ...snapshot.body, ssl_cert: (issued.dir as string) + '/fullchain.pem', ssl_key: (issued.dir as string) + '/privkey.pem' }
             await api.put(`/sites/${siteId}`, p2)
-            arCert.value = { ok: true, text: `已为 ${cdoms.join('、')} 自动签发 Let's Encrypt 证书（DNS 验证 · 自动续期）并绑定站点` }
+            certResult = { ok: true, text: `已为 ${cdoms.join('、')} 自动签发 Let's Encrypt 证书（DNS 验证 · 自动续期）并绑定站点` }
           } catch (e: any) {
-            arCert.value = { ok: false, text: `证书已签发成功，但绑定站点失败：${e?.message || e}。证书已存于「SSL 证书」页，到站点编辑的 SSL 证书下拉选择后保存即可` }
+            certResult = { ok: false, text: `证书已签发成功，但绑定站点失败：${e?.message || e}。证书已存于「SSL 证书」页，到站点编辑的 SSL 证书下拉选择后保存即可` }
           }
         }
       }
     }
-    // 证书链路同步：站点有证书且与 CDN 相关（CDN 接入或已有绑定）→ 自动上传绑定到边缘
-    // （手动选证书与自动签发统一走这里；上传按域名幂等，续期/换证书后重跑即可）
-    const certInUse = autoCert ? !!arCert.value?.ok : !!payload().ssl_cert
-    if (certInUse && (form.access_mode === 'cdn' || (cdnMap.value[siteId] || []).length)) {
+    const certInUse = snapshot.autoCert ? !!certResult?.ok : !!snapshot.body.ssl_cert
+    if (certInUse && (mode === 'cdn' || snapshot.hasCdn)) {
       try {
         const pr: any = await api.post(`/cdn/sites/${siteId}/push-cert`, {}, { timeout: 180000 })
         const fails = ((pr?.items || []) as any[]).filter((x: any) => x.ok === false)
         if (fails.length) {
           const msg = `CDN 边缘证书推送失败 ${fails.length} 个（${fails.map((x: any) => x.domain).join('、')}），可在站点行「CDN」弹窗重试`
-          if (arCert.value) arCert.value.text += '；' + msg
-          else ElMessage.warning(msg)
+          if (certResult) certResult.text += '；' + msg
+          else warn(msg)
         }
       } catch (e: any) {
         const msg = `CDN 边缘证书推送失败：${e?.message || e}（可在站点行「CDN」弹窗重试）`
-        if (arCert.value) arCert.value.text += '；' + msg
-        else ElMessage.warning(msg)
+        if (certResult) certResult.text += '；' + msg
+        else warn(msg)
       }
     }
-    if (arRows.value.length || arCert.value) arDlg.value = true
-    loadCdnMap()
+    if (current()) {
+      arRows.value = accessRows
+      arCert.value = certResult
+      if (accessRows.length || certResult) arDlg.value = true
+      loadCdnMap()
+    }
   } finally {
-    saving.value = false
+    if (current()) saving.value = false
   }
 }
 
@@ -1027,7 +1052,7 @@ async function applyCdnCfg() {
   cdnApplying.value = true
   try {
     const r: any = await api.post(`/cdn/sites/${cdnSite.value.id}`, cdnPayload())
-    buildAccessRows('cdn', r)
+    arRows.value = buildAccessRows('cdn', r)
     arDlg.value = true
     loadSiteCdnBindings()
     loadCdnMap()

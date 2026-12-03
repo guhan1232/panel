@@ -35,10 +35,10 @@ const (
 	SessionClientWeb = "web"
 	SessionClientApp = "app"
 
-	appSessionTTL    = 30 * 24 * time.Hour // APP 会话有效期
-	appRenewBelow    = 15 * 24 * time.Hour // 剩余寿命低于此值时自动续期
-	webSessionTTL    = 24 * time.Hour      // Web 会话有效期
-	webRenewBelow    = 12 * time.Hour      // 剩余寿命低于此值时自动续期
+	appSessionTTL = 30 * 24 * time.Hour // APP 会话有效期
+	appRenewBelow = 15 * 24 * time.Hour // 剩余寿命低于此值时自动续期
+	webSessionTTL = 24 * time.Hour      // Web 会话有效期
+	webRenewBelow = 12 * time.Hour      // 剩余寿命低于此值时自动续期
 )
 
 // Role 面板角色：admin 全权限；operator 可操作全部功能（无用户管理）；viewer 只读。
@@ -238,8 +238,8 @@ func (s *Service) login(c *gin.Context) {
 	var req struct {
 		Username   string `binding:"required"`
 		Password   string `binding:"required"`
-		Code       string `json:"code"`       // 两因素验证码（启用 TOTP 时必填）
-		Client     string `json:"client"`     // 缺省 web；app = 移动 APP 登录（30 天会话 + 响应返回 token）
+		Code       string `json:"code"`        // 两因素验证码（启用 TOTP 时必填）
+		Client     string `json:"client"`      // 缺省 web；app = 移动 APP 登录（30 天会话 + 响应返回 token）
 		DeviceName string `json:"device_name"` // APP 设备名（机型），仅 client=app 时落库
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -478,14 +478,14 @@ func (s *Service) applySession(c *gin.Context, sess *core.Session) bool {
 
 // SessionPolicy 在线会话自动踢出策略（分钟，0 = 不启用）。
 type SessionPolicy struct {
-	OfflineMinutes   int `json:"offline_minutes"`   // 不在线超过 N 分钟自动踢
-	NotLoginMinutes  int `json:"not_login_minutes"` // 距登录超过 N 分钟自动踢
+	OfflineMinutes  int `json:"offline_minutes"`   // 不在线超过 N 分钟自动踢
+	NotLoginMinutes int `json:"not_login_minutes"` // 距登录超过 N 分钟自动踢
 }
 
 var sessionPolicyCache struct {
-	mu   sync.Mutex
-	pol  SessionPolicy
-	at   time.Time
+	mu  sync.Mutex
+	pol SessionPolicy
+	at  time.Time
 }
 
 // sessionPolicy 读取自动踢出策略（60s 内存缓存）。存量数据/解析失败按全 0（不启用）处理。
@@ -571,6 +571,7 @@ func (s *Service) Middleware() gin.HandlerFunc {
 			// 第一级：开放 API Token（等效 admin，按自身 scope 授权；不可调用 MCP 端点）
 			if rec := s.APITokenRec(); rec != nil && s.apiTokenMatch(c, rec) {
 				if !s.apiTokenDenied(c, rec) {
+					c.Set("token_readonly", rec.ReadOnly)
 					c.Set("user", "api")
 					c.Set("uid", uint(0))
 					c.Set("role", string(RoleAdmin))
@@ -585,6 +586,7 @@ func (s *Service) Middleware() gin.HandlerFunc {
 				path := c.Request.URL.Path
 				mcpEndpoint := path == "/api/mcp" || strings.HasPrefix(path, "/api/mcp/")
 				if mcpEndpoint && !s.mcpTokenDenied(c, mrec) {
+					c.Set("token_readonly", mrec.ReadOnly)
 					c.Set("user", "mcp")
 					c.Set("uid", uint(0))
 					c.Set("role", string(RoleAdmin))
@@ -595,6 +597,7 @@ func (s *Service) Middleware() gin.HandlerFunc {
 				// 经反代发起，也无法伪造该随机值）。恒定时间比较防时序侧信道
 				if !mcpEndpoint && isLoopback(c) && subtle.ConstantTimeCompare(
 					[]byte(c.GetHeader("X-MCP-Loopback")), []byte(core.LoopbackSecret())) == 1 && !s.mcpTokenDenied(c, mrec) {
+					c.Set("token_readonly", mrec.ReadOnly)
 					c.Set("user", "mcp")
 					c.Set("uid", uint(0))
 					c.Set("role", string(RoleAdmin))
@@ -813,16 +816,16 @@ func (s *Service) listSessions(c *gin.Context) {
 			client = SessionClientWeb // 存量数据缺省视为 web
 		}
 		items = append(items, gin.H{
-			"id":           r.Token,
-			"ip":           r.IP,
-			"ip_location":  ipinfo.Lookup(r.IP), // 12h 缓存，未命中时才请求远程接口
-			"ua":           r.UA,
-			"client":       client,
-			"device_name":  r.DeviceName,
-			"current":      r.Token == cur,
-			"expires":      r.ExpiresAt.Format("2006-01-02 15:04:05"),
-			"last_active":  r.LastActiveAt.Format("2006-01-02 15:04:05"),
-			"created_at":   r.CreatedAt.Format("2006-01-02 15:04:05"),
+			"id":          r.Token,
+			"ip":          r.IP,
+			"ip_location": ipinfo.Lookup(r.IP), // 12h 缓存，未命中时才请求远程接口
+			"ua":          r.UA,
+			"client":      client,
+			"device_name": r.DeviceName,
+			"current":     r.Token == cur,
+			"expires":     r.ExpiresAt.Format("2006-01-02 15:04:05"),
+			"last_active": r.LastActiveAt.Format("2006-01-02 15:04:05"),
+			"created_at":  r.CreatedAt.Format("2006-01-02 15:04:05"),
 		})
 	}
 	core.OK(c, items)

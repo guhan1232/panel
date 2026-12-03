@@ -28,7 +28,7 @@ const (
 	maxCatalogApps = 200
 	// maxCatalogOptions 单参数下拉选项上限：过大选项列表会拖垮前端渲染
 	maxCatalogOptions = 200
-	maxSources     = 20
+	maxSources        = 20
 )
 
 type remoteNative struct {
@@ -48,17 +48,18 @@ type remoteNative struct {
 
 // remoteApp 远程清单中的一个应用定义（纯声明式，无代码）。
 type remoteApp struct {
-	Key      string        `json:"key"`
-	Name     string        `json:"name"`
-	Desc     string        `json:"desc"`
-	Kind     string        `json:"kind"` // compose | native | script
-	Version  string        `json:"version"`
-	Category string        `json:"category"` // 可选分类（前端聚合筛选）
-	Icon     string        `json:"icon"`     // 可选图标（emoji/单字）
-	Params   []Param       `json:"params"`
-	Compose  string        `json:"compose"`
-	Native   *remoteNative `json:"native"`
-	Script   string        `json:"script"` // script 用：bash 内容或 http(s) URL（仓库托管）
+	Key          string        `json:"key"`
+	Name         string        `json:"name"`
+	Desc         string        `json:"desc"`
+	Kind         string        `json:"kind"` // compose | native | script
+	Version      string        `json:"version"`
+	Category     string        `json:"category"` // 可选分类（前端聚合筛选）
+	Icon         string        `json:"icon"`     // 可选图标（emoji/单字）
+	Params       []Param       `json:"params"`
+	Compose      string        `json:"compose"`
+	Native       *remoteNative `json:"native"`
+	Script       string        `json:"script"`                  // script 用：bash 内容或 HTTPS URL（仅刷新时下载）
+	ScriptSHA256 string        `json:"script_sha256,omitempty"` // 可选的发布内容摘要，下载不匹配时拒绝物化
 
 	// script 动态版本：versions_url 指向镜像站目录页（解析数字子目录为版本列表），
 	// versions_param 指定选中版本注入的参数 key；该参数的静态 options 仅作拉取失败兜底。
@@ -257,6 +258,15 @@ func (m *Module) remoteCatalog() []remoteApp {
 			seen[def.Key] = true
 			def.SourceID = src.ID
 			def.SourceName = src.Name
+			if def.Kind == "script" {
+				selected, err := m.selectedScript(def)
+				if err != nil {
+					continue // not verified/materialized yet; never offer an unbound script
+				}
+				// Round-trip through the existing parameter form without changing the
+				// stable app key (also used by the UI as the default instance name).
+				def.Params = append(append([]Param(nil), def.Params...), snapshotParam(selected))
+			}
 			out = append(out, def)
 		}
 	}
@@ -264,6 +274,9 @@ func (m *Module) remoteCatalog() []remoteApp {
 }
 
 func (m *Module) findTemplate(key string) *Template {
+	if strings.Contains(key, "@") {
+		return m.snapshotTemplate(key)
+	}
 	for i := range templates {
 		if templates[i].Key == key {
 			return &templates[i]
@@ -317,6 +330,17 @@ func validateRemoteDefs(defs []remoteApp) error {
 			}
 		default:
 			return fmt.Errorf("应用 %s kind 非法: %s", d.Key, d.Kind)
+		}
+		if d.Kind == "script" {
+			if err := validateScriptParams(d.Params); err != nil {
+				return fmt.Errorf("应用 %s: %w", d.Key, err)
+			}
+			for _, p := range d.Params {
+				if p.Key == scriptSnapshotParam { return fmt.Errorf("应用 %s 使用了保留参数名", d.Key) }
+			}
+			if d.ScriptSHA256 != "" && !scriptDigestRe.MatchString(d.ScriptSHA256) {
+				return fmt.Errorf("应用 %s script_sha256 非法", d.Key)
+			}
 		}
 		for _, prm := range d.Params {
 			if len(prm.Options) > maxCatalogOptions {

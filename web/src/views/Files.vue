@@ -55,7 +55,7 @@
         <template #note v-if="selection.length">已选中 {{ selection.length }} 项，可批量压缩或删除。</template>
       </WmToolbar>
 
-      <WmTable :data="items" v-loading="loading" size="small" @selection-change="(v: any) => (selection = v)" empty-title="此目录为空" empty-description="可上传文件、新建目录，或在上方输入路径跳转。">
+      <WmTable ref="fileTable" :data="items" row-key="path" v-loading="loading" size="small" @selection-change="(v: any) => (selection = v)" empty-title="此目录为空" empty-description="可上传文件、新建目录，或在上方输入路径跳转。">
         <template #empty>
           <WmEmptyState compact title="此目录为空" description="可上传文件、新建目录，或在上方输入绝对路径跳转。">
             <template #action>
@@ -105,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../antd-compat'
 import { FolderFill, FolderOpenFill, Edit, ArrowDown } from '../antd-compat'
@@ -132,6 +132,9 @@ const pathInput = ref('/')
 const items = ref<any[]>([])
 const loading = ref(false)
 const selection = ref<any[]>([])
+const fileTable = ref<{ clearSelection: () => void } | null>(null)
+let loadSequence = 0
+onBeforeUnmount(() => { loadSequence++ })
 const pathEditing = ref(false)
 const pathEl = ref()
 
@@ -162,14 +165,22 @@ function parentPath(p: string) {
 }
 
 async function load() {
+  const sequence = ++loadSequence
+  const requestedPath = path.value
+  selection.value = []
+  fileTable.value?.clearSelection()
+  items.value = [] // 读取期间不能选中上一个目录的行
   loading.value = true
   try {
-    const d: any = await api.get('/files/list', { params: { path: path.value } })
+    const d: any = await api.get('/files/list', { params: { path: requestedPath } })
+    if (sequence !== loadSequence) return
     path.value = d.path
     pathInput.value = d.path
     items.value = d.items
+  } catch (e) {
+    if (sequence === loadSequence) throw e
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) loading.value = false
   }
 }
 
@@ -187,9 +198,12 @@ function goPath(p: string) {
 function applyPath() {
   const prev = path.value
   path.value = pathInput.value.trim() || '/'
-  load().then(() => {
-    pathEditing.value = false
+  const pending = load()
+  const sequence = loadSequence
+  pending.then(() => {
+    if (sequence === loadSequence) pathEditing.value = false
   }).catch(() => {
+    if (sequence !== loadSequence) return
     // 无效路径：axios 拦截器已提示后端错误，这里回滚到原目录并保留输入态
     path.value = prev
     pathInput.value = prev
@@ -250,13 +264,17 @@ async function delOne(row: any) {
 }
 
 async function delSelected() {
-  if (!(await ok(`确认删除选中的 ${selection.value.length} 项？将移入面板回收站`))) return
-  await api.post('/files/delete', { paths: selection.value.map((s: any) => s.path) })
+  const paths = selection.value.map((s: any) => s.path)
+  if (!paths.length) return
+  if (!(await ok(`确认删除选中的 ${paths.length} 项？将移入面板回收站`))) return
+  await api.post('/files/delete', { paths })
   load()
 }
 
 async function compress(fmt: string) {
-  const r: any = await api.post('/files/compress', { paths: selection.value.map((s: any) => s.path), format: fmt })
+  const paths = selection.value.map((s: any) => s.path)
+  if (!paths.length) return
+  const r: any = await api.post('/files/compress', { paths, format: fmt })
   ElMessage.success('已生成: ' + r.path)
   load()
 }

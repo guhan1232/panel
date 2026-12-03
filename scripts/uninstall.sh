@@ -24,8 +24,23 @@ systemctl disable --now hanyuxin 2>/dev/null || true
 rm -f /etc/systemd/system/hanyuxin.service
 systemctl daemon-reload
 
-# 附带清理：卸载安装方式遗留的容器化运行时软链与面板应用单元（仅面板自管单元）
-rm -f /usr/local/bin/node /usr/local/bin/npm /usr/local/bin/java 2>/dev/null || true
+remove_owned_runtime_link() {
+  local link="$1" target name root
+  [ -L "$link" ] || return 0
+  target=$(realpath -m -- "$link") || return 0
+  root=$(realpath -m -- "$INSTALL_DIR") || return 0
+  name=${link##*/}
+  case "$name:$target" in
+    node:"$root/data/runtimes/nodejs/"*/bin/node|node:"$root/data/apps/"*/node|\
+    npm:"$root/data/runtimes/nodejs/"*/bin/npm|npm:"$root/data/runtimes/nodejs/"*/lib/node_modules/npm/bin/npm-cli.js|\
+    java:"$root/data/runtimes/openjdk/"*/bin/java|java:"$root/data/apps/"*/java)
+      rm -f -- "$link" ;;
+  esac
+}
+
+for runtime in node npm java; do
+  remove_owned_runtime_link "/usr/local/bin/$runtime"
+done
 for u in /etc/systemd/system/hanyuxin-app-*.service; do
   [ -e "$u" ] || break
   unit=$(basename "$u")
