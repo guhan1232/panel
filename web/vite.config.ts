@@ -6,7 +6,11 @@ import vue from '@vitejs/plugin-vue'
 const panelTarget = process.env.WM_PANEL_URL || 'http://127.0.0.1:24443'
 
 export default defineConfig({
-  plugins: [vue()],
+  // componentIdGenerator: 'filepath'：SFC scope id 只哈希 root 相对路径，
+  // 不掺入文件内容——默认算法哈希「路径+源码」，行尾（.gitattributes text=auto
+  // 在 Windows 检出转 CRLF、CI 为 LF）会让同一份源码产出不同 data-v-xxx，
+  // 导致 ci-gate 的 embed 产物一致性门禁永远失败。
+  plugins: [vue({ features: { componentIdGenerator: 'filepath' } })],
   server: {
     proxy: { '/api': { target: panelTarget, changeOrigin: true, secure: false, ws: true } }
   },
