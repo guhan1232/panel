@@ -448,7 +448,9 @@ func TestComposeBindGuardAllowsSocketAndReadOnly(t *testing.T) {
 		if err != nil {
 			t.Skipf("unix socket unavailable: %v", err)
 		}
-		_ = ln.Close()
+		// Close() 默认 unlink socket 文件，validateComposeBinds 会因此拒判；
+		// 保持监听到测试结束（也贴近真实 docker.sock 常驻形态）。
+		t.Cleanup(func() { _ = ln.Close() })
 		vols = append([]composeServiceVolume{{Type: "bind", Source: sock}}, vols...)
 	}
 	cfg := resolvedCompose{Services: map[string]struct {
