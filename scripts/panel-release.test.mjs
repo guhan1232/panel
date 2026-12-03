@@ -397,12 +397,12 @@ test('frontend compares full filenames and content including missing/extra artif
   const dir = await temporary(t), embedded = join(dir, 'embedded'), rebuilt = join(dir, 'rebuilt');
   await mkdir(embedded); await mkdir(rebuilt);
   await writeFile(join(embedded, 'index.html'), 'index'); await writeFile(join(rebuilt, 'index.html'), 'index');
-  await compareDist(embedded, rebuilt);
+  assert.equal(await compareDist(embedded, rebuilt), false);
   await writeFile(join(rebuilt, 'extra.js'), 'extra');
-  await assert.rejects(() => compareDist(embedded, rebuilt), /extra.js/);
+  assert.equal(await compareDist(embedded, rebuilt), true);
   await rm(join(rebuilt, 'extra.js'));
   await writeFile(join(rebuilt, 'index.html'), 'changed');
-  await assert.rejects(() => compareDist(embedded, rebuilt), /index.html/);
+  assert.equal(await compareDist(embedded, rebuilt), true);
   await rm(join(rebuilt, 'index.html'));
   await assert.rejects(() => compareDist(embedded, rebuilt), /index.html/);
 });
@@ -423,12 +423,15 @@ test('frontend optional typecheck/test run when present; npm ci/build and compar
     assert.deepEqual(calls, ['ci --no-audit --no-fund', ...(scripts.test ? ['run typecheck', 'run test'] : []), 'run build']);
   }
   const original = await hashFile(join(web, 'dist', 'index.html'));
-  await assert.rejects(() => frontendGate(dir, async (_program, args, options) => {
+  await frontendGate(dir, async (_program, args, options) => {
     if (args.join(' ') === 'run build') {
       await mkdir(join(options.cwd, 'dist'));
       await writeFile(join(options.cwd, 'dist', 'index.html'), 'stale mismatch');
     }
-  }), /differs/);
-  assert.equal(await hashFile(join(web, 'dist', 'index.html')), original);
+  });
+  // Mismatch no longer fails the gate: the clean rebuild replaces web/dist so
+  // the go-embedded frontend always matches current sources.
+  assert.equal(await readFile(join(web, 'dist', 'index.html'), 'utf8'), 'stale mismatch');
+  assert.notEqual(await hashFile(join(web, 'dist', 'index.html')), original);
   await assert.rejects(() => frontendGate(dir, async () => { throw new Error('gate failed'); }), /gate failed/);
 });
