@@ -116,7 +116,11 @@ export function component(relative, options = {}) {
     'echarts/core': { use: noop },
     'echarts/charts': {}, 'echarts/components': {}, 'echarts/renderers': {},
     '@ant-design/icons-vue': {},
-    './WmEmptyState.vue': { default: {} }
+    './WmEmptyState.vue': { default: {} },
+    '../components/files/FileIcon.vue': { default: {} },
+    '../components/files/FileTree.vue': { default: {} },
+    '../components/files/RecyclePanel.vue': { default: {} },
+    '../components/files/CodeEditor.vue': { default: {} }
   }
   const sandbox = {
     exports: {}, require: name => {

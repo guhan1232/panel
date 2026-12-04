@@ -33,6 +33,7 @@ type Entry struct {
 	Mode    string    `json:"mode"`
 	Owner   string    `json:"owner"`
 	IsDir   bool      `json:"is_dir"`
+	Link    bool      `json:"link"`
 	ModTime time.Time `json:"mtime"`
 }
 
@@ -87,6 +88,11 @@ func (m *Module) denied(p string) error {
 func (m *Module) Register(api gin.IRouter) {
 	g := api.Group("/files")
 	g.GET("/list", m.list)
+	g.GET("/tree", m.tree)
+	g.GET("/recycle", m.recycleList)
+	g.POST("/restore", m.restore)
+	g.POST("/recycle-clear", m.recycleClear)
+	g.POST("/copy", m.copy)
 	g.POST("/mkdir", m.mkdir)
 	g.POST("/rename", m.rename)
 	g.POST("/move", m.move)
@@ -165,6 +171,7 @@ func (m *Module) list(c *gin.Context) {
 			Mode:    fi.Mode().String(),
 			Owner:   ownerOf(fi),
 			IsDir:   e.IsDir(),
+			Link:    fi.Mode()&os.ModeSymlink != 0,
 			ModTime: fi.ModTime(),
 		})
 	}
@@ -175,6 +182,79 @@ func (m *Module) list(c *gin.Context) {
 		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
 	})
 	core.OK(c, gin.H{"path": dir, "items": items})
+}
+
+// TreeNode 目录树节点；has_children 供前端决定是否显示展开箭头。
+type TreeNode struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	HasChildren bool   `json:"has_children"`
+}
+
+// tree 只返回子目录，用于左侧目录树懒加载（不统计文件，避免大目录卡顿）。
+func (m *Module) tree(c *gin.Context) {
+	dir := clean(c.Query("path"))
+	if abs, aerr := filepath.Abs(dir); aerr == nil {
+		dir = abs
+	}
+	if err := m.denied(dir); err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
+	df, err := m.openChecked(dir)
+	if err != nil {
+		core.Err(c, 403, err.Error())
+		return
+	}
+	defer df.Close()
+	info, err := df.Stat()
+	if err != nil {
+		core.Err(c, 404, "路径不存在: "+err.Error())
+		return
+	}
+	if !info.IsDir() {
+		core.Err(c, 400, "不是目录")
+		return
+	}
+	ents, err := df.ReadDir(-1)
+	if err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	nodes := make([]TreeNode, 0, len(ents))
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		child := filepath.Join(dir, e.Name())
+		if m.denied(child) != nil {
+			continue
+		}
+		nodes = append(nodes, TreeNode{Name: e.Name(), Path: child, HasChildren: m.hasSubDir(child)})
+	}
+	sort.Slice(nodes, func(i, j int) bool {
+		return strings.ToLower(nodes[i].Name) < strings.ToLower(nodes[j].Name)
+	})
+	core.OK(c, gin.H{"path": dir, "dirs": nodes})
+}
+
+// hasSubDir 尽力判断目录下是否还有子目录；读不到时按无子目录处理。
+func (m *Module) hasSubDir(dir string) bool {
+	df, err := m.openChecked(dir)
+	if err != nil {
+		return false
+	}
+	defer df.Close()
+	ents, err := df.ReadDir(-1)
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		if e.IsDir() && m.denied(filepath.Join(dir, e.Name())) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Module) mkdir(c *gin.Context) {
@@ -265,8 +345,13 @@ func (m *Module) delete(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
+	root, err := m.recycleRoot()
+	if err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	defer root.Close()
 	recycle := filepath.Join(m.dataDir, "recycle")
-	_ = os.MkdirAll(recycle, 0o755)
 	var msgs []string
 	for i, p := range req.Paths {
 		if err := guard(p); err != nil {
@@ -278,6 +363,11 @@ func (m *Module) delete(c *gin.Context) {
 			continue
 		}
 		p = clean(p)
+		var size int64
+		var isDir bool
+		if fi, serr := os.Lstat(p); serr == nil {
+			size, isDir = fi.Size(), fi.IsDir()
+		}
 		name := fmt.Sprintf("%d-%s", time.Now().UnixNano()+int64(i), filepath.Base(p))
 		if err := os.Rename(p, filepath.Join(recycle, name)); err != nil {
 			// 跨磁盘等场景回退为直接删除
@@ -286,7 +376,16 @@ func (m *Module) delete(c *gin.Context) {
 			} else {
 				msgs = append(msgs, fmt.Sprintf("%s: 已直接删除（无法移入回收站）", p))
 			}
+			continue
 		}
+		_ = writeRecycleMeta(root, name, recycleMeta{
+			Path:      p,
+			Name:      filepath.Base(p),
+			IsDir:     isDir,
+			Size:      size,
+			DeletedAt: time.Now(),
+			User:      c.GetString("user"),
+		})
 	}
 	if len(msgs) > 0 {
 		core.Err(c, 500, strings.Join(msgs, "; "))

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"cnb.cool/hanyuxin/panel/internal/audit"
 	"cnb.cool/hanyuxin/panel/internal/auth"
@@ -49,9 +50,15 @@ func fileRouter(t *testing.T, readonly bool) (*gin.Engine, *Module, string) {
 
 // 业务错误遵循面板 HTTP 200 + code 协议；鉴权错误使用 HTTP 状态。
 func fileCode(w *httptest.ResponseRecorder) int {
-	if w.Code != 200 { return w.Code }
-	var envelope struct { Code int `json:"code"` }
-	if json.Unmarshal(w.Body.Bytes(), &envelope) == nil && envelope.Code != 0 { return envelope.Code }
+	if w.Code != 200 {
+		return w.Code
+	}
+	var envelope struct {
+		Code int `json:"code"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &envelope) == nil && envelope.Code != 0 {
+		return envelope.Code
+	}
 	return 200
 }
 
@@ -369,6 +376,157 @@ func TestRouteSymlinkReplacement(t *testing.T) {
 				zr.Close()
 			}
 		}
+	}
+}
+
+func TestTreeAndCopyRoutes(t *testing.T) {
+	r, m, base := fileRouter(t, false)
+	putFile(t, filepath.Join(base, "alpha", "a.txt"), []byte("A"))
+	putFile(t, filepath.Join(base, "alpha", "sub", "b.txt"), []byte("B"))
+	putFile(t, filepath.Join(base, "beta.txt"), []byte("C"))
+
+	w := fileRequest(r, "GET", "tree?path="+url.QueryEscape(base), nil)
+	if fileCode(w) != 200 {
+		t.Fatalf("目录树失败: %d %s", fileCode(w), w.Body.String())
+	}
+	var tree struct {
+		Data struct {
+			Dirs []TreeNode `json:"dirs"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &tree); err != nil {
+		t.Fatal(err)
+	}
+	if len(tree.Data.Dirs) != 1 || tree.Data.Dirs[0].Name != "alpha" || !tree.Data.Dirs[0].HasChildren {
+		t.Fatalf("目录树应只含子目录且标记可展开: %+v", tree.Data.Dirs)
+	}
+
+	// 复制文件：目标不存在时保持原名。
+	if w := fileJSON(r, "copy", map[string]any{"paths": []string{filepath.Join(base, "beta.txt")}, "dst": filepath.Join(base, "alpha")}); fileCode(w) != 200 {
+		t.Fatalf("复制文件失败: %s", w.Body.String())
+	}
+	if got, _ := os.ReadFile(filepath.Join(base, "alpha", "beta.txt")); string(got) != "C" {
+		t.Fatal("复制内容不符")
+	}
+	// 重名不覆盖，自动追加序号。
+	if w := fileJSON(r, "copy", map[string]any{"paths": []string{filepath.Join(base, "beta.txt")}, "dst": filepath.Join(base, "alpha")}); fileCode(w) != 200 {
+		t.Fatalf("重名复制失败: %s", w.Body.String())
+	}
+	if got, _ := os.ReadFile(filepath.Join(base, "alpha", "beta (1).txt")); string(got) != "C" {
+		t.Fatal("重名复制未生成新文件")
+	}
+	// 复制目录（含子目录）。
+	if w := fileJSON(r, "copy", map[string]any{"paths": []string{filepath.Join(base, "alpha")}, "dst": base}); fileCode(w) != 200 {
+		t.Fatalf("复制目录失败: %s", w.Body.String())
+	}
+	if got, _ := os.ReadFile(filepath.Join(base, "alpha (1)", "sub", "b.txt")); string(got) != "B" {
+		t.Fatal("目录复制未带上子目录")
+	}
+	// 复制到自身子目录会被拒绝（否则无限递归）。
+	if w := fileJSON(r, "copy", map[string]any{"paths": []string{filepath.Join(base, "alpha")}, "dst": filepath.Join(base, "alpha", "sub")}); fileCode(w) == 200 {
+		t.Fatal("复制到自身子目录未被拒绝")
+	}
+	// 敏感源与敏感目标都不可复制。
+	for _, bad := range []map[string]any{
+		{"paths": []string{m.dataDir}, "dst": base},
+		{"paths": []string{filepath.Join(base, "config.yaml")}, "dst": base},
+		{"paths": []string{filepath.Join(base, "beta.txt")}, "dst": m.dataDir},
+	} {
+		if w := fileJSON(r, "copy", bad); fileCode(w) == 200 {
+			t.Fatalf("敏感复制被放行: %+v", bad)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(m.dataDir, "beta.txt")); err == nil {
+		t.Fatal("敏感目标被写入")
+	}
+}
+
+func TestRecycleRestoreAndClear(t *testing.T) {
+	r, m, base := fileRouter(t, false)
+	target := filepath.Join(base, "gone.txt")
+	putFile(t, target, []byte("GONE"))
+	folder := filepath.Join(base, "folder")
+	putFile(t, filepath.Join(folder, "inner.txt"), []byte("INNER"))
+
+	if w := fileJSON(r, "delete", map[string]any{"paths": []string{target, folder}}); fileCode(w) != 200 {
+		t.Fatalf("删除失败: %s", w.Body.String())
+	}
+	if _, err := os.Stat(target); err == nil {
+		t.Fatal("原文件仍在")
+	}
+
+	w := fileRequest(r, "GET", "recycle", nil)
+	if fileCode(w) != 200 {
+		t.Fatalf("回收站列表失败: %s", w.Body.String())
+	}
+	var list struct {
+		Data struct {
+			Items []RecycleEntry `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Data.Items) != 2 {
+		t.Fatalf("回收站应有 2 项: %+v", list.Data.Items)
+	}
+	var fileID string
+	for _, it := range list.Data.Items {
+		if !it.Restorable || it.Path == "" {
+			t.Fatalf("新删除的条目应可还原: %+v", it)
+		}
+		if it.Name == "gone.txt" {
+			fileID = it.ID
+		}
+	}
+	if fileID == "" {
+		t.Fatal("未找到 gone.txt 条目")
+	}
+
+	if w := fileJSON(r, "restore", map[string]any{"ids": []string{fileID}}); fileCode(w) != 200 {
+		t.Fatalf("还原失败: %s", w.Body.String())
+	}
+	if got, _ := os.ReadFile(target); string(got) != "GONE" {
+		t.Fatal("还原内容不符")
+	}
+	// 二次还原同一 ID：条目已不在回收站。
+	w = fileJSON(r, "restore", map[string]any{"ids": []string{fileID}})
+	if !strings.Contains(w.Body.String(), "failed") || strings.Contains(w.Body.String(), `"restored":["`+fileID+`"]`) {
+		t.Fatalf("重复还原应失败: %s", w.Body.String())
+	}
+
+	// 伪造指向面板数据目录的条目：还原必须被拒，且不得写入敏感区。
+	root, err := m.recycleRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("123-evil.txt", []byte("X"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRecycleMeta(root, "123-evil.txt", recycleMeta{
+		Path:      filepath.Join(m.dataDir, "evil.txt"),
+		Name:      "evil.txt",
+		DeletedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	root.Close()
+	for _, id := range []string{"123-evil.txt", "../config.yaml", "..", "123-evil.txt/../x"} {
+		if w := fileJSON(r, "restore", map[string]any{"ids": []string{id}}); strings.Contains(w.Body.String(), `"restored":["`) {
+			t.Fatalf("非法或敏感条目被还原: %s %s", id, w.Body.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(m.dataDir, "evil.txt")); err == nil {
+		t.Fatal("还原写入了面板数据目录")
+	}
+
+	// 缺少元信息的旧条目只能彻底删除。
+	if w := fileJSON(r, "recycle-clear", map[string]any{"all": true}); fileCode(w) != 200 {
+		t.Fatalf("清空回收站失败: %s", w.Body.String())
+	}
+	w = fileRequest(r, "GET", "recycle", nil)
+	if !strings.Contains(w.Body.String(), `"items":[]`) {
+		t.Fatalf("回收站未清空: %s", w.Body.String())
 	}
 }
 

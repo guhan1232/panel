@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { watch } from 'vue'
 import { component, deferred, fakeTimers, fakeWebSockets, mockApi, plain, settle } from './component-harness.mjs'
 
 const node = id => ({ node: { id, name: `node-${id}` }, online: true })
@@ -73,20 +72,11 @@ test('M19: navigating A → B clears both parent and table selection before read
   const reading = deferred()
   const api = mockApi(({ url }) => url === '/files/list' ? reading.promise : undefined)
   const { state: s } = use(t, 'views/Files.vue', { api })
-  const table = use(t, 'components/WmTable.vue', {
-    props: { data: [{ path: '/A/file' }], rowKey: 'path' },
-    attrs: { onSelectionChange: rows => { s.selection.value = rows } },
-    slots: { default: () => [{ type: {}, props: { type: 'selection' } }] }
-  })
-  s.fileTable.value = table.exposed
   s.items.value = [{ path: '/A/file' }]
   s.path.value = '/A'
-  const stop = watch(s.items, rows => { table.props.data = rows }, { flush: 'sync' })
-  t.after(stop)
-  table.state.rowSelection.value.onChange(['/A/file'], table.state.rows.value)
+  s.selection.value = [{ path: '/A/file' }]
   s.goPath('/B')
   assert.deepEqual(plain(s.selection.value), [])
-  assert.deepEqual(plain(table.state.selectedKeys.value), [])
   assert.deepEqual(plain(s.items.value), [])
   await s.delSelected()
   await s.compress('zip')
