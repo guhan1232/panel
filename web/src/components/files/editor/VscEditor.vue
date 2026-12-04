@@ -1,5 +1,5 @@
 <template>
-  <div class="vsc" :class="`vsc--${theme.name}`" :style="cssVars">
+  <div ref="rootEl" class="vsc" :class="`vsc--${theme.name}`" :style="cssVars">
     <!-- 活动栏 -->
     <div class="vsc-activity">
       <button
@@ -73,11 +73,21 @@
         </div>
         <div class="vsc-tabs__spacer" />
         <div class="vsc-tabs__actions">
-          <button type="button" class="vsc-btn vsc-btn--primary" :disabled="saving || !activeTab" title="保存 (Ctrl+S)" @click="save">
+          <button
+            type="button" class="ui-btn ui-btn--sm ui-btn--primary"
+            :disabled="saving || !activeTab" title="保存 (Ctrl+S)" @click="save"
+          >
             <SvgIcon :d="ICONS.save" :size="14" /> {{ saving ? '保存中…' : '保存' }}
           </button>
-          <button type="button" class="vsc-btn" title="全部保存 (Ctrl+Shift+S)" @click="emit('saveAll')">全部保存</button>
-          <button type="button" class="vsc-btn" title="退出编辑器" @click="emit('closeAll')">退出</button>
+          <button type="button" class="ui-btn ui-btn--sm" title="全部保存 (Ctrl+Shift+S)" @click="emit('saveAll')">全部保存</button>
+          <button
+            type="button" class="vsc-icon-btn"
+            :title="maximized ? '还原为右侧面板' : '放大到整页（保留面板顶栏与导航）'"
+            @click="emit('toggleMax')"
+          >
+            <SvgIcon :d="maximized ? ICONS.restore : ICONS.max" :size="14" />
+          </button>
+          <button type="button" class="ui-btn ui-btn--sm" title="退出编辑器" @click="emit('closeAll')">退出</button>
         </div>
       </div>
 
@@ -107,8 +117,8 @@
         </div>
         <div v-if="replaceOpen" class="vsc-find__row">
           <input v-model="replaceText" class="vsc-input" placeholder="替换为" spellcheck="false" @keydown="onFindKey" />
-          <button type="button" class="vsc-btn" @click="replaceCurrent">替换</button>
-          <button type="button" class="vsc-btn" @click="replaceAll">全部替换</button>
+          <button type="button" class="ui-btn ui-btn--sm" @click="replaceCurrent">替换</button>
+          <button type="button" class="ui-btn ui-btn--sm" @click="replaceAll">全部替换</button>
         </div>
       </div>
 
@@ -143,6 +153,7 @@
         <span v-if="selLen" class="vsc-status__item">已选择 {{ selLen }} 个字符</span>
         <span v-if="plainMode" class="vsc-status__item is-warn">大文件：已关闭语法高亮</span>
         <span class="vsc-status__spacer" />
+        <span class="vsc-status__item" title="Ctrl+= 放大 / Ctrl+- 缩小 / Ctrl+0 重置">字号 {{ fontPx }}px</span>
         <span class="vsc-status__item">空格: 2</span>
         <span class="vsc-status__item">UTF-8</span>
         <span class="vsc-status__item">{{ activeTab?.eol ?? 'LF' }}</span>
@@ -192,8 +203,9 @@ const props = withDefaults(
     activePath: string
     saving?: boolean
     entries?: DirEntry[]
+    maximized?: boolean
   }>(),
-  { saving: false, entries: () => [] }
+  { saving: false, entries: () => [], maximized: false }
 )
 
 const emit = defineEmits<{
@@ -204,10 +216,14 @@ const emit = defineEmits<{
   (e: 'closeAll'): void
   (e: 'activate', path: string): void
   (e: 'open', path: string): void
+  (e: 'toggleMax'): void
 }>()
 
 /* ---------- 常量 ---------- */
-const LINE_H = 20
+const FONT_KEY = 'fx_editor_font'
+const FONT_MIN = 11
+const FONT_MAX = 20
+let lineH = 20
 const PAD_X = 16
 const PAD_Y = 10
 const MM_W = 84
@@ -227,6 +243,8 @@ const ICONS = {
   close: 'M3.7 3L8 7.3 12.3 3l.7.7L8.7 8l4.3 4.3-.7.7L8 8.7 3.7 13l-.7-.7L7.3 8 3 3.7z',
   up: 'M8 5l5 5-1 1-4-4-4 4-1-1z',
   down: 'M8 11L3 6l1-1 4 4 4-4 1 1z',
+  max: 'M2 2h5v1.5H3.5V7H2V2zm7 0h5v5h-1.5V3.5H9V2zM2 9h1.5v3.5H7V14H2V9zm10.5 3.5V9H14v5H9v-1.5h3.5z',
+  restore: 'M5 5h9v9H5V5zm1.5 1.5v6h6v-6h-6zM2 2h9v1.5H3.5V11H2V2z',
   replace: 'M4 2h6l3 3v3h-1V5.5H9V2.5H4v9h3v1H3V2h1zm8 6h1v6H8l2 2-1 1-3-3 3-3 1 1-2 2h4V8z'
 }
 
@@ -270,6 +288,31 @@ const sideView = ref<'files' | 'outline'>('files')
 const minimapOn = ref(true)
 const guidesOn = ref(true)
 
+const fontPx = ref(13)
+
+function lineHeightOf(px: number): number {
+  return Math.round((px * 20) / 13)
+}
+
+function applyFont(px: number) {
+  const next = Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(px)))
+  fontPx.value = next
+  lineH = lineHeightOf(next)
+  localStorage.setItem(FONT_KEY, String(next))
+  nextTick(() => {
+    measure()
+    schedule()
+  })
+}
+
+function zoomFont(dir: number) {
+  applyFont(fontPx.value + dir)
+}
+
+function resetFont() {
+  applyFont(13)
+}
+
 const findOpen = ref(false)
 const replaceOpen = ref(false)
 const query = ref('')
@@ -308,7 +351,8 @@ const crumbs = computed(() => (activeTab.value?.path ?? '').split(/[\\/]/).filte
 const cssVars = computed(() => ({
   ...theme.value.vars,
   '--vsc-font': FONT,
-  '--vsc-lh': LINE_H + 'px',
+  '--vsc-fs': fontPx.value + 'px',
+  '--vsc-lh': lineH + 'px',
   '--vsc-pad-x': PAD_X + 'px',
   '--vsc-pad-y': PAD_Y + 'px'
 }))
@@ -370,7 +414,11 @@ const commands = computed<OverlayItem[]>(() => [
   { key: 'files', label: '视图: 显示资源管理器', run: () => { sideOpen.value = true; sideView.value = 'files' } },
   { key: 'outline', label: '视图: 显示大纲', run: () => { sideOpen.value = true; sideView.value = 'outline' } },
   { key: 'minimap', label: '视图: 切换小地图', run: () => (minimapOn.value = !minimapOn.value) },
-  { key: 'guides', label: '视图: 切换缩进参考线', run: () => (guidesOn.value = !guidesOn.value) }
+  { key: 'guides', label: '视图: 切换缩进参考线', run: () => (guidesOn.value = !guidesOn.value) },
+  { key: 'max', label: props.maximized ? '视图: 还原编辑器窗口' : '视图: 放大编辑器窗口', run: () => emit('toggleMax') },
+  { key: 'fontIn', label: '视图: 放大字号', hint: 'Ctrl+=', run: () => zoomFont(1) },
+  { key: 'fontOut', label: '视图: 缩小字号', hint: 'Ctrl+-', run: () => zoomFont(-1) },
+  { key: 'fontReset', label: '视图: 重置字号', hint: 'Ctrl+0', run: resetFont }
 ])
 
 const overlayPlaceholder = computed(() =>
@@ -468,8 +516,8 @@ function layout() {
   if (codeEl.value) codeEl.value.style.transform = `translate(${-sl}px, ${-st}px)`
   if (gutterEl.value) gutterEl.value.style.transform = `translateY(${-st}px)`
 
-  const y = PAD_Y + cursor.value.line * LINE_H - st
-  const visible = y > -LINE_H && y < ta.clientHeight
+  const y = PAD_Y + cursor.value.line * lineH - st
+  const visible = y > -lineH && y < ta.clientHeight
   if (activeEl.value) {
     activeEl.value.style.transform = `translateY(${y}px)`
     activeEl.value.style.display = visible ? 'block' : 'none'
@@ -508,8 +556,8 @@ function positionBrackets(st: number) {
     if (!el) return
     const { line, col } = locate(starts.value, off)
     const x = PAD_X + colToX(line, col) - ta.scrollLeft
-    const y = PAD_Y + line * LINE_H - st
-    const show = y > -LINE_H && y < ta.clientHeight && x > -charWidth.value && x < ta.clientWidth
+    const y = PAD_Y + line * lineH - st
+    const show = y > -lineH && y < ta.clientHeight && x > -charWidth.value && x < ta.clientWidth
     el.style.display = show ? 'block' : 'none'
     el.style.transform = `translate(${x}px, ${y}px)`
     el.style.width = charWidth.value + 'px'
@@ -542,8 +590,8 @@ function drawGuides(st: number) {
   const t = text.value
   const n = s.length
   const cw = charWidth.value
-  const first = Math.max(0, Math.floor((st - PAD_Y) / LINE_H))
-  const last = Math.min(n - 1, Math.ceil((st + c.clientHeight) / LINE_H))
+  const first = Math.max(0, Math.floor((st - PAD_Y) / lineH))
+  const last = Math.min(n - 1, Math.ceil((st + c.clientHeight) / lineH))
   ctx.fillStyle = theme.value.guide
   for (let li = first; li <= last; li++) {
     const ls = s[li]
@@ -556,8 +604,8 @@ function drawGuides(st: number) {
       else break
     }
     if (cols < 2) continue
-    const y = PAD_Y + li * LINE_H - st
-    for (let col = 2; col < cols; col += 2) ctx.fillRect(PAD_X + col * cw - 0.5, y, 1, LINE_H)
+    const y = PAD_Y + li * lineH - st
+    for (let col = 2; col < cols; col += 2) ctx.fillRect(PAD_X + col * cw - 0.5, y, 1, lineH)
   }
 }
 
@@ -605,7 +653,7 @@ function drawMinimap(st: number) {
       }
     }
   }
-  const contentH = n * LINE_H + PAD_Y * 2
+  const contentH = n * lineH + PAD_Y * 2
   const viewH = ta.clientHeight
   const sliderH = Math.max(24, (h * viewH) / contentH)
   const maxScroll = contentH - viewH
@@ -624,8 +672,8 @@ function scrollFromMinimap(e: PointerEvent) {
   const total = n * MM_LH
   const scale = total > rect.height ? rect.height / total : 1
   const line = Math.round((e.clientY - rect.top) / (MM_LH * scale))
-  const contentH = n * LINE_H + PAD_Y * 2
-  ta.scrollTop = Math.max(0, Math.min(contentH - ta.clientHeight, line * LINE_H - ta.clientHeight / 2))
+  const contentH = n * lineH + PAD_Y * 2
+  ta.scrollTop = Math.max(0, Math.min(contentH - ta.clientHeight, line * lineH - ta.clientHeight / 2))
   onScroll()
 }
 function onMinimapDown(e: PointerEvent) {
@@ -761,8 +809,8 @@ function revealLine(line: number) {
   const ta = taEl.value
   if (!ta) return
   const viewH = ta.clientHeight - PAD_Y * 2
-  const top = line * LINE_H
-  if (top < ta.scrollTop || top + LINE_H > ta.scrollTop + viewH) {
+  const top = line * lineH
+  if (top < ta.scrollTop || top + lineH > ta.scrollTop + viewH) {
     ta.scrollTop = Math.max(0, top - viewH / 2)
   }
   ta.scrollLeft = 0
@@ -920,6 +968,9 @@ function onRootKeydown(e: KeyboardEvent) {
     else save()
     return
   }
+  if (mod && (k === '=' || k === '+')) { e.preventDefault(); zoomFont(1); return }
+  if (mod && k === '-') { e.preventDefault(); zoomFont(-1); return }
+  if (mod && k === '0') { e.preventDefault(); resetFont(); return }
   if (mod && k === 'f') { e.preventDefault(); openFind(false); return }
   if (mod && k === 'h') { e.preventDefault(); openFind(true); return }
   if (mod && k === 'g') { e.preventDefault(); openOverlay('goto'); return }
@@ -979,7 +1030,12 @@ watch([dark, minimapOn, guidesOn, sideOpen], () => schedule())
 
 onMounted(() => {
   dark.value = document.documentElement.classList.contains('dark')
-  sideOpen.value = window.innerWidth >= 640
+  sideOpen.value = (rootEl.value?.clientWidth ?? window.innerWidth) >= 900
+  const savedFont = Number(localStorage.getItem(FONT_KEY))
+  if (savedFont >= FONT_MIN && savedFont <= FONT_MAX) {
+    fontPx.value = savedFont
+    lineH = lineHeightOf(savedFont)
+  }
   observer = new MutationObserver(() => {
     dark.value = document.documentElement.classList.contains('dark')
   })
@@ -1018,9 +1074,9 @@ onBeforeUnmount(() => {
   min-height: 0;
   background: var(--vsc-bg);
   color: var(--vsc-fg);
-  font-family: var(--vsc-font);
-  font-size: 13px;
-  line-height: var(--vsc-lh);
+  font-family: var(--ui-font);
+  font-size: var(--ui-fs-13);
+  line-height: 1.5;
   font-variant-ligatures: none;
   -webkit-font-smoothing: antialiased;
   user-select: none;
@@ -1033,19 +1089,20 @@ onBeforeUnmount(() => {
 .vsc-ico { display: block; flex: 0 0 auto; }
 .vsc-measure {
   position: absolute; left: -9999px; top: 0; visibility: hidden;
-  white-space: pre; font-family: var(--vsc-font); font-size: 13px;
+  white-space: pre; font-family: var(--vsc-font); font-size: var(--vsc-fs);
 }
 
 /* ---------- 活动栏 ---------- */
 .vsc-activity {
   flex: 0 0 48px; display: flex; flex-direction: column; align-items: center;
-  padding: 4px 0; background: var(--vsc-activity-bg); border-right: 1px solid rgba(0, 0, 0, 0.2);
+  padding: 4px 0; background: var(--vsc-activity-bg); border-right: 1px solid var(--ui-line);
 }
 .vsc-activity__btn {
-  position: relative; width: 48px; height: 48px; display: grid; place-items: center;
-  color: var(--vsc-activity-fg); transition: color 0.12s;
+  position: relative; width: 48px; height: 44px; display: grid; place-items: center;
+  color: var(--vsc-activity-fg);
+  transition: color var(--ui-dur) var(--ui-ease), background var(--ui-dur) var(--ui-ease);
 }
-.vsc-activity__btn:hover { color: var(--vsc-activity-active-fg); }
+.vsc-activity__btn:hover { color: var(--vsc-activity-active-fg); background: var(--ui-sunken); }
 .vsc-activity__btn.is-active { color: var(--vsc-activity-active-fg); }
 .vsc-activity__btn.is-active::before {
   content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 2px;
@@ -1057,24 +1114,27 @@ onBeforeUnmount(() => {
 .vsc-side {
   flex: 0 0 220px; display: flex; flex-direction: column; min-height: 0;
   background: var(--vsc-side-bg); color: var(--vsc-side-fg);
-  border-right: 1px solid var(--vsc-panel-border);
+  border-right: 1px solid var(--ui-line);
 }
 .vsc-side__head {
-  flex: 0 0 auto; padding: 10px 14px 8px; font-size: 11px; letter-spacing: 0.08em;
-  text-transform: uppercase; opacity: 0.75;
+  flex: 0 0 auto; padding: 10px 14px 8px; font-size: var(--ui-fs-11); font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--ui-ink-4);
 }
 .vsc-side__body { flex: 1 1 auto; min-height: 0; overflow: auto; padding-bottom: 8px; }
 .vsc-side__sec {
-  padding: 10px 14px 4px; font-size: 11px; font-weight: 600; opacity: 0.6;
+  padding: 10px 14px 4px; font-size: var(--ui-fs-11); font-weight: 600; color: var(--ui-ink-4);
 }
 .vsc-side__item {
   width: 100%; display: flex; align-items: center; gap: 6px; padding: 3px 12px;
-  text-align: left; font-size: 13px; line-height: 20px; color: inherit;
+  text-align: left; font-size: var(--ui-fs-13); line-height: 20px; color: var(--ui-ink-2);
 }
-.vsc-side__item:hover { background: var(--vsc-side-hover); }
-.vsc-side__item.is-active { background: var(--vsc-side-active); }
+.vsc-side__item:hover { background: var(--vsc-side-hover); color: var(--ui-ink); }
+.vsc-side__item.is-active {
+  background: var(--vsc-side-active); color: var(--ui-primary); font-weight: 500;
+  box-shadow: inset 2px 0 0 var(--ui-primary);
+}
 .vsc-side__name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vsc-side__dot { flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--vsc-tab-fg); opacity: 0.75; }
+.vsc-side__dot { flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--ui-warn); }
 .vsc-side__sym {
   flex: 0 0 16px; width: 16px; text-align: center; font-size: 11px; font-weight: 700;
   color: var(--t-function);
@@ -1082,49 +1142,41 @@ onBeforeUnmount(() => {
 .vsc-side__sym.is-type { color: var(--t-type); }
 .vsc-side__sym.is-key { color: var(--t-property); }
 .vsc-side__sym.is-heading { color: var(--t-heading); }
-.vsc-side__empty { padding: 8px 14px; font-size: 12px; opacity: 0.55; }
+.vsc-side__empty { padding: 8px 14px; font-size: var(--ui-fs-12); color: var(--ui-ink-4); }
 
 /* ---------- 主区 ---------- */
 .vsc-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 
 .vsc-tabs {
-  flex: 0 0 35px; display: flex; align-items: stretch; background: var(--vsc-tabbar-bg);
-  border-bottom: 1px solid var(--vsc-panel-border); overflow: hidden;
+  flex: 0 0 34px; display: flex; align-items: stretch; background: var(--vsc-tabbar-bg);
+  border-bottom: 1px solid var(--ui-line); overflow: hidden;
 }
 .vsc-tab {
   position: relative; flex: 0 0 auto; max-width: 220px; display: flex; align-items: center; gap: 6px;
   padding: 0 6px 0 10px; background: var(--vsc-tab-inactive-bg); color: var(--vsc-tab-inactive-fg);
-  border-right: 1px solid var(--vsc-panel-border); cursor: pointer; transition: background 0.12s;
+  border-right: 1px solid var(--ui-line); cursor: pointer;
+  transition: background var(--ui-dur) var(--ui-ease), color var(--ui-dur) var(--ui-ease);
 }
-.vsc-tab:hover { background: var(--vsc-tab-active-bg); }
+.vsc-tab:hover { background: var(--vsc-tab-active-bg); color: var(--ui-ink); }
 .vsc-tab.is-active { background: var(--vsc-tab-active-bg); color: var(--vsc-tab-fg); }
 .vsc-tab.is-active::before {
-  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 1px; background: var(--vsc-tab-border);
+  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--vsc-tab-border);
 }
-.vsc-tab__name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.vsc-tab__dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: 0.85; }
+.vsc-tab__name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-fs-13); }
+.vsc-tab__dot { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-warn); }
 .vsc-tab__close {
-  flex: 0 0 22px; width: 22px; height: 22px; display: grid; place-items: center;
-  border-radius: 5px; opacity: 0.6;
+  flex: 0 0 20px; width: 20px; height: 20px; display: grid; place-items: center;
+  border-radius: var(--ui-r-xs); color: var(--ui-ink-3);
+  transition: background var(--ui-dur) var(--ui-ease), color var(--ui-dur) var(--ui-ease);
 }
-.vsc-tab__close:hover { background: rgba(128, 128, 128, 0.28); opacity: 1; }
+.vsc-tab__close:hover { background: var(--ui-line); color: var(--ui-ink); }
 .vsc-tabs__spacer { flex: 1 1 auto; }
-.vsc-tabs__actions { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 0 10px; }
-
-.vsc-btn {
-  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px;
-  border-radius: 4px; font-size: 12px; background: var(--vsc-badge-bg); color: var(--vsc-badge-fg);
-  transition: filter 0.12s;
-}
-.vsc-btn:hover { filter: brightness(1.12); }
-.vsc-btn:disabled { opacity: 0.55; cursor: default; }
-.vsc-btn--primary { background: var(--vsc-accent); color: var(--vsc-accent-fg); }
-.vsc-btn--primary:hover { background: var(--vsc-accent-hover); filter: none; }
+.vsc-tabs__actions { flex: 0 0 auto; display: flex; align-items: center; gap: var(--ui-s2); padding: 0 var(--ui-s2); }
 
 .vsc-crumbs {
-  flex: 0 0 22px; display: flex; align-items: center; gap: 4px; padding: 0 14px;
-  font-size: 12px; color: var(--vsc-crumb-fg); background: var(--vsc-bg);
-  border-bottom: 1px solid var(--vsc-panel-border); overflow: hidden; white-space: nowrap;
+  flex: 0 0 24px; display: flex; align-items: center; gap: 4px; padding: 0 14px;
+  font-family: var(--ui-mono); font-size: var(--ui-fs-12); color: var(--vsc-crumb-fg);
+  background: var(--vsc-bg); border-bottom: 1px solid var(--ui-line); overflow: hidden; white-space: nowrap;
 }
 .vsc-crumbs__item { flex: 0 1 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; }
 .vsc-crumbs__item.is-file { color: var(--vsc-fg); }
@@ -1133,40 +1185,49 @@ onBeforeUnmount(() => {
 
 /* ---------- 查找面板 ---------- */
 .vsc-find {
-  flex: 0 0 auto; padding: 6px 10px; background: var(--vsc-panel-bg);
-  border-bottom: 1px solid var(--vsc-panel-border); display: flex; flex-direction: column; gap: 6px;
+  flex: 0 0 auto; padding: var(--ui-s2) var(--ui-s3); background: var(--vsc-panel-bg);
+  border-bottom: 1px solid var(--ui-line); display: flex; flex-direction: column; gap: var(--ui-s2);
 }
 .vsc-find__row { display: flex; align-items: center; gap: 6px; }
 .vsc-input {
-  flex: 1 1 auto; min-width: 0; height: 26px; padding: 0 8px; border-radius: 4px;
+  flex: 1 1 auto; min-width: 0; height: 26px; padding: 0 8px; border-radius: var(--ui-r-sm);
   background: var(--vsc-input-bg); color: var(--vsc-fg); border: 1px solid var(--vsc-input-border);
-  font-family: var(--vsc-font); font-size: 12px; outline: none;
+  font-family: var(--ui-mono); font-size: var(--ui-fs-12); outline: none;
+  transition: border-color var(--ui-dur) var(--ui-ease), box-shadow var(--ui-dur) var(--ui-ease);
 }
-.vsc-input:focus { border-color: var(--vsc-input-focus); }
+.vsc-input:focus { border-color: var(--vsc-input-focus); box-shadow: 0 0 0 3px var(--ui-primary-ring); }
 .vsc-chip {
-  flex: 0 0 26px; height: 24px; border-radius: 4px; font-size: 11px; font-weight: 600;
-  background: transparent; border: 1px solid transparent; opacity: 0.7;
+  flex: 0 0 26px; height: 24px; border-radius: var(--ui-r-xs); font-size: var(--ui-fs-11); font-weight: 600;
+  font-family: var(--ui-mono); color: var(--ui-ink-3);
+  background: transparent; border: 1px solid transparent;
+  transition: background var(--ui-dur) var(--ui-ease), color var(--ui-dur) var(--ui-ease);
 }
-.vsc-chip:hover { background: rgba(128, 128, 128, 0.2); }
-.vsc-chip.is-on { background: rgba(0, 122, 204, 0.3); border-color: var(--vsc-input-focus); opacity: 1; }
-.vsc-find__count { flex: 0 0 auto; min-width: 62px; font-size: 12px; opacity: 0.75; text-align: right; }
+.vsc-chip:hover { background: var(--ui-sunken); color: var(--ui-ink); }
+.vsc-chip.is-on {
+  background: var(--ui-primary-soft); border-color: var(--ui-primary-line); color: var(--ui-primary);
+}
+.vsc-find__count {
+  flex: 0 0 auto; min-width: 62px; font-family: var(--ui-mono); font-size: var(--ui-fs-12);
+  color: var(--ui-ink-3); text-align: right; font-variant-numeric: tabular-nums;
+}
 .vsc-icon-btn {
   flex: 0 0 24px; width: 24px; height: 24px; display: grid; place-items: center;
-  border-radius: 4px; opacity: 0.8;
+  border-radius: var(--ui-r-xs); color: var(--ui-ink-3);
+  transition: background var(--ui-dur) var(--ui-ease), color var(--ui-dur) var(--ui-ease);
 }
-.vsc-icon-btn:hover { background: rgba(128, 128, 128, 0.22); opacity: 1; }
+.vsc-icon-btn:hover { background: var(--ui-sunken); color: var(--ui-ink); }
 
 /* ---------- 编辑区 ---------- */
 .vsc-body { flex: 1 1 auto; min-height: 0; display: flex; position: relative; }
 
 .vsc-gutter {
   position: relative; flex: 0 0 auto; overflow: hidden; background: var(--vsc-gutter-bg);
-  border-right: 1px solid var(--vsc-guide); color: var(--vsc-gutter-fg);
+  border-right: 1px solid var(--ui-line); color: var(--vsc-gutter-fg);
 }
 .vsc-gutter__nums,
 .vsc-gutter__cur {
   margin: 0; padding: var(--vsc-pad-y) 12px 0 8px; text-align: right; white-space: pre;
-  font-family: var(--vsc-font); font-size: 13px; line-height: var(--vsc-lh);
+  font-family: var(--vsc-font); font-size: var(--vsc-fs); line-height: var(--vsc-lh);
 }
 .vsc-gutter__nums { will-change: transform; }
 .vsc-gutter__cur {
@@ -1188,14 +1249,14 @@ onBeforeUnmount(() => {
 .vsc-code { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .vsc-code__inner {
   padding: var(--vsc-pad-y) var(--vsc-pad-x); white-space: pre; tab-size: 2;
-  font-family: var(--vsc-font); font-size: 13px; line-height: var(--vsc-lh);
+  font-family: var(--vsc-font); font-size: var(--vsc-fs); line-height: var(--vsc-lh);
   will-change: transform;
 }
 .vsc-ta {
   position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: var(--vsc-pad-y) var(--vsc-pad-x);
   border: 0; outline: 0; resize: none; background: transparent; color: transparent;
   caret-color: var(--vsc-caret); white-space: pre; overflow: auto; tab-size: 2;
-  font-family: var(--vsc-font); font-size: 13px; line-height: var(--vsc-lh);
+  font-family: var(--vsc-font); font-size: var(--vsc-fs); line-height: var(--vsc-lh);
   font-variant-ligatures: none;
 }
 .vsc-ta::selection { background: var(--vsc-sel); color: transparent; }
@@ -1207,55 +1268,62 @@ onBeforeUnmount(() => {
 
 .vsc-boot {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px;
-  background: var(--vsc-bg); color: var(--vsc-crumb-fg); font-size: 13px;
+  background: var(--vsc-bg); color: var(--ui-ink-3); font-size: var(--ui-fs-13);
 }
 .vsc-boot__spin {
   width: 14px; height: 14px; border-radius: 50%;
-  border: 2px solid rgba(128, 128, 128, 0.35); border-top-color: var(--vsc-accent);
+  border: 2px solid var(--ui-line-strong); border-top-color: var(--ui-primary);
   animation: vsc-spin 0.7s linear infinite;
 }
 @keyframes vsc-spin { to { transform: rotate(360deg); } }
 
 .vsc-minimap {
   flex: 0 0 auto; align-self: stretch; background: var(--vsc-minimap-bg);
-  border-left: 1px solid var(--vsc-guide); cursor: pointer; touch-action: none;
+  border-left: 1px solid var(--ui-line); cursor: pointer; touch-action: none;
 }
 
 /* ---------- 状态栏 ---------- */
 .vsc-status {
-  flex: 0 0 22px; display: flex; align-items: center; gap: 14px; padding: 0 12px;
-  background: var(--vsc-status-bg); color: var(--vsc-status-fg); font-size: 12px;
+  flex: 0 0 24px; display: flex; align-items: center; gap: var(--ui-s4); padding: 0 var(--ui-s3);
+  background: var(--vsc-status-bg); color: var(--vsc-status-fg);
+  font-family: var(--ui-mono); font-size: var(--ui-fs-12); font-variant-numeric: tabular-nums;
+  border-top: 1px solid var(--ui-line);
   white-space: nowrap; overflow: hidden;
 }
 .vsc-status__item { flex: 0 0 auto; }
-.vsc-status__item.is-strong { font-weight: 600; }
-.vsc-status__item.is-warn { opacity: 0.92; }
+.vsc-status__item.is-strong { font-weight: 600; color: var(--ui-ink); }
+.vsc-status__item.is-warn { color: var(--ui-warn); }
 .vsc-status__spacer { flex: 1 1 auto; }
 
 /* ---------- 浮层 ---------- */
 .vsc-overlay {
   position: absolute; inset: 0; z-index: 20; display: flex; justify-content: center;
-  align-items: flex-start; padding-top: 56px; background: rgba(0, 0, 0, 0.18);
+  align-items: flex-start; padding-top: 56px; background: rgba(9, 13, 20, 0.4);
 }
 .vsc-overlay__box {
   width: min(620px, calc(100% - 48px)); display: flex; flex-direction: column;
   background: var(--vsc-widget-bg); border: 1px solid var(--vsc-widget-border);
-  border-radius: 6px; box-shadow: 0 8px 28px var(--vsc-shadow); overflow: hidden;
+  border-radius: var(--ui-r-md); box-shadow: 0 18px 48px var(--vsc-shadow); overflow: hidden;
 }
 .vsc-overlay__input {
-  height: 32px; padding: 0 10px; border: 0; outline: 0; background: var(--vsc-input-bg);
-  color: var(--vsc-fg); font-family: var(--vsc-font); font-size: 13px;
+  height: 34px; padding: 0 var(--ui-s3); border: 0; outline: 0; background: var(--vsc-input-bg);
+  color: var(--vsc-fg); font-family: var(--ui-mono); font-size: var(--ui-fs-13);
   border-bottom: 1px solid var(--vsc-widget-border);
 }
-.vsc-overlay__list { max-height: 300px; overflow: auto; padding: 4px 0; }
+.vsc-overlay__list { max-height: 300px; overflow: auto; padding: var(--ui-s1) 0; }
 .vsc-overlay__item {
-  width: 100%; display: flex; align-items: center; gap: 12px; padding: 4px 12px;
-  text-align: left; font-size: 13px; line-height: 20px;
+  width: 100%; display: flex; align-items: center; gap: var(--ui-s3); padding: 4px var(--ui-s3);
+  text-align: left; font-size: var(--ui-fs-13); line-height: 20px; color: var(--ui-ink-2);
 }
-.vsc-overlay__item.is-active { background: var(--vsc-accent); color: var(--vsc-accent-fg); }
+.vsc-overlay__item.is-active {
+  background: var(--ui-primary-soft); color: var(--ui-primary);
+  box-shadow: inset 2px 0 0 var(--ui-primary);
+}
 .vsc-overlay__label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vsc-overlay__hint { flex: 0 0 auto; font-size: 11px; opacity: 0.65; }
-.vsc-overlay__empty { padding: 8px 12px; font-size: 12px; opacity: 0.6; }
+.vsc-overlay__hint {
+  flex: 0 0 auto; font-family: var(--ui-mono); font-size: var(--ui-fs-11); color: var(--ui-ink-4);
+}
+.vsc-overlay__empty { padding: var(--ui-s2) var(--ui-s3); font-size: var(--ui-fs-12); color: var(--ui-ink-4); }
 
 /* ---------- 语法着色 ---------- */
 .vsc-code__inner :deep(.t-comment) { color: var(--t-comment); font-style: italic; }
@@ -1291,8 +1359,8 @@ onBeforeUnmount(() => {
 }
 @container (max-width: 720px) {
   .vsc-minimap { display: none; }
-  .vsc-tabs__actions .vsc-btn:not(.vsc-btn--primary) { display: none; }
-  .vsc-status { gap: 10px; }
+  .vsc-tabs__actions .ui-btn:not(.ui-btn--primary) { display: none; }
+  .vsc-status { gap: var(--ui-s3); }
   .vsc-crumbs__item:not(.is-tail),
   .vsc-crumbs__sep:not(.is-tail) { display: none; }
 }

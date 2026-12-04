@@ -1,0 +1,209 @@
+/* =========================================================================
+   寒语馨面板 · 「机柜控制台」设计体系 — tokens
+   -------------------------------------------------------------------------
+   规则：
+   · 层级靠色调阶梯 + 1px 发丝线，不靠阴影和统一圆角卡片
+   · --ui-primary 只用于交互；绿/琥珀/红只表示状态，不做装饰
+   · 机器数据一律 --ui-mono + tabular-nums
+   ========================================================================= */
+
+:root {
+  /* 表面：四级色调阶梯 */
+  --ui-bg: #f3f5f8;
+  --ui-panel: #ffffff;
+  --ui-raised: #f8fafc;
+  --ui-sunken: #ebeff4;
+  --ui-line: #dde3eb;
+  --ui-line-strong: #c4ccd9;
+
+  /* 文字 */
+  --ui-ink: #11151c;
+  --ui-ink-2: #465062;
+  --ui-ink-3: #727d8d;
+  --ui-ink-4: #98a2b1;
+
+  /* 交互主色：钢蓝 */
+  --ui-primary: #2f6bff;
+  --ui-primary-hover: #4b82ff;
+  --ui-primary-active: #1f55e0;
+  --ui-primary-soft: rgba(47, 107, 255, 0.1);
+  --ui-primary-line: rgba(47, 107, 255, 0.34);
+  --ui-primary-ring: rgba(47, 107, 255, 0.18);
+  --ui-on-primary: #ffffff;
+
+  /* 状态色：只表示状态 */
+  --ui-ok: #0f9d68;
+  --ui-ok-soft: rgba(15, 157, 104, 0.12);
+  --ui-warn: #c97a06;
+  --ui-warn-soft: rgba(201, 122, 6, 0.13);
+  --ui-danger: #d93a3a;
+  --ui-danger-soft: rgba(217, 58, 58, 0.1);
+  --ui-info: #2f6bff;
+  --ui-info-soft: rgba(47, 107, 255, 0.1);
+  --ui-neutral: #465062;
+  --ui-neutral-soft: #ebeff4;
+
+  /* 圆角：机器感，小而克制 */
+  --ui-r-xs: 3px;
+  --ui-r-sm: 4px;
+  --ui-r-md: 6px;
+  --ui-r-lg: 8px;
+
+  /* 间距 */
+  --ui-s1: 4px;
+  --ui-s2: 8px;
+  --ui-s3: 12px;
+  --ui-s4: 16px;
+  --ui-s5: 20px;
+  --ui-s6: 24px;
+  --ui-s8: 32px;
+
+  /* 字号 */
+  --ui-fs-11: 11px;
+  --ui-fs-12: 12px;
+  --ui-fs-13: 13px;
+  --ui-fs-14: 14px;
+  --ui-fs-16: 16px;
+  --ui-fs-20: 20px;
+  --ui-fs-28: 28px;
+
+  /* 字体：UI 用中文系统栈，机器数据用等宽 */
+  --ui-font: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei",
+    system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+  --ui-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono",
+    Menlo, monospace;
+
+  /* 布局 */
+  --ui-rail-w: 216px;
+  --ui-rail-w-mini: 60px;
+  --ui-topbar-h: 48px;
+  --ui-control-h: 32px;
+  --ui-control-h-sm: 26px;
+  --ui-row-h: 36px;
+
+  --ui-dur: 140ms;
+  --ui-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --ui-code-bg: #141a22;
+}
+
+html.dark {
+  --ui-bg: #0c1016;
+  --ui-panel: #131922;
+  --ui-raised: #18202b;
+  --ui-sunken: #1e2733;
+  --ui-line: #232d3a;
+  --ui-line-strong: #313d4d;
+
+  --ui-ink: #e8ecf2;
+  --ui-ink-2: #a9b3c1;
+  --ui-ink-3: #76828f;
+  --ui-ink-4: #586372;
+
+  --ui-primary: #5b8cff;
+  --ui-primary-hover: #7ba3ff;
+  --ui-primary-active: #3f74f0;
+  --ui-primary-soft: rgba(91, 140, 255, 0.16);
+  --ui-primary-line: rgba(91, 140, 255, 0.42);
+  --ui-primary-ring: rgba(91, 140, 255, 0.24);
+  --ui-on-primary: #ffffff;
+
+  --ui-ok: #34d399;
+  --ui-ok-soft: rgba(52, 211, 153, 0.14);
+  --ui-warn: #f0a93b;
+  --ui-warn-soft: rgba(240, 169, 59, 0.14);
+  --ui-danger: #f2686b;
+  --ui-danger-soft: rgba(242, 104, 107, 0.14);
+  --ui-info: #5b8cff;
+  --ui-info-soft: rgba(91, 140, 255, 0.16);
+  --ui-neutral: #a9b3c1;
+  --ui-neutral-soft: #1e2733;
+  --ui-code-bg: #0a0e13;
+  color-scheme: dark;
+}
+
+/* ---------- Base ------------------------------------------------------- */
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; padding: 0; }
+body {
+  font-family: var(--ui-font);
+  font-size: var(--ui-fs-14);
+  line-height: 1.55;
+  color: var(--ui-ink);
+  background: var(--ui-app-bg, var(--ui-bg));
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+html.ui-has-bg body { background-size: cover; background-position: center; }
+#app { position: relative; z-index: 1; }
+h1, h2, h3, h4, p { margin: 0; }
+a { color: inherit; text-decoration: none; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 1px; }
+::selection { background: var(--ui-primary-ring); }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--ui-line-strong); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--ui-ink-4); }
+::-webkit-scrollbar-track { background: transparent; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* ---------- 通用工具类 -------------------------------------------------- */
+.ui-mono {
+  font-family: var(--ui-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+.ui-muted { color: var(--ui-ink-3); }
+.ui-secondary { color: var(--ui-ink-2); }
+.ui-danger-text { color: var(--ui-danger); }
+.ui-ok-text { color: var(--ui-ok); }
+.ui-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-row { display: flex; align-items: center; gap: var(--ui-s2); flex-wrap: wrap; min-width: 0; }
+.ui-row--between { justify-content: space-between; }
+.ui-row--end { justify-content: flex-end; }
+.ui-row--top { align-items: flex-start; }
+.ui-row--tight { gap: var(--ui-s1); }
+.ui-col { display: flex; flex-direction: column; gap: var(--ui-s2); min-width: 0; }
+.ui-col--tight { gap: var(--ui-s1); }
+.ui-grow { flex: 1; min-width: 0; }
+.ui-mt-2 { margin-top: var(--ui-s2); }
+.ui-mt-4 { margin-top: var(--ui-s4); }
+.ui-mb-2 { margin-bottom: var(--ui-s2); }
+.ui-mb-4 { margin-bottom: var(--ui-s4); }
+.ui-hint { font-size: var(--ui-fs-12); color: var(--ui-ink-3); line-height: 1.65; }
+.ui-link { color: var(--ui-primary); cursor: pointer; }
+.ui-link:hover { text-decoration: underline; }
+.ui-kbd {
+  font-family: var(--ui-mono); font-size: var(--ui-fs-11); line-height: 1;
+  padding: 2px 5px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-r-xs);
+  background: var(--ui-raised); color: var(--ui-ink-2);
+}
+
+/* 自适应栅格：全宽流式，无定宽容器 */
+.ui-grid { display: grid; gap: var(--ui-s4); min-width: 0; }
+.ui-grid--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ui-grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ui-grid--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ui-grid--auto { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.ui-split { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(280px, 0.8fr); gap: var(--ui-s4); align-items: start; }
+.ui-split--reverse { grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.45fr); }
+@media (max-width: 1279px) { .ui-grid--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) {
+  .ui-grid--4, .ui-grid--3, .ui-grid--2, .ui-split, .ui-split--reverse { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) { .ui-grid--4 { grid-template-columns: minmax(0, 1fr); } }
+
+/* 页面骨架 */
+.ui-page { display: flex; flex-direction: column; gap: var(--ui-s4); min-width: 0; }
+.ui-page__head {
+  display: flex; align-items: flex-end; justify-content: space-between; gap: var(--ui-s4);
+  padding-bottom: var(--ui-s3); border-bottom: 1px solid var(--ui-line);
+}
+.ui-page__title { font-size: var(--ui-fs-20); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; }
+.ui-page__desc { margin-top: 2px; font-size: var(--ui-fs-13); color: var(--ui-ink-2); max-width: 78ch; }
+.ui-page__actions { display: flex; align-items: center; gap: var(--ui-s2); flex-wrap: wrap; flex: 0 0 auto; }
+@media (max-width: 900px) {
+  .ui-page__head { flex-direction: column; align-items: stretch; gap: var(--ui-s2); }
+}

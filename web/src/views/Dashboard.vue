@@ -1,122 +1,144 @@
 <template>
-  <div class="wm-page" v-loading="!loaded">
-    <!-- 系统健康总览条：状态脉冲 + 关键指标胶囊 + 监控对象切换 -->
-    <section class="dash-hero">
-      <div class="dash-hero__main">
-        <span class="dash-hero__pulse" :class="loaded && health.tone !== 'success' ? `is-${health.tone}` : ''"><i /></span>
-        <div class="dash-hero__text">
-          <div class="dash-hero__title" :class="loaded && health.tone !== 'success' ? `is-${health.tone}` : ''">{{ health.text }}</div>
-          <div class="dash-hero__desc">
-            <template v-if="remote">远程节点 · Agent 每 15 秒上报一次</template>
-            <template v-else>本机（面板所在服务器）· 每 3 秒采样</template>
-            <template v-if="!remote && host.uptime"> · 已运行 {{ fmtDuration(host.uptime) }}</template>
-            <template v-if="remote && current.time"> · 最近上报 {{ fmtTime(current.time) }}</template>
+  <div class="ui-page" v-loading="!loaded">
+    <!-- 运行状态条：健康结论 + 关键指标 + 监控对象切换 -->
+    <section class="ui-panel">
+      <div class="ui-panel__body ui-panel__body--dense">
+        <div class="ui-row ui-row--between">
+          <div class="ui-row">
+            <UiStatusPill :label="health.text" :tone="health.tone" :pulse="loaded && health.tone === 'ok'" />
+            <span class="ui-hint">
+              <template v-if="remote">远程节点 · Agent 每 15 秒上报一次</template>
+              <template v-else>本机（面板所在服务器）· 每 3 秒采样</template>
+              <template v-if="!remote && host.uptime"> · 已运行 {{ fmtDuration(host.uptime) }}</template>
+              <template v-if="remote && current.time"> · 最近上报 {{ fmtTime(current.time) }}</template>
+            </span>
           </div>
-          <div class="dash-hero__pills">
-            <WmStatusPill :label="`CPU ${fix(current.cpu)}%`" :tone="pctTone(current.cpu)" />
-            <WmStatusPill :label="`内存 ${fix(current.mem_pct)}%`" :tone="pctTone(current.mem_pct)" />
-            <WmStatusPill :label="`负载 ${current.load1 != null ? current.load1.toFixed(2) : '-'}`" :tone="loadTone" />
-            <WmStatusPill v-if="!remote && diskMax != null" :label="`磁盘 ${diskMax}%`" :tone="pctTone(diskMax)" />
+          <div class="ui-row ui-row--tight">
+            <UiSelect v-model="nodeSel" size="sm" style="width: 220px" aria-label="监控对象">
+              <UiOption value="local" label="本机（面板所在服务器）">本机（面板所在服务器）</UiOption>
+              <UiOption
+                v-for="n in remoteNodes"
+                :key="n.node.id"
+                :value="String(n.node.id)"
+                :label="`${n.node.name}${n.online ? '' : '（离线）'}`"
+              >
+                {{ n.node.name }}{{ n.online ? '' : '（离线）' }}
+              </UiOption>
+            </UiSelect>
+            <UiButton size="sm" @click="bindDlg = true">绑定 APP</UiButton>
           </div>
         </div>
-      </div>
-      <div class="dash-hero__side">
-        <span class="dash-hero__note">远程节点仅采集基础指标；磁盘与进程请用「节点管理」或终端。</span>
-        <a-select v-model:value="nodeSel" size="small" style="width: 220px" aria-label="监控对象">
-          <a-select-option value="local">本机（面板所在服务器）</a-select-option>
-          <a-select-option v-for="n in remoteNodes" :key="n.node.id" :value="String(n.node.id)">{{ `${n.node.name}${n.online ? '' : '（离线）'}` }}</a-select-option>
-        </a-select>
-        <a-button size="small" @click="bindDlg = true">绑定 APP</a-button>
+
+        <div class="ui-row ui-row--tight ui-mt-2">
+          <UiStatusPill :label="`CPU ${fix(current.cpu)}%`" :tone="pctTone(current.cpu)" mono />
+          <UiStatusPill :label="`内存 ${fix(current.mem_pct)}%`" :tone="pctTone(current.mem_pct)" mono />
+          <UiStatusPill :label="`负载 ${current.load1 != null ? current.load1.toFixed(2) : '-'}`" :tone="loadTone" mono />
+          <UiStatusPill v-if="!remote && diskMax != null" :label="`磁盘 ${diskMax}%`" :tone="pctTone(diskMax)" mono />
+        </div>
+
+        <p v-if="remote" class="ui-hint ui-mt-2">
+          远程节点仅采集基础指标；磁盘与进程请用「节点管理」或终端。
+        </p>
       </div>
     </section>
 
-    <div class="wm-grid-4">
-      <WmStatCard
+    <div class="ui-grid ui-grid--4">
+      <UiStatCard
         label="CPU 使用率"
         :value="fix(current.cpu)"
         unit="%"
-        :tone="(current.cpu || 0) > 85 ? 'danger' : 'info'"
-        :palette="C.blue"
+        :tone="(current.cpu || 0) > 85 ? 'danger' : 'primary'"
         :progress="Math.min(100, current.cpu || 0)"
         :loading="!loaded"
+        :icon="CpuFill"
       >
-        <template #icon><span class="wm-icon"><CpuFill /></span></template>
         <template #sub>实时占用 · 阈值 85% 告警</template>
-      </WmStatCard>
+      </UiStatCard>
 
-      <WmStatCard
+      <UiStatCard
         label="内存"
         :value="fmtBytes(current.mem_used)"
-        :tone="(current.mem_pct || 0) > 85 ? 'danger' : 'success'"
-        :palette="C.violet"
+        :tone="(current.mem_pct || 0) > 85 ? 'danger' : 'primary'"
         :progress="Math.min(100, current.mem_pct || 0)"
         :loading="!loaded"
+        :icon="MemoFill"
       >
-        <template #icon><span class="wm-icon"><MemoFill /></span></template>
         <template #sub>共 {{ fmtBytes(current.mem_total) }} · 使用率 {{ fix(current.mem_pct) }}%</template>
-      </WmStatCard>
+      </UiStatCard>
 
-      <WmStatCard
+      <UiStatCard
         label="1 分钟负载"
         :value="current.load1 != null ? current.load1.toFixed(2) : '-'"
-        tone="warning"
-        :palette="C.orange"
+        :tone="loadTone === 'ok' ? 'primary' : loadTone"
         :loading="!loaded"
+        :icon="TrendFill"
       >
-        <template #icon><span class="wm-icon"><TrendFill /></span></template>
         <template #sub>网络 ↓ {{ fmtBytes(current.recv) }}/s · ↑ {{ fmtBytes(current.sent) }}/s</template>
-      </WmStatCard>
+      </UiStatCard>
 
-      <WmStatCard label="系统环境" :text="true" :value="[host.platform, host.platform_version].filter(Boolean).join(' ') || '-'" tone="neutral" :palette="C.green" :loading="!loaded">
-        <template #icon><span class="wm-icon"><PlatformFill /></span></template>
+      <UiStatCard
+        label="系统环境"
+        text
+        :value="[host.platform, host.platform_version].filter(Boolean).join(' ') || '-'"
+        tone="neutral"
+        :loading="!loaded"
+        :icon="PlatformFill"
+      >
         <template #sub>
           <template v-if="remote">远程节点 · {{ host.hostname || '-' }}</template>
           <template v-else>
             {{ host.hostname || '本机' }}<span v-if="host.kernel_version"> · 内核 {{ host.kernel_version }} ({{ host.kernel_arch }})</span>
           </template>
         </template>
-      </WmStatCard>
+      </UiStatCard>
     </div>
 
-    <div class="wm-grid-2">
-      <WmSectionCard title="CPU / 内存走势" description="实时曲线 · 百分比" quiet :icon="CpuFill" :palette="C.blue">
-        <div ref="cpuEl" class="wm-chart" style="height: 272px"></div>
-      </WmSectionCard>
-      <WmSectionCard title="网络流量" description="下载 / 上传 每秒速率" quiet :icon="TrendFill" :palette="C.orange">
-        <div ref="netEl" class="wm-chart" style="height: 272px"></div>
-      </WmSectionCard>
+    <div class="ui-grid ui-grid--2">
+      <UiPanel title="CPU / 内存走势" description="实时曲线 · 百分比" :icon="CpuFill">
+        <div ref="cpuEl" style="height: 272px"></div>
+      </UiPanel>
+      <UiPanel title="网络流量" description="下载 / 上传 每秒速率" :icon="TrendFill">
+        <div ref="netEl" style="height: 272px"></div>
+      </UiPanel>
     </div>
 
-    <template v-if="!remote">
-      <div class="wm-grid-2 wm-grid-2--wide-left">
-        <WmSectionCard title="磁盘" :description="diskDesc" flush :icon="DatabaseFill" :palette="C.green">
-          <WmTable :data="disks" size="small" empty-title="未检测到磁盘信息">
-            <WmColumn prop="mount" label="挂载点" min-width="110" />
-            <WmColumn label="用量" min-width="150">
-              <template #default="{ row }">
-                <a-progress :percent="Math.min(100, Math.round(row.used_pct))" :stroke-width="10"
-                  :status="row.used_pct > 90 ? 'exception' : row.used_pct > 75 ? 'warning' : undefined" />
-              </template>
-            </WmColumn>
-            <WmColumn label="已用/总量" width="150">
-              <template #default="{ row }"><span class="wm-mono">{{ fmtBytes(row.used) }} / {{ fmtBytes(row.total) }}</span></template>
-            </WmColumn>
-          </WmTable>
-        </WmSectionCard>
-        <WmSectionCard title="CPU 占用 Top 进程" description="按当前占用排序" flush :icon="CpuFill" :palette="C.pink">
-          <WmTable :data="procs" size="small" empty-title="暂无进程数据">
-            <WmColumn prop="pid" label="PID" width="90"><template #default="{ row }"><span class="wm-mono">{{ row.pid }}</span></template></WmColumn>
-            <WmColumn prop="name" label="进程" min-width="180" />
-            <WmColumn label="CPU%" width="100">
-              <template #default="{ row }"><span :class="{ hot: row.cpu > 60 }" class="wm-mono">{{ row.cpu.toFixed(1) }}</span></template>
-            </WmColumn>
-            <WmColumn label="内存%" width="100">
-              <template #default="{ row }"><span class="wm-mono">{{ row.mem_pct.toFixed(1) }}</span></template>
-            </WmColumn>
-          </WmTable>
-        </WmSectionCard>
-      </div>
-    </template>
+    <div v-if="!remote" class="ui-split">
+      <UiPanel title="磁盘" :description="diskDesc" :icon="DatabaseFill" flush>
+        <UiTable :data="disks" empty-title="未检测到磁盘信息">
+          <UiColumn prop="mount" label="挂载点" min-width="110" />
+          <UiColumn label="用量" min-width="150">
+            <template #default="{ row }">
+              <UiProgress
+                :percent="Math.min(100, Math.round(row.used_pct))"
+                :tone="row.used_pct > 90 ? 'danger' : row.used_pct > 75 ? 'warn' : 'primary'"
+              />
+            </template>
+          </UiColumn>
+          <UiColumn label="已用 / 总量" width="150">
+            <template #default="{ row }">
+              <span class="ui-mono">{{ fmtBytes(row.used) }} / {{ fmtBytes(row.total) }}</span>
+            </template>
+          </UiColumn>
+        </UiTable>
+      </UiPanel>
+
+      <UiPanel title="CPU 占用 Top 进程" description="按当前占用排序" :icon="CpuFill" flush>
+        <UiTable :data="procs" empty-title="暂无进程数据">
+          <UiColumn prop="pid" label="PID" width="90">
+            <template #default="{ row }"><span class="ui-mono">{{ row.pid }}</span></template>
+          </UiColumn>
+          <UiColumn prop="name" label="进程" min-width="180" />
+          <UiColumn label="CPU%" width="100" align="right">
+            <template #default="{ row }">
+              <span class="ui-mono" :class="{ 'ui-danger-text': row.cpu > 60 }">{{ row.cpu.toFixed(1) }}</span>
+            </template>
+          </UiColumn>
+          <UiColumn label="内存%" width="100" align="right">
+            <template #default="{ row }"><span class="ui-mono">{{ row.mem_pct.toFixed(1) }}</span></template>
+          </UiColumn>
+        </UiTable>
+      </UiPanel>
+    </div>
 
     <AppBindDialog v-model:open="bindDlg" />
   </div>
@@ -130,21 +152,12 @@ import { GridComponent, LegendComponent, TooltipComponent, DataZoomComponent, Ti
 import { CanvasRenderer } from 'echarts/renderers'
 
 echarts.use([LineChart, BarChart, PieChart, GridComponent, LegendComponent, TooltipComponent, DataZoomComponent, TitleComponent, CanvasRenderer])
-import { CpuFill, MemoFill, TrendFill, PlatformFill, MonitorFill, DatabaseFill } from '../antd-compat'
+import { CpuFill, MemoFill, TrendFill, PlatformFill, DatabaseFill } from '../ui/icons'
 import AppBindDialog from '../components/AppBindDialog.vue'
 import api from '../api'
 import { fmtBytes, fmtDuration, fmtTime, chartPalette } from '../utils'
 
-// 彩色模块色板（与侧栏一致）
-const C = {
-  blue: { color: 'var(--wm-p-blue)', soft: 'var(--wm-p-blue-soft)' },
-  green: { color: 'var(--wm-p-green)', soft: 'var(--wm-p-green-soft)' },
-  orange: { color: 'var(--wm-p-orange)', soft: 'var(--wm-p-orange-soft)' },
-  violet: { color: 'var(--wm-p-violet)', soft: 'var(--wm-p-violet-soft)' },
-  cyan: { color: 'var(--wm-p-cyan)', soft: 'var(--wm-p-cyan-soft)' },
-  amber: { color: 'var(--wm-p-amber)', soft: 'var(--wm-p-amber-soft)' },
-  pink: { color: 'var(--wm-p-pink)', soft: 'var(--wm-p-pink-soft)' }
-}
+type Tone = 'ok' | 'warn' | 'danger' | 'neutral'
 
 const current = ref<any>({})
 const host = ref<any>({})
@@ -176,25 +189,25 @@ const diskMax = computed<number | null>(() => {
 const diskDesc = computed(() =>
   disks.value.length ? `挂载点用量 · 共 ${disks.value.length} 个挂载点` : '挂载点用量'
 )
-function pctTone(v?: number): 'success' | 'warning' | 'danger' {
+function pctTone(v?: number): Tone {
   const n = Number(v) || 0
   if (n > 85) return 'danger'
-  if (n > 70) return 'warning'
-  return 'success'
+  if (n > 70) return 'warn'
+  return 'ok'
 }
-const loadTone = computed<'success' | 'warning' | 'danger'>(() => {
+const loadTone = computed<Tone>(() => {
   const l = Number(current.value.load1) || 0
   if (l > 2) return 'danger'
-  if (l > 1) return 'warning'
-  return 'success'
+  if (l > 1) return 'warn'
+  return 'ok'
 })
-const health = computed<{ tone: 'success' | 'warning' | 'danger' | 'neutral'; text: string }>(() => {
+const health = computed<{ tone: Tone; text: string }>(() => {
   if (!loaded.value) return { tone: 'neutral', text: '正在采集系统指标…' }
   const loadPenalty = (Number(current.value.load1) || 0) > 2 ? 90 : (Number(current.value.load1) || 0) > 1 ? 75 : 0
   const worst = Math.max(Number(current.value.cpu) || 0, Number(current.value.mem_pct) || 0, diskMax.value || 0, loadPenalty)
   if (worst > 85) return { tone: 'danger', text: '资源占用告警' }
-  if (worst > 70) return { tone: 'warning', text: '资源占用偏高' }
-  return { tone: 'success', text: '系统运行正常' }
+  if (worst > 70) return { tone: 'warn', text: '资源占用偏高' }
+  return { tone: 'ok', text: '系统运行正常' }
 })
 
 function fade(hex: string, alpha: number) {

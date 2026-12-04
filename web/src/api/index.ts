@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { ElMessage } from '../antd-compat'
+import { toast } from '../ui/feedback'
 import router from '../router'
 
 declare module 'axios' {
@@ -16,7 +16,7 @@ api.interceptors.response.use(
     const d = resp.data
     if (d && typeof d === 'object' && 'code' in d) {
       if (d.code !== 0) {
-        if (!resp.config.silent) ElMessage.error(d.msg || '操作失败')
+        if (!resp.config.silent) toast.error(d.msg || '操作失败')
         // 统一包装为 Error：裸对象 rejection 会在 Vue 全局 errorHandler 里打印成 "Object" 难以排查
         return Promise.reject(new Error(d.msg || '操作失败'))
       }
@@ -28,7 +28,7 @@ api.interceptors.response.use(
     if (err.response?.status === 401) {
       router.push('/login')
     } else if (!err.config?.silent) {
-      ElMessage.error(err.response?.data?.msg || err.message || '网络错误')
+      toast.error(err.response?.data?.msg || err.message || '网络错误')
     }
     return Promise.reject(err)
   }

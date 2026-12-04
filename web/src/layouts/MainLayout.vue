@@ -1,15 +1,11 @@
 <template>
-  <div class="wm-shell" :class="{ 'wm-shell--mini': collapsed && !isMobile }">
-    <!-- 左侧可折叠导航（折叠/展开由用户手动控制，状态持久化） -->
-    <aside class="wm-sider">
-      <div class="wm-brand">
-        <span class="wm-brand__mark">寒</span>
-        <transition name="fade">
-          <span v-show="!collapsed || isMobile" class="wm-brand__text">{{ brand.name }}</span>
-        </transition>
+  <div class="ui-shell" :class="{ 'ui-shell--mini': collapsed && !isMobile }">
+    <aside class="ui-rail">
+      <div class="ui-brand">
+        <span class="ui-brand__mark">{{ brandMark }}</span>
+        <span v-show="!collapsed" class="ui-brand__text">{{ brandName }}</span>
         <button
-          v-if="!isMobile"
-          class="wm-icon-btn wm-rail-toggle"
+          class="ui-icon-btn ui-brand__toggle"
           type="button"
           :title="collapsed ? '展开菜单' : '折叠菜单'"
           :aria-label="collapsed ? '展开菜单' : '折叠菜单'"
@@ -18,110 +14,100 @@
           <Expand v-if="collapsed" /><Fold v-else />
         </button>
       </div>
-      <div class="wm-sider__scroll">
-        <a-menu
-          theme="light"
-          mode="inline"
-          :inline-collapsed="collapsed && !isMobile"
-          :selected-keys="[route.path]"
-          :open-keys="[]"
-          class="wm-nav"
-        >
-          <a-menu-item-group v-for="group in navGroups" :key="group.label" :title="group.label">
-            <a-menu-item
-              v-for="item in group.items"
-              :key="item.path"
-              @click="go(item.path)"
-            >
-              <template #icon><component :is="item.icon" /></template>
-              <span>{{ item.label }}</span>
-            </a-menu-item>
-          </a-menu-item-group>
-        </a-menu>
+
+      <div class="ui-rail__scroll">
+        <div v-for="group in navGroups" :key="group.label" class="ui-nav-group">
+          <div class="ui-nav-group__label">{{ group.label }}</div>
+          <button
+            v-for="item in group.items"
+            :key="item.path"
+            class="ui-nav-item"
+            :class="{ 'is-active': route.path === item.path }"
+            type="button"
+            :title="collapsed ? item.label : undefined"
+            @click="go(item.path)"
+          >
+            <span class="ui-nav-item__icon"><component :is="item.icon" /></span>
+            <span class="ui-nav-item__label">{{ item.label }}</span>
+          </button>
+        </div>
       </div>
-      <div v-show="!collapsed || isMobile" class="wm-sider__foot"><Shield />&nbsp;全部写操作均被审计</div>
+
+      <div v-show="!collapsed" class="ui-rail__foot"><Shield />全部写操作均被审计</div>
     </aside>
 
-    <!-- 移动端抽屉 -->
-    <a-drawer
-      v-model:open="drawerOpen"
-      placement="left"
-      :width="260"
-      :closable="false"
-      class="wm-mobile-drawer"
-    >
-      <div class="wm-brand wm-brand--drawer"><span class="wm-brand__mark">寒</span><span class="wm-brand__text">{{ brand.name }}</span></div>
-      <a-menu theme="light" mode="inline" :selected-keys="[route.path]" class="wm-nav">
-        <a-menu-item-group v-for="group in navGroups" :key="group.label" :title="group.label">
-          <a-menu-item v-for="item in group.items" :key="item.path" @click="go(item.path)">
-            <template #icon><component :is="item.icon" /></template>
-            <span>{{ item.label }}</span>
-          </a-menu-item>
-        </a-menu-item-group>
-      </a-menu>
-    </a-drawer>
+    <UiDrawer v-model:open="drawerOpen" placement="left" :title="brandName" :width="264">
+      <div v-for="group in navGroups" :key="group.label" class="ui-nav-group">
+        <div class="ui-nav-group__label">{{ group.label }}</div>
+        <button
+          v-for="item in group.items"
+          :key="item.path"
+          class="ui-nav-item"
+          :class="{ 'is-active': route.path === item.path }"
+          type="button"
+          @click="go(item.path)"
+        >
+          <span class="ui-nav-item__icon"><component :is="item.icon" /></span>
+          <span class="ui-nav-item__label">{{ item.label }}</span>
+        </button>
+      </div>
+    </UiDrawer>
 
-    <div class="wm-main">
-      <header class="wm-topbar">
-        <div class="wm-topbar__left">
-          <button v-if="isMobile" class="wm-icon-btn" type="button" aria-label="打开导航" @click="drawerOpen = true">
+    <div class="ui-main">
+      <header class="ui-topbar">
+        <div class="ui-topbar__left">
+          <button v-if="isMobile" class="ui-icon-btn" type="button" aria-label="打开导航" @click="drawerOpen = true">
             <Menu />
           </button>
-          <div class="wm-crumb">
+          <div class="ui-crumb">
             <span>{{ route.meta.group || '面板' }}</span>
-            <span class="wm-crumb__sep">/</span>
-            <span class="wm-crumb__current">{{ route.meta.title }}</span>
+            <span class="ui-crumb__sep">/</span>
+            <span class="ui-crumb__current">{{ route.meta.title }}</span>
           </div>
-          <span class="wm-topbar__title">{{ route.meta.title }}</span>
         </div>
-        <div class="wm-topbar__right">
-          <span class="wm-session">
-            <i class="wm-session__dot" :class="{ 'is-plain': !secure }" />
+
+        <div class="ui-topbar__right">
+          <span class="ui-session">
+            <i class="ui-session__dot" :class="{ 'is-plain': !secure }" />
             {{ secure ? '安全连接' : '明文连接' }}
           </span>
-          <a-tooltip title="绑定 APP">
-            <button class="wm-icon-btn" type="button" aria-label="绑定 APP" @click="bindDlg = true">
-              <Iphone />
-            </button>
-          </a-tooltip>
-          <a-tooltip :title="theme.dark ? '切换到亮色' : '切换到暗色'">
-            <button class="wm-icon-btn" type="button" @click="theme.toggle()">
+          <UiTooltip title="绑定 APP">
+            <button class="ui-icon-btn" type="button" aria-label="绑定 APP" @click="bindDlg = true"><Iphone /></button>
+          </UiTooltip>
+          <UiTooltip :title="theme.dark ? '切换到亮色' : '切换到暗色'">
+            <button class="ui-icon-btn" type="button" :aria-label="theme.dark ? '切换到亮色' : '切换到暗色'" @click="theme.toggle()">
               <Sunny v-if="theme.dark" /><Moon v-else />
             </button>
-          </a-tooltip>
-          <a-dropdown trigger="['click']">
-            <button class="wm-user-trigger" type="button" aria-label="用户菜单">
-              <a-avatar :size="26" class="wm-user-avatar">{{ (auth.username || 'U').slice(0, 1).toUpperCase() }}</a-avatar>
-              <span class="wm-user-trigger__name">{{ auth.username }}</span>
+          </UiTooltip>
+          <UiDropdown placement="bottomRight">
+            <button class="ui-user-trigger" type="button" aria-label="用户菜单">
+              <UiAvatar :text="auth.username || 'U'" />
+              <span class="ui-user-trigger__name">{{ auth.username }}</span>
               <ArrowDown />
             </button>
             <template #overlay>
-              <a-menu class="wm-user-menu" @click="({ key }: any) => onCommand(String(key))">
-                <a-menu-item disabled>当前角色：{{ roleLabel }}</a-menu-item>
-                <a-menu-divider />
-                <a-menu-item key="bindapp"><Iphone />&nbsp;绑定 APP</a-menu-item>
-                <a-menu-item key="theme">
-                  <Moon v-if="!theme.dark" /><Sunny v-else />&nbsp;{{ theme.dark ? '亮色外观' : '暗色外观' }}
-                </a-menu-item>
-                <a-menu-divider />
-                <a-menu-item key="logout"><SwitchButton />&nbsp;退出登录</a-menu-item>
-              </a-menu>
+              <UiMenu>
+                <UiMenuLabel>当前角色：{{ roleLabel }}</UiMenuLabel>
+                <UiMenuDivider />
+                <UiMenuItem :icon="Iphone" @click="onCommand('bindapp')">绑定 APP</UiMenuItem>
+                <UiMenuItem :icon="theme.dark ? Sunny : Moon" @click="onCommand('theme')">
+                  {{ theme.dark ? '亮色外观' : '暗色外观' }}
+                </UiMenuItem>
+                <UiMenuDivider />
+                <UiMenuItem danger :icon="SwitchButton" @click="onCommand('logout')">退出登录</UiMenuItem>
+              </UiMenu>
             </template>
-          </a-dropdown>
+          </UiDropdown>
         </div>
       </header>
 
-      <main class="wm-content">
-        <div class="wm-content__inner">
-          <WmPageHeader
-            :eyebrow="String(route.meta.group || '控制台')"
-            :title="String(route.meta.title || '')"
-            :description="String(route.meta.desc || '')"
-          >
+      <main class="ui-content">
+        <div class="ui-page">
+          <UiPageHeader :title="String(route.meta.title || '')" :description="String(route.meta.desc || '')">
             <template #meta>
-              <WmStatusPill :label="roleLabel" tone="info" :dot="false" />
+              <UiStatusPill :label="roleLabel" tone="info" :dot="false" />
             </template>
-          </WmPageHeader>
+          </UiPageHeader>
           <router-view v-slot="{ Component }">
             <component :is="Component" />
           </router-view>
@@ -129,17 +115,17 @@
       </main>
     </div>
 
-    <nav class="wm-mobilebar" aria-label="快捷导航">
+    <nav class="ui-mobilebar" aria-label="快捷导航">
       <router-link
         v-for="item in mobileItems"
         :key="item.path"
         :to="item.path"
-        class="wm-mobilebar__item"
+        class="ui-mobilebar__item"
         :class="{ 'is-active': route.path === item.path }"
       >
         <component :is="item.icon" /><span>{{ item.label }}</span>
       </router-link>
-      <button class="wm-mobilebar__item" type="button" @click="drawerOpen = true">
+      <button class="ui-mobilebar__item" type="button" @click="drawerOpen = true">
         <MoreFilled /><span>更多</span>
       </button>
     </nav>
@@ -155,7 +141,7 @@ import {
   Odometer, Connection, Coin, Shop, Box, Monitor, Timer, Folder, Cpu,
   Share, Stamp, Document, Bell, Avatar, Setting, Expand, Fold, Sunny, Moon,
   ArrowDown, SwitchButton, Menu, MoreFilled, Tunnel, Shield, Iphone, Aim, Rocket
-} from '../antd-compat'
+} from '../ui/icons'
 import AppBindDialog from '../components/AppBindDialog.vue'
 import api from '../api'
 import { useAuth } from '../stores/auth'
@@ -178,20 +164,8 @@ const secure = location.protocol === 'https:'
 
 const ROLE_LABEL: Record<string, string> = { admin: '管理员', operator: '操作员', viewer: '只读' }
 const roleLabel = computed(() => ROLE_LABEL[auth.role] || '未登录')
-
-// 彩色模块色板（CSS 变量对：图标底色 + 前景色）
-const C = {
-  blue: { color: 'var(--wm-p-blue)', soft: 'var(--wm-p-blue-soft)' },
-  green: { color: 'var(--wm-p-green)', soft: 'var(--wm-p-green-soft)' },
-  orange: { color: 'var(--wm-p-orange)', soft: 'var(--wm-p-orange-soft)' },
-  violet: { color: 'var(--wm-p-violet)', soft: 'var(--wm-p-violet-soft)' },
-  cyan: { color: 'var(--wm-p-cyan)', soft: 'var(--wm-p-cyan-soft)' },
-  red: { color: 'var(--wm-p-red)', soft: 'var(--wm-p-red-soft)' },
-  amber: { color: 'var(--wm-p-amber)', soft: 'var(--wm-p-amber-soft)' },
-  pink: { color: 'var(--wm-p-pink)', soft: 'var(--wm-p-pink-soft)' },
-  indigo: { color: 'var(--wm-p-indigo)', soft: 'var(--wm-p-indigo-soft)' },
-  teal: { color: 'var(--wm-p-teal)', soft: 'var(--wm-p-teal-soft)' }
-}
+const brandName = computed(() => brand.name.value || '寒语馨面板')
+const brandMark = computed(() => brandName.value.slice(0, 1))
 
 const navGroups = computed(() =>
   allNavGroups.value
@@ -201,38 +175,38 @@ const navGroups = computed(() =>
 
 // allNavGroups 完整导航（未被「侧边栏功能开关」过滤；仪表盘/系统设置不可隐藏）
 const allNavGroups = computed(() => [
-  { label: tr('概览'), items: [{ path: '/dashboard', label: tr('仪表盘'), icon: Odometer, c: C.blue }] },
+  { label: tr('概览'), items: [{ path: '/dashboard', label: tr('仪表盘'), icon: Odometer }] },
   {
     label: tr('站点与服务'),
     items: [
-      { path: '/website', label: tr('网站'), icon: Connection, c: C.green },
-      { path: '/dns', label: tr('域名解析'), icon: Aim, c: C.teal },
-      { path: '/databases', label: tr('数据库'), icon: Coin, c: C.orange },
-      { path: '/softstore', label: tr('软件商店'), icon: Shop, c: C.violet },
-      { path: '/mcserver', label: tr('MC开服'), icon: Rocket, c: C.pink },
-      { path: '/dockerstore', label: tr('Docker 容器管理'), icon: Box, c: C.cyan },
-      ...(auth.role !== 'viewer' ? [{ path: '/terminal', label: tr('终端'), icon: Monitor, c: C.indigo }] : [])
+      { path: '/website', label: tr('网站'), icon: Connection },
+      { path: '/dns', label: tr('域名解析'), icon: Aim },
+      { path: '/databases', label: tr('数据库'), icon: Coin },
+      { path: '/softstore', label: tr('软件商店'), icon: Shop },
+      { path: '/mcserver', label: tr('MC开服'), icon: Rocket },
+      { path: '/dockerstore', label: tr('Docker 容器管理'), icon: Box },
+      ...(auth.role !== 'viewer' ? [{ path: '/terminal', label: tr('终端'), icon: Monitor }] : [])
     ]
   },
   {
     label: tr('系统运维'),
     items: [
-      { path: '/tasks', label: tr('任务告警'), icon: Timer, c: C.teal },
-      { path: '/files', label: tr('文件管理'), icon: Folder, c: C.amber },
-      { path: '/proc', label: tr('进程管理'), icon: Cpu, c: C.pink },
-      { path: '/tunnel', label: tr('隧道穿透'), icon: Tunnel, c: C.cyan },
-      { path: '/nodes', label: tr('节点管理'), icon: Share, c: C.blue },
-      { path: '/security', label: tr('安全中心'), icon: Shield, c: C.red },
-      { path: '/certs', label: tr('SSL 证书'), icon: Stamp, c: C.violet }
+      { path: '/tasks', label: tr('任务告警'), icon: Timer },
+      { path: '/files', label: tr('文件管理'), icon: Folder },
+      { path: '/proc', label: tr('进程管理'), icon: Cpu },
+      { path: '/tunnel', label: tr('隧道穿透'), icon: Tunnel },
+      { path: '/nodes', label: tr('节点管理'), icon: Share },
+      { path: '/security', label: tr('安全中心'), icon: Shield },
+      { path: '/certs', label: tr('SSL 证书'), icon: Stamp }
     ]
   },
   {
     label: tr('面板'),
     items: [
-      { path: '/audit', label: tr('审计日志'), icon: Document, c: C.indigo },
-      { path: '/notify', label: tr('通知与存储'), icon: Bell, c: C.cyan },
-      ...(auth.role === 'admin' ? [{ path: '/users', label: tr('用户管理'), icon: Avatar, c: C.green }] : []),
-      { path: '/setting', label: tr('系统设置'), icon: Setting, c: C.amber }
+      { path: '/audit', label: tr('审计日志'), icon: Document },
+      { path: '/notify', label: tr('通知与存储'), icon: Bell },
+      ...(auth.role === 'admin' ? [{ path: '/users', label: tr('用户管理'), icon: Avatar }] : []),
+      { path: '/setting', label: tr('系统设置'), icon: Setting }
     ]
   }
 ])

@@ -1,220 +1,411 @@
 <template>
-  <div class="wm-page">
-    <WmSectionCard title="MC 开服" description="一键部署 Minecraft Java 版 / 基岩版服务端：镜像源下载核心、自动 Java 环境、进程守护与 Web 控制台；联动防火墙、计划任务、文件管理与隧道穿透。">
-      <WmToolbar>
-        <a-segmented v-model:value="tab" :options="[{ value: 'servers', label: '实例' }, { value: 'javas', label: 'Java 环境' }]" @change="onTab" />
-        <span class="wm-text-muted mc-hint">开服三步：选核心 → 选版本 → 一键安装；公网联机可配合「隧道穿透」</span>
-        <template #end>
-          <a-button size="small" @click="loadAll">刷新</a-button>
-          <a-button type="primary" size="small" @click="openCreate">新建实例</a-button>
-        </template>
-        <template #note>共 {{ servers.length }} 个实例 · {{ runningCount }} 个运行中</template>
-      </WmToolbar>
-
-      <!-- 实例卡片 -->
-      <template v-if="tab === 'servers'">
-        <div v-if="!servers.length && !loading" class="mc-empty">
-          <p>还没有实例。点击「新建实例」，选一个服务端核心（原版 / Paper / Purpur / Fabric / Forge / 基岩版），</p>
-          <p>面板会自动准备 Java 环境、下载核心并写好配置，几分钟内即可开服。</p>
-        </div>
-        <div class="mc-grid">
-          <div v-for="it in servers" :key="it.server.id" class="mc-card" :class="{ 'is-running': it.running }">
-            <div class="mc-card__head">
-              <span class="mc-card__name">{{ it.server.name }}</span>
-              <WmStatusPill :label="statusLabel(it)" :tone="statusTone(it)" />
-            </div>
-            <div class="mc-card__meta">
-              <span class="wm-mono">{{ coreName(it.server.core) }} · {{ it.server.mc_version }}<template v-if="it.server.core_version"> ({{ it.server.core_version }})</template></span>
-              <span class="wm-mono">端口 {{ it.server.port }}{{ it.server.kind === 'bedrock' ? ' (UDP)' : '' }} · 内存 {{ it.server.max_mem }}M</span>
-              <span class="wm-mono mc-dir" :title="it.server.dir">{{ it.server.dir }}</span>
-            </div>
-            <a-progress v-if="it.task" :percent="it.task.progress" size="small" status="active" :show-info="true" />
-            <div class="mc-card__step" v-if="it.task">{{ it.task.step }}</div>
-            <div class="mc-card__step is-err" v-else-if="it.server.status === 'error'">{{ it.server.last_exit }}</div>
-            <div class="mc-card__step" v-else-if="it.running">已运行 {{ fmtUptime(it.uptime) }}<template v-if="it.server.auto_restart"> · 崩溃守护中</template></div>
-            <div class="mc-card__step" v-else-if="it.server.last_exit">{{ it.server.last_exit }}</div>
-
-            <div class="mc-card__ops">
-              <template v-if="it.running">
-                <a-button type="link" size="small" @click="act(it, 'stop')">停止</a-button>
-                <a-button type="link" size="small" @click="act(it, 'restart')">重启</a-button>
-              </template>
-              <a-button v-else type="link" size="small" :disabled="!!it.task || it.server.status === 'installing'" @click="act(it, 'start')">启动</a-button>
-              <a-button type="link" size="small" @click="openConsole(it)">控制台</a-button>
-              <a-dropdown>
-                <a-button type="link" size="small">更多<ArrowDown class="mc-dd" /></a-button>
-                <template #overlay>
-                  <a-menu @click="({ key }: any) => onMore(String(key), it)">
-                    <a-menu-item key="edit">编辑配置</a-menu-item>
-                    <a-menu-item key="files">文件管理（实例目录）</a-menu-item>
-                    <a-menu-item key="firewall">放行防火墙端口</a-menu-item>
-                    <a-menu-item key="backup">一键定时备份</a-menu-item>
-                    <a-menu-item key="proxy">状态页反代（网站）</a-menu-item>
-                    <a-menu-item key="tunnel">公网联机（隧道穿透）</a-menu-item>
-                    <a-menu-divider />
-                    <a-menu-item key="purge" danger>删除并清空目录</a-menu-item>
-                    <a-menu-item key="remove" danger>删除记录（保留目录）</a-menu-item>
-                  </a-menu>
-                </template>
-              </a-dropdown>
-            </div>
+  <div class="ui-page">
+    <!-- 运行概览条：结论 + 计数 + 主操作 -->
+    <section class="ui-panel">
+      <div class="ui-panel__body ui-panel__body--dense">
+        <div class="ui-row ui-row--between">
+          <div class="ui-row">
+            <UiStatusPill :label="healthText" :tone="healthTone" :pulse="runningCount > 0" />
+            <span class="ui-hint">开服三步：选核心 → 选版本 → 一键安装；公网联机可配合「隧道穿透」</span>
+          </div>
+          <div class="ui-row ui-row--tight">
+            <UiButton size="sm" @click="loadAll">刷新</UiButton>
+            <UiButton size="sm" type="primary" @click="openCreate">新建实例</UiButton>
           </div>
         </div>
-      </template>
+
+        <div class="ui-row ui-row--tight ui-mt-2">
+          <UiStatusPill :label="`实例 ${servers.length}`" tone="neutral" :dot="false" mono />
+          <UiStatusPill :label="`运行中 ${runningCount}`" :tone="runningCount ? 'ok' : 'neutral'" mono />
+          <UiStatusPill v-if="installingCount" :label="`安装中 ${installingCount}`" tone="info" mono />
+          <UiStatusPill v-if="errorCount" :label="`异常 ${errorCount}`" tone="danger" mono />
+        </div>
+      </div>
+    </section>
+
+    <UiTabs v-model:active-key="tab" @change="onTab">
+      <!-- 实例 -->
+      <UiTabPane name="servers" tab="实例" :count="servers.length">
+        <UiEmpty
+          v-if="!servers.length && !loading"
+          title="还没有实例"
+          description="点击「新建实例」，选一个服务端核心（原版 / Paper / Purpur / Fabric / Forge / 基岩版），面板会自动准备 Java 环境、下载核心并写好配置，几分钟内即可开服。"
+        >
+          <template #action>
+            <UiButton type="primary" @click="openCreate">新建实例</UiButton>
+          </template>
+        </UiEmpty>
+
+        <div v-else class="mc-grid">
+          <article
+            v-for="it in servers"
+            :key="it.server.id"
+            class="ui-panel mc-card"
+            :class="{ 'is-running': it.running }"
+          >
+            <div class="ui-panel__head">
+              <div class="ui-panel__title-wrap">
+                <div>
+                  <div class="ui-panel__title">{{ it.server.name }}</div>
+                  <div class="ui-panel__desc ui-mono">
+                    {{ coreName(it.server.core) }} · {{ it.server.mc_version }}<template v-if="it.server.core_version">
+                      ({{ it.server.core_version }})</template
+                    >
+                  </div>
+                </div>
+              </div>
+              <div class="ui-panel__actions">
+                <UiStatusPill :label="statusLabel(it)" :tone="statusTone(it)" :pulse="!!it.running" />
+              </div>
+            </div>
+
+            <div class="ui-panel__body ui-panel__body--dense">
+              <div class="ui-kv">
+                <div class="ui-kv__row">
+                  <span class="ui-kv__k">端口</span>
+                  <span class="ui-kv__v ui-kv__v--mono"
+                    >{{ it.server.port }}{{ it.server.kind === 'bedrock' ? ' (UDP)' : '' }}</span
+                  >
+                </div>
+                <div class="ui-kv__row">
+                  <span class="ui-kv__k">内存</span>
+                  <span class="ui-kv__v ui-kv__v--mono"
+                    >{{ it.server.min_mem ? `${it.server.min_mem} – ` : '' }}{{ it.server.max_mem }}M</span
+                  >
+                </div>
+                <div class="ui-kv__row">
+                  <span class="ui-kv__k">目录</span>
+                  <span class="ui-kv__v ui-kv__v--mono ui-truncate" :title="it.server.dir">{{ it.server.dir }}</span>
+                </div>
+              </div>
+
+              <template v-if="it.task">
+                <UiProgress :percent="it.task.progress" />
+                <div class="ui-hint">{{ it.task.step }}</div>
+              </template>
+              <div v-else-if="it.server.status === 'error'" class="ui-hint ui-danger-text">
+                {{ it.server.last_exit }}
+              </div>
+              <div v-else-if="it.running" class="ui-hint">
+                已运行 {{ fmtUptime(it.uptime) }}<template v-if="it.server.auto_restart"> · 崩溃守护中</template>
+              </div>
+              <div v-else-if="it.server.last_exit" class="ui-hint">{{ it.server.last_exit }}</div>
+            </div>
+
+            <div class="ui-panel__foot">
+              <template v-if="it.running">
+                <UiButton size="sm" @click="act(it, 'stop')">停止</UiButton>
+                <UiButton size="sm" @click="act(it, 'restart')">重启</UiButton>
+              </template>
+              <UiButton
+                v-else
+                size="sm"
+                type="primary"
+                :disabled="!!it.task || it.server.status === 'installing'"
+                @click="act(it, 'start')"
+              >
+                启动
+              </UiButton>
+              <UiButton size="sm" @click="openConsole(it)">控制台</UiButton>
+              <span class="ui-grow" />
+              <UiDropdown placement="bottomRight">
+                <UiButton size="sm" type="ghost">更多<ArrowDown style="font-size: 10px" /></UiButton>
+                <template #overlay>
+                  <UiMenu>
+                    <UiMenuItem :icon="Edit" @click="onMore('edit', it)">编辑配置</UiMenuItem>
+                    <UiMenuItem :icon="Folder" @click="onMore('files', it)">文件管理（实例目录）</UiMenuItem>
+                    <UiMenuItem :icon="Shield" @click="onMore('firewall', it)">放行防火墙端口</UiMenuItem>
+                    <UiMenuItem :icon="Timer" @click="onMore('backup', it)">一键定时备份</UiMenuItem>
+                    <UiMenuItem :icon="Connection" @click="onMore('proxy', it)">状态页反代（网站）</UiMenuItem>
+                    <UiMenuItem :icon="Tunnel" @click="onMore('tunnel', it)">公网联机（隧道穿透）</UiMenuItem>
+                    <UiMenuDivider />
+                    <UiMenuItem danger :icon="Delete" @click="onMore('purge', it)">删除并清空目录</UiMenuItem>
+                    <UiMenuItem danger :icon="Delete" @click="onMore('remove', it)">删除记录（保留目录）</UiMenuItem>
+                  </UiMenu>
+                </template>
+              </UiDropdown>
+            </div>
+          </article>
+        </div>
+      </UiTabPane>
 
       <!-- Java 环境 -->
-      <template v-else>
-        <WmToolbar>
-          <template #end>
-            <a-button size="small" @click="router.push('/softstore')">去软件商店安装 OpenJDK</a-button>
+      <UiTabPane name="javas" tab="Java 环境" :count="javas.length">
+        <UiPanel
+          title="Java 环境"
+          description="MC 实例优先复用「运行时管理」的 OpenJDK；创建实例时缺 Java 会自动按此链路安装"
+          :icon="Cpu"
+          flush
+        >
+          <template #actions>
+            <UiButton size="sm" @click="loadJavas">刷新</UiButton>
+            <UiButton size="sm" @click="router.push('/softstore')">去软件商店安装 OpenJDK</UiButton>
           </template>
-          <template #note>MC 实例优先复用「运行时管理」的 OpenJDK；创建实例时缺 Java 会自动按此链路安装</template>
-        </WmToolbar>
-        <WmTable :data="javas" v-loading="jLoading" size="small" empty-title="未检测到 Java，可在软件商店安装 OpenJDK，或创建实例时自动安装">
-          <WmColumn label="大版本" width="110"><template #default="{ row }"><span class="wm-mono">Java {{ row.major }}</span></template></WmColumn>
-          <WmColumn label="版本" min-width="220"><template #default="{ row }"><span class="wm-mono">{{ row.version }}</span></template></WmColumn>
-          <WmColumn label="路径" min-width="320"><template #default="{ row }"><span class="wm-mono">{{ row.path }}</span></template></WmColumn>
-          <WmColumn label="来源" width="130"><template #default="{ row }">{{ row.origin }}</template></WmColumn>
-        </WmTable>
-      </template>
-    </WmSectionCard>
+          <div v-loading="jLoading">
+            <UiTable
+              :data="javas"
+              empty-title="未检测到 Java"
+              empty-description="可在软件商店安装 OpenJDK，或创建实例时自动安装"
+            >
+              <UiColumn label="大版本" width="110">
+                <template #default="{ row }"><span class="ui-mono">Java {{ row.major }}</span></template>
+              </UiColumn>
+              <UiColumn label="版本" min-width="220">
+                <template #default="{ row }"><span class="ui-mono">{{ row.version }}</span></template>
+              </UiColumn>
+              <UiColumn label="路径" min-width="320">
+                <template #default="{ row }">
+                  <div class="ui-mono ui-truncate" :title="row.path">{{ row.path }}</div>
+                </template>
+              </UiColumn>
+              <UiColumn label="来源" width="130">
+                <template #default="{ row }">{{ row.origin }}</template>
+              </UiColumn>
+            </UiTable>
+          </div>
+        </UiPanel>
+      </UiTabPane>
+    </UiTabs>
 
     <!-- 新建实例 -->
-    <a-modal v-model:open="createDlg" title="新建 MC 实例" width="720px" ok-text="创建并安装" cancel-text="取消" :confirm-loading="creating" @ok="doCreate">
-      <a-form layout="vertical" class="mc-form">
-        <div class="mc-row">
-          <a-form-item label="实例名（小写字母/数字/短横线）" required class="mc-grow">
-            <a-input v-model:value="form.name" placeholder="survival" :maxlength="32" />
-          </a-form-item>
-          <a-form-item label="服务端核心" required class="mc-grow">
-            <a-select v-model:value="form.core" :options="coreOptions" @change="onCoreChange" />
-          </a-form-item>
+    <UiModal
+      v-model:open="createDlg"
+      title="新建 MC 实例"
+      wide
+      ok-text="创建并安装"
+      cancel-text="取消"
+      :confirm-loading="creating"
+      @ok="doCreate"
+    >
+      <UiForm layout="vertical" @submit.prevent>
+        <div class="ui-grid ui-grid--2">
+          <UiFormItem label="实例名（小写字母/数字/短横线）" required>
+            <UiInput v-model="form.name" placeholder="survival" :maxlength="32" />
+          </UiFormItem>
+          <UiFormItem label="服务端核心" required>
+            <UiSelect v-model="form.core" :options="coreOptions" @change="onCoreChange" />
+          </UiFormItem>
         </div>
-        <a-form-item :label="form.core === 'forge' ? '游戏版本（Forge 需 1.17+）' : '游戏版本'" required>
-          <a-select
-            v-model:value="form.mc_version" show-search :filter-option="filterVer" :loading="versLoading"
-            :options="versionOptions" placeholder="选择游戏版本" :disabled="form.core === 'bds' ? false : !form.core"
+
+        <UiFormItem
+          :label="form.core === 'forge' ? '游戏版本（Forge 需 1.17+）' : '游戏版本'"
+          required
+          :help="versionHelp"
+        >
+          <UiSelect
+            v-model="form.mc_version"
+            filterable
+            :loading="versLoading"
+            :options="versionOptions"
+            placeholder="选择游戏版本"
+            :disabled="form.core === 'bds' ? false : !form.core"
             @change="onVersionChange"
-          >
-            <template #notFoundContent>
-              <span v-if="versLoading">版本清单加载中…</span>
-              <span v-else>暂无清单，可稍后重试或更换下载源</span>
-            </template>
-          </a-select>
-        </a-form-item>
-        <div class="mc-row">
-          <a-form-item label="Java 大版本" class="mc-grow">
-            <a-select v-model:value="form.java_major" :options="javaOptions" :disabled="form.core === 'bds'" />
-          </a-form-item>
-          <a-form-item label="端口" class="mc-grow">
-            <a-input-number v-model:value="form.port" :min="1024" :max="65535" style="width: 100%" />
-          </a-form-item>
-          <a-form-item label="下载源" class="mc-grow">
-            <a-select v-model:value="form.source" :options="[{ value: 'bmclapi', label: 'BMCLAPI 国内加速' }, { value: 'official', label: '官方直连' }]" />
-          </a-form-item>
+          />
+        </UiFormItem>
+
+        <div class="ui-grid ui-grid--3">
+          <UiFormItem label="Java 大版本">
+            <UiSelect v-model="form.java_major" :options="javaOptions" :disabled="form.core === 'bds'" />
+          </UiFormItem>
+          <UiFormItem label="端口">
+            <UiInputNumber v-model="form.port" :min="1024" :max="65535" />
+          </UiFormItem>
+          <UiFormItem label="下载源">
+            <UiSelect v-model="form.source" :options="sourceOptions" />
+          </UiFormItem>
         </div>
-        <div class="mc-row">
-          <a-form-item label="最小内存 (MB)" class="mc-grow">
-            <a-input-number v-model:value="form.min_mem" :min="256" :max="65536" :step="256" style="width: 100%" />
-          </a-form-item>
-          <a-form-item label="最大内存 (MB)" class="mc-grow">
-            <a-input-number v-model:value="form.max_mem" :min="256" :max="65536" :step="256" style="width: 100%" />
-          </a-form-item>
+
+        <div class="ui-grid ui-grid--2">
+          <UiFormItem label="最小内存 (MB)">
+            <UiInputNumber v-model="form.min_mem" :min="256" :max="65536" :step="256" />
+          </UiFormItem>
+          <UiFormItem label="最大内存 (MB)">
+            <UiInputNumber v-model="form.max_mem" :min="256" :max="65536" :step="256" />
+          </UiFormItem>
         </div>
-        <a-collapse ghost class="mc-adv">
-          <a-collapse-panel key="adv" header="高级选项">
-            <a-form-item label="世界种子（可选）"><a-input v-model:value="form.seed" placeholder="留空随机" /></a-form-item>
-            <a-form-item label="额外 JVM 参数"><a-input v-model:value="form.jvm_opts" placeholder="-Dsnooper-enabled=false ..." /></a-form-item>
+
+        <UiCollapse>
+          <UiCollapsePanel name="adv" title="高级选项">
+            <UiFormItem label="世界种子（可选）">
+              <UiInput v-model="form.seed" placeholder="留空随机" />
+            </UiFormItem>
+            <UiFormItem label="额外 JVM 参数">
+              <UiInput v-model="form.jvm_opts" placeholder="-Dsnooper-enabled=false ..." class="mono-input" />
+            </UiFormItem>
             <div class="mc-switches">
-              <span><a-switch v-model:checked="form.offline_mode" size="small" /> 离线模式（关闭正版验证）</span>
-              <span><a-switch v-model:checked="form.auto_restart" size="small" /> 崩溃守护自动重启</span>
-              <span><a-switch v-model:checked="form.auto_start" size="small" /> 面板启动时自启</span>
-              <span><a-switch v-model:checked="form.open_firewall" size="small" /> 自动放行防火墙端口</span>
+              <div class="mc-switch">
+                <UiSwitch v-model:checked="form.offline_mode" size="sm" aria-label="离线模式" />
+                <span>离线模式（关闭正版验证）</span>
+              </div>
+              <div class="mc-switch">
+                <UiSwitch v-model:checked="form.auto_restart" size="sm" aria-label="崩溃守护自动重启" />
+                <span>崩溃守护自动重启</span>
+              </div>
+              <div class="mc-switch">
+                <UiSwitch v-model:checked="form.auto_start" size="sm" aria-label="面板启动时自启" />
+                <span>面板启动时自启</span>
+              </div>
+              <div class="mc-switch">
+                <UiSwitch v-model:checked="form.open_firewall" size="sm" aria-label="自动放行防火墙端口" />
+                <span>自动放行防火墙端口</span>
+              </div>
             </div>
-          </a-collapse-panel>
-        </a-collapse>
-        <a-checkbox v-model:checked="form.eula">我已阅读并同意 Minecraft EULA（最终用户许可协议）</a-checkbox>
-      </a-form>
-    </a-modal>
+          </UiCollapsePanel>
+        </UiCollapse>
+
+        <UiCheckbox v-model:checked="form.eula">我已阅读并同意 Minecraft EULA（最终用户许可协议）</UiCheckbox>
+      </UiForm>
+    </UiModal>
 
     <!-- 安装进度 -->
-    <a-modal v-model:open="instDlg" title="实例安装进度" width="760px" :footer="null">
+    <UiModal v-model:open="instDlg" title="实例安装进度" wide :show-footer="false">
       <template v-if="instTask">
-        <div class="mc-inst-head">
+        <div class="ui-row ui-row--between">
           <b>{{ instServerName }}</b>
-          <WmStatusPill :label="instTask.status === 'running' ? instTask.step : (instTask.status === 'done' ? '安装完成' : '安装失败')" :tone="instTask.status === 'done' ? 'success' : instTask.status === 'error' ? 'error' : 'info'" />
+          <UiStatusPill :label="instLabel" :tone="instTone" :pulse="instTask.status === 'running'" />
         </div>
-        <a-progress :percent="instTask.progress" status="active" />
-        <pre class="mc-log">{{ instTask.logs.join('\n') || '准备中…' }}</pre>
-        <div class="mc-inst-foot">
-          <a-button v-if="instTask.status !== 'running'" size="small" @click="instDlg = false">关闭</a-button>
-          <span class="wm-text-muted">安装完成后可一键「启动」进入游戏</span>
+        <UiProgress :percent="instTask.progress" :tone="instTask.status === 'error' ? 'danger' : 'primary'" />
+        <UiCodeBlock :content="instTask.logs.join('\n')" label="install.log" empty-text="准备中…" />
+        <div class="ui-row">
+          <UiButton v-if="instTask.status !== 'running'" size="sm" @click="instDlg = false">关闭</UiButton>
+          <span class="ui-hint">安装完成后可一键「启动」进入游戏</span>
         </div>
       </template>
-    </a-modal>
+    </UiModal>
 
     <!-- 控制台 -->
-    <a-drawer v-model:open="consoleDlg" :title="`控制台 - ${consoleServer?.name || ''}`" width="760px" destroy-on-close>
+    <UiDrawer v-model:open="consoleDlg" :title="`控制台 - ${consoleServer?.name || ''}`" wide>
       <div class="mc-console">
-        <div ref="logBox" class="mc-console__log"><div v-for="(l, i) in consoleLines" :key="i" class="mc-console__line">{{ l }}</div></div>
-        <div class="mc-console__input">
-          <a-input v-model:value="consoleInput" :disabled="!consoleRunning" placeholder="输入命令回车发送（如 list / stop）" @press-enter="sendCmd" allow-clear />
-          <a-button :disabled="!consoleRunning" @click="sendCmd">发送</a-button>
-          <a-button :disabled="!consoleRunning" @click="quickCmd('list')">list</a-button>
-          <a-button danger :disabled="!consoleRunning" @click="quickCmd('stop')">stop</a-button>
+        <div class="ui-code">
+          <div class="ui-code__bar">
+            <span class="ui-truncate">mc-console · {{ consoleServer?.name || '-' }}</span>
+          </div>
+          <div ref="logBox" class="ui-code__pre mc-console__lines">
+            <div v-for="(l, i) in consoleLines" :key="i">{{ l }}</div>
+          </div>
         </div>
-        <div class="mc-console__foot wm-text-muted">{{ consoleStatus }} · 命令全程留痕</div>
+        <div class="ui-row">
+          <UiInput
+            v-model="consoleInput"
+            class="ui-grow"
+            :disabled="!consoleRunning"
+            placeholder="输入命令回车发送（如 list / stop）"
+            clearable
+            @press-enter="sendCmd"
+          />
+          <UiButton type="primary" :disabled="!consoleRunning" @click="sendCmd">发送</UiButton>
+          <UiButton :disabled="!consoleRunning" @click="quickCmd('list')">list</UiButton>
+          <UiButton type="danger-ghost" :disabled="!consoleRunning" @click="quickCmd('stop')">stop</UiButton>
+        </div>
+        <div class="ui-hint">{{ consoleStatus }} · 命令全程留痕</div>
       </div>
-    </a-drawer>
+    </UiDrawer>
 
     <!-- 编辑配置 -->
-    <a-modal v-model:open="editDlg" :title="`编辑 - ${editForm.name || ''}`" width="640px" ok-text="保存" cancel-text="取消" :confirm-loading="saving" @ok="doEdit">
-      <a-form layout="vertical" class="mc-form">
-        <div class="mc-row">
-          <a-form-item label="端口" class="mc-grow"><a-input-number v-model:value="editForm.port" :min="1024" :max="65535" style="width: 100%" /></a-form-item>
-          <a-form-item label="最小内存 (MB)" class="mc-grow"><a-input-number v-model:value="editForm.min_mem" :min="256" :max="65536" :step="256" style="width: 100%" /></a-form-item>
-          <a-form-item label="最大内存 (MB)" class="mc-grow"><a-input-number v-model:value="editForm.max_mem" :min="256" :max="65536" :step="256" style="width: 100%" /></a-form-item>
+    <UiModal
+      v-model:open="editDlg"
+      :title="`编辑 - ${editForm.name || ''}`"
+      ok-text="保存"
+      cancel-text="取消"
+      :confirm-loading="saving"
+      @ok="doEdit"
+    >
+      <UiForm layout="vertical" @submit.prevent>
+        <div class="ui-grid ui-grid--3">
+          <UiFormItem label="端口">
+            <UiInputNumber v-model="editForm.port" :min="1024" :max="65535" />
+          </UiFormItem>
+          <UiFormItem label="最小内存 (MB)">
+            <UiInputNumber v-model="editForm.min_mem" :min="256" :max="65536" :step="256" />
+          </UiFormItem>
+          <UiFormItem label="最大内存 (MB)">
+            <UiInputNumber v-model="editForm.max_mem" :min="256" :max="65536" :step="256" />
+          </UiFormItem>
         </div>
-        <a-form-item label="额外 JVM 参数"><a-input v-model:value="editForm.jvm_opts" /></a-form-item>
-        <a-form-item label="Java 路径（留空 = 自动按 Java 大版本解析）"><a-input v-model:value="editForm.java_path" placeholder="如 /usr/local/bin/java" /></a-form-item>
+        <UiFormItem label="额外 JVM 参数">
+          <UiInput v-model="editForm.jvm_opts" class="mono-input" />
+        </UiFormItem>
+        <UiFormItem label="Java 路径（留空 = 自动按 Java 大版本解析）">
+          <UiInput v-model="editForm.java_path" placeholder="如 /usr/local/bin/java" class="mono-input" />
+        </UiFormItem>
         <div class="mc-switches">
-          <span><a-switch v-model:checked="editForm.offline_mode" size="small" /> 离线模式</span>
-          <span><a-switch v-model:checked="editForm.auto_restart" size="small" /> 崩溃守护</span>
-          <span><a-switch v-model:checked="editForm.auto_start" size="small" /> 面板自启</span>
+          <div class="mc-switch">
+            <UiSwitch v-model:checked="editForm.offline_mode" size="sm" aria-label="离线模式" />
+            <span>离线模式</span>
+          </div>
+          <div class="mc-switch">
+            <UiSwitch v-model:checked="editForm.auto_restart" size="sm" aria-label="崩溃守护" />
+            <span>崩溃守护</span>
+          </div>
+          <div class="mc-switch">
+            <UiSwitch v-model:checked="editForm.auto_start" size="sm" aria-label="面板自启" />
+            <span>面板自启</span>
+          </div>
         </div>
-        <a-form-item label="备注"><a-input v-model:value="editForm.notes" /></a-form-item>
-      </a-form>
-    </a-modal>
+        <UiFormItem label="备注">
+          <UiInput v-model="editForm.notes" />
+        </UiFormItem>
+      </UiForm>
+    </UiModal>
 
     <!-- 定时备份 -->
-    <a-modal v-model:open="backupDlg" title="一键定时备份（计划任务）" width="520px" ok-text="创建任务" cancel-text="取消" :confirm-loading="saving" @ok="doBackup">
-      <a-form layout="vertical" class="mc-form">
-        <a-form-item label="执行周期（cron 表达式）"><a-input v-model:value="backupForm.spec" placeholder="0 4 * * *" /></a-form-item>
-        <a-form-item label="保留份数"><a-input-number v-model:value="backupForm.keep" :min="1" :max="60" style="width: 100%" /></a-form-item>
-        <span><a-switch v-model:checked="backupForm.remote" size="small" /> 同时上传对象存储（需已在「通知与存储」配置 S3）</span>
-        <p class="wm-text-muted mc-note">将调用「计划任务」模块创建 backup_dir 任务，备份整个实例目录（含世界数据）。</p>
-      </a-form>
-    </a-modal>
+    <UiModal
+      v-model:open="backupDlg"
+      title="一键定时备份（计划任务）"
+      ok-text="创建任务"
+      cancel-text="取消"
+      :confirm-loading="saving"
+      @ok="doBackup"
+    >
+      <UiForm layout="vertical" @submit.prevent>
+        <UiFormItem label="执行周期（cron 表达式）">
+          <UiInput v-model="backupForm.spec" placeholder="0 4 * * *" class="mono-input" />
+        </UiFormItem>
+        <UiFormItem label="保留份数">
+          <UiInputNumber v-model="backupForm.keep" :min="1" :max="60" />
+        </UiFormItem>
+        <div class="mc-switch">
+          <UiSwitch v-model:checked="backupForm.remote" size="sm" aria-label="同时上传对象存储" />
+          <span>同时上传对象存储（需已在「通知与存储」配置 S3）</span>
+        </div>
+        <p class="ui-hint">
+          将调用「计划任务」模块创建 backup_dir 任务，备份整个实例目录（含世界数据）。
+        </p>
+      </UiForm>
+    </UiModal>
 
     <!-- 状态页反代 -->
-    <a-modal v-model:open="proxyDlg" title="状态页反代（网站模块）" width="520px" ok-text="创建站点" cancel-text="取消" :confirm-loading="saving" @ok="doProxy">
-      <a-form layout="vertical" class="mc-form">
-        <a-form-item label="域名（空格分隔多个）" required><a-input v-model:value="proxyForm.domain" placeholder="map.example.com" /></a-form-item>
-        <a-form-item label="HTTP 目标端口" required>
-          <a-input-number v-model:value="proxyForm.http_port" :min="1" :max="65535" style="width: 100%" />
-        </a-form-item>
-        <p class="wm-text-muted mc-note">适用于 Dynmap(8123) / BlueMap(8100) 等动态地图与状态页；MC 本体是 TCP 直连端口，无需反代。</p>
-      </a-form>
-    </a-modal>
+    <UiModal
+      v-model:open="proxyDlg"
+      title="状态页反代（网站模块）"
+      ok-text="创建站点"
+      cancel-text="取消"
+      :confirm-loading="saving"
+      @ok="doProxy"
+    >
+      <UiForm layout="vertical" @submit.prevent>
+        <UiFormItem label="域名（空格分隔多个）" required>
+          <UiInput v-model="proxyForm.domain" placeholder="map.example.com" class="mono-input" />
+        </UiFormItem>
+        <UiFormItem label="HTTP 目标端口" required>
+          <UiInputNumber v-model="proxyForm.http_port" :min="1" :max="65535" />
+        </UiFormItem>
+        <p class="ui-hint">
+          适用于 Dynmap(8123) / BlueMap(8100) 等动态地图与状态页；MC 本体是 TCP 直连端口，无需反代。
+        </p>
+      </UiForm>
+    </UiModal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from '../antd-compat'
-import { ArrowDown } from '../antd-compat'
+import { toast, confirmBox } from '../ui/feedback'
+import { ArrowDown, Cpu, Edit, Folder, Shield, Timer, Connection, Tunnel, Delete } from '../ui/icons'
 import api from '../api'
+
+type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'neutral'
 
 const router = useRouter()
 const tab = ref('servers')
@@ -233,6 +424,25 @@ let consoleSequence = 0
 const meta = ref<any>({ cores: [], sources: [] })
 
 const runningCount = computed(() => servers.value.filter((s: any) => s.running).length)
+const installingCount = computed(
+  () => servers.value.filter((s: any) => !s.running && (s.task || s.server.status === 'installing')).length
+)
+const errorCount = computed(() => servers.value.filter((s: any) => !s.running && s.server.status === 'error').length)
+
+const healthTone = computed<Tone>(() => {
+  if (!servers.value.length) return 'neutral'
+  if (errorCount.value) return 'danger'
+  if (installingCount.value) return 'info'
+  if (runningCount.value) return 'ok'
+  return 'neutral'
+})
+const healthText = computed(() => {
+  if (!servers.value.length) return '尚未创建实例'
+  if (errorCount.value) return `${errorCount.value} 个实例异常`
+  if (installingCount.value) return `${installingCount.value} 个实例安装中`
+  if (runningCount.value) return `${runningCount.value} 个实例运行中`
+  return '实例均已停止'
+})
 
 // ---- 加载 ----
 async function loadAll() {
@@ -309,11 +519,11 @@ function statusLabel(it: any) {
   if (it.server.status === 'error') return '异常'
   return '已停止'
 }
-function statusTone(it: any) {
-  if (it.running) return 'success'
+function statusTone(it: any): Tone {
+  if (it.running) return 'ok'
   if (it.task || it.server.status === 'installing') return 'info'
-  if (it.server.status === 'error') return 'error'
-  return 'muted'
+  if (it.server.status === 'error') return 'danger'
+  return 'neutral'
 }
 
 // ---- 新建 ----
@@ -327,10 +537,19 @@ const form = ref<any>({
 const versions = ref<any[]>([])
 const versLoading = ref(false)
 
+const sourceOptions = [
+  { value: 'bmclapi', label: 'BMCLAPI 国内加速' },
+  { value: 'official', label: '官方直连' }
+]
 const coreOptions = computed(() => (meta.value.cores || []).map((c: any) => ({ value: c.key, label: `${c.name} — ${c.desc}` })))
 const versionOptions = computed(() => versions.value.map((v: any) => ({
   value: v.version, label: v.label ? `${v.version}（${v.label}）` : (v.date ? `${v.version}（${v.date}）` : v.version)
 })))
+const versionHelp = computed(() => {
+  if (versLoading.value) return '版本清单加载中…'
+  if (!versions.value.length) return '暂无清单，可稍后重试或更换下载源'
+  return ''
+})
 const javaOptions = computed(() => {
   const rec = recommendJava(form.value.core, form.value.mc_version)
   const opts = [
@@ -386,15 +605,11 @@ function onVersionChange() {
   form.value.java_major = 0 // 按所选版本自动推荐
 }
 
-function filterVer(input: string, option: any) {
-  return String(option?.value || '').toLowerCase().includes(input.toLowerCase())
-}
-
 async function doCreate() {
   const f = form.value
-  if (!/^[a-z0-9][a-z0-9-]{1,31}$/.test(f.name)) { ElMessage.warning('实例名需为 2-32 位小写字母/数字/短横线'); return }
-  if (!f.mc_version) { ElMessage.warning('请选择游戏版本'); return }
-  if (!f.eula) { ElMessage.warning('需先同意 Minecraft EULA'); return }
+  if (!/^[a-z0-9][a-z0-9-]{1,31}$/.test(f.name)) { toast.warning('实例名需为 2-32 位小写字母/数字/短横线'); return }
+  if (!f.mc_version) { toast.warning('请选择游戏版本'); return }
+  if (!f.eula) { toast.warning('需先同意 Minecraft EULA'); return }
   creating.value = true
   try {
     const r: any = await api.post('/mcservers', f)
@@ -403,7 +618,7 @@ async function doCreate() {
     instServerName.value = r.server?.name || f.name
     instTask.value = null
     instDlg.value = true
-    ElMessage.success('实例已创建，开始安装')
+    toast.success('实例已创建，开始安装')
     await loadAll()
   } catch { /* 拦截器已提示 */ }
   finally { creating.value = false }
@@ -415,14 +630,40 @@ const instTask = ref<any>(null)
 const instServerId = ref(0)
 const instServerName = ref('')
 
+const instLabel = computed(() => {
+  const t = instTask.value
+  if (!t) return '准备中'
+  return t.status === 'running' ? t.step : (t.status === 'done' ? '安装完成' : '安装失败')
+})
+const instTone = computed<Tone>(() => {
+  const t = instTask.value
+  if (!t) return 'neutral'
+  return t.status === 'done' ? 'ok' : t.status === 'error' ? 'danger' : 'info'
+})
+
 // ---- 操作 ----
 async function act(it: any, action: string) {
   try {
-    if (action === 'stop') await ElMessageBox.confirm(`确认停止实例 ${it.server.name}？（会向控制台发送 stop，最长等待 20 秒）`, '确认', { type: 'warning' })
-    if (action === 'restart') await ElMessageBox.confirm(`确认重启实例 ${it.server.name}？`, '确认', { type: 'warning' })
+    if (action === 'stop') {
+      await confirmBox({
+        title: '确认',
+        content: `确认停止实例 ${it.server.name}？（会向控制台发送 stop，最长等待 20 秒）`,
+        okText: '停止',
+        cancelText: '取消',
+        danger: true
+      })
+    }
+    if (action === 'restart') {
+      await confirmBox({
+        title: '确认',
+        content: `确认重启实例 ${it.server.name}？`,
+        okText: '重启',
+        cancelText: '取消'
+      })
+    }
   } catch { return }
   await api.post(`/mcservers/i/${it.server.id}/${action}`)
-  ElMessage.success(action === 'start' ? '启动指令已下发' : action === 'stop' ? '已停止' : '已重启')
+  toast.success(action === 'start' ? '启动指令已下发' : action === 'stop' ? '已停止' : '已重启')
   if (!disposed) {
     if (actionTimer !== null) window.clearTimeout(actionTimer)
     actionTimer = window.setTimeout(() => { actionTimer = null; void loadAll() }, 800)
@@ -442,7 +683,7 @@ async function onMore(key: string, it: any) {
     case 'firewall':
       try {
         const r: any = await api.post(`/mcservers/i/${s.id}/firewall`)
-        ElMessage.success(`已通过 ${r.tool} 放行 ${r.ports.join(', ')}（云服务器请同步放行安全组）`)
+        toast.success(`已通过 ${r.tool} 放行 ${r.ports.join(', ')}（云服务器请同步放行安全组）`)
       } catch { /* 已提示 */ }
       break
     case 'backup':
@@ -456,20 +697,23 @@ async function onMore(key: string, it: any) {
       proxyDlg.value = true
       break
     case 'tunnel':
-      ElMessage.info('请先在「隧道穿透」安装隧道客户端，然后把实例端口映射到公网节点')
+      toast.info('请先在「隧道穿透」安装隧道客户端，然后把实例端口映射到公网节点')
       router.push('/tunnel')
       break
     case 'remove':
     case 'purge': {
       const purge = key === 'purge'
       try {
-        await ElMessageBox.confirm(
-          purge ? `确认删除实例 ${s.name} 并清空其整个目录？世界数据将不可恢复！` : `确认删除实例记录 ${s.name}？（目录 ${s.dir} 保留）`,
-          purge ? '危险操作' : '确认', { type: purge ? 'error' : 'warning' }
-        )
+        await confirmBox({
+          title: purge ? '危险操作' : '确认',
+          content: purge ? `确认删除实例 ${s.name} 并清空其整个目录？世界数据将不可恢复！` : `确认删除实例记录 ${s.name}？（目录 ${s.dir} 保留）`,
+          okText: purge ? '删除并清空' : '删除记录',
+          cancelText: '取消',
+          danger: true
+        })
       } catch { return }
       await api.delete(`/mcservers/i/${s.id}${purge ? '?purge=1' : ''}`)
-      ElMessage.success(purge ? '已删除并清理目录' : '已删除记录')
+      toast.success(purge ? '已删除并清理目录' : '已删除记录')
       loadAll()
       break
     }
@@ -485,7 +729,7 @@ async function doEdit() {
   try {
     await api.put(`/mcservers/i/${editForm.value.id}`, editForm.value)
     editDlg.value = false
-    ElMessage.success('已保存（重启实例后生效）')
+    toast.success('已保存（重启实例后生效）')
     loadAll()
   } finally { saving.value = false }
 }
@@ -499,7 +743,7 @@ async function doBackup() {
   try {
     await api.post(`/mcservers/i/${backupTarget.value.id}/backup-task`, backupForm.value)
     backupDlg.value = false
-    ElMessage.success('备份任务已创建，可在「任务告警」页管理')
+    toast.success('备份任务已创建，可在「任务告警」页管理')
   } catch { /* 已提示 */ }
   finally { saving.value = false }
 }
@@ -513,7 +757,7 @@ async function doProxy() {
   try {
     const r: any = await api.post(`/mcservers/i/${proxyTarget.value.id}/proxy-site`, proxyForm.value)
     proxyDlg.value = false
-    ElMessage.success(`反代站点 ${r.site} 已创建（→ ${r.upstream}）`)
+    toast.success(`反代站点 ${r.site} 已创建（→ ${r.upstream}）`)
   } catch { /* 已提示 */ }
   finally { saving.value = false }
 }
@@ -613,29 +857,38 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.mc-hint { font-size: 12px; }
-.mc-empty { text-align: center; color: var(--wm-ink-3, #999); padding: 28px 0 18px; font-size: 13px; line-height: 1.9; }
-.mc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
-.mc-card { border: 1px solid var(--wm-line, #eee); border-radius: 12px; padding: 14px 16px; background: var(--wm-card, #fff); transition: box-shadow .2s; }
-.mc-card.is-running { box-shadow: 0 0 0 1.5px var(--wm-p-green-soft, #d6efd9) inset; }
-.mc-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.mc-card__name { font-weight: 600; font-size: 15px; }
-.mc-card__meta { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; font-size: 12px; color: var(--wm-ink-2, #666); }
-.mc-dir { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.mc-card__step { margin-top: 6px; font-size: 12px; color: var(--wm-ink-3, #999); }
-.mc-card__step.is-err { color: var(--wm-danger, #e55454); }
-.mc-card__ops { margin-top: 10px; display: flex; align-items: center; gap: 2px; border-top: 1px dashed var(--wm-line, #eee); padding-top: 8px; }
-.mc-dd { margin-left: 2px; font-size: 10px; }
-.mc-form .mc-row { display: flex; gap: 12px; }
-.mc-form .mc-grow { flex: 1; }
-.mc-adv { margin: 4px 0 10px; }
-.mc-switches { display: flex; flex-wrap: wrap; gap: 10px 22px; font-size: 13px; padding: 6px 0 10px; }
-.mc-note { font-size: 12px; margin-top: 10px; }
-.mc-inst-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.mc-inst-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
-.mc-log { background: var(--wm-code-bg, #16181d); color: #d6e2f0; border-radius: 10px; padding: 12px 14px; font-family: var(--wm-font-mono, monospace); font-size: 12px; max-height: 300px; overflow: auto; white-space: pre-wrap; margin: 12px 0 0; }
-.mc-console { display: flex; flex-direction: column; gap: 10px; }
-.mc-console__log { background: var(--wm-code-bg, #16181d); color: #d6e2f0; border-radius: 12px; padding: 12px 14px; font-family: var(--wm-font-mono, monospace); font-size: 12.5px; line-height: 1.55; height: 62vh; overflow: auto; white-space: pre-wrap; word-break: break-all; }
-.mc-console__input { display: flex; gap: 8px; }
-.mc-console__foot { font-size: 12px; }
+.mc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: var(--ui-s4);
+  min-width: 0;
+}
+.mc-card.is-running {
+  border-color: color-mix(in srgb, var(--ui-ok) 42%, var(--ui-line));
+}
+.mc-switches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--ui-s2) var(--ui-s4);
+}
+.mc-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-s2);
+  font-size: var(--ui-fs-13);
+  min-width: 0;
+}
+.mc-console {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-s3);
+  min-width: 0;
+}
+.mc-console__lines {
+  height: 52vh;
+}
+.mono-input :deep(.ui-input) {
+  font-family: var(--ui-mono);
+  font-size: var(--ui-fs-12);
+}
 </style>

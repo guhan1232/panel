@@ -1,15 +1,21 @@
 <template>
   <div class="fx-tree">
-    <div v-if="rootLoading" class="fx-tree__hint">正在读取目录…</div>
-    <div v-else-if="rootError" class="fx-tree__hint is-error">
-      <span>{{ rootError }}</span>
-      <button type="button" class="fx-tree__retry" @click="init">重试</button>
+    <div v-if="rootLoading" class="fx-tree__hint">
+      <span class="ui-spin" aria-hidden="true" />
+      <span>正在读取目录…</span>
     </div>
-    <div v-else class="fx-tree__rows">
+    <div v-else-if="rootError" class="fx-tree__hint fx-tree__hint--error">
+      <UiAlert tone="danger">{{ rootError }}</UiAlert>
+      <UiButton size="sm" @click="init">重试</UiButton>
+    </div>
+    <div v-else class="fx-tree__rows" role="tree">
       <button
         v-for="node in rows"
         :key="node.path"
         type="button"
+        role="treeitem"
+        :aria-selected="isActive(node)"
+        :aria-expanded="node.hasChildren ? node.expanded : undefined"
         class="fx-tree__row"
         :class="{ 'is-active': isActive(node) }"
         :style="{ paddingLeft: 8 + node.depth * 14 + 'px' }"
@@ -24,11 +30,11 @@
           <RightOutlined v-if="node.hasChildren || node.loading" />
         </span>
         <span class="fx-tree__ico">
-          <FolderOpenFilled v-if="node.expanded && node.children.length" />
-          <FolderFilled v-else />
+          <FolderOpenFill v-if="node.expanded && node.children.length" />
+          <FolderFill v-else />
         </span>
         <span class="fx-tree__name">{{ node.name }}</span>
-        <span v-if="node.loading" class="fx-tree__spin" />
+        <span v-if="node.loading" class="ui-spin" aria-hidden="true" />
       </button>
     </div>
   </div>
@@ -36,7 +42,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { FolderFilled, FolderOpenFilled, RightOutlined } from '@ant-design/icons-vue'
+import { FolderFill, FolderOpenFill, RightOutlined } from '../../ui/icons'
 import api from '../../api'
 
 interface Node {
@@ -181,37 +187,75 @@ defineExpose({ refresh })
 
 <style scoped>
 .fx-tree { min-height: 120px; }
-.fx-tree__hint { padding: 14px 12px; color: var(--wm-ink-3); font-size: 12px; line-height: 1.7; }
-.fx-tree__hint.is-error { color: var(--wm-danger); display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
-.fx-tree__retry {
-  border: 1px solid var(--wm-line-strong); background: var(--wm-surface); color: var(--wm-ink-2);
-  border-radius: var(--wm-r-sm); padding: 2px 10px; font-size: 12px; cursor: pointer;
+.fx-tree__hint {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-s2);
+  padding: var(--ui-s3);
+  color: var(--ui-ink-3);
+  font-size: var(--ui-fs-12);
+  line-height: 1.7;
 }
-.fx-tree__rows { display: flex; flex-direction: column; padding: 4px 0; }
+.fx-tree__hint--error {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--ui-s2);
+}
+.fx-tree__rows { display: flex; flex-direction: column; padding: var(--ui-s1) 0; }
+
 .fx-tree__row {
-  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px;
-  padding: 3px 10px 3px 8px; border: 0; background: transparent; text-align: left;
-  color: var(--wm-ink-2); font-size: 13px; cursor: pointer;
-  transition: background var(--wm-dur-fast), color var(--wm-dur-fast);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 2px var(--ui-s2) 2px var(--ui-s2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  color: var(--ui-ink-2);
+  font-size: var(--ui-fs-13);
+  cursor: pointer;
+  transition: background var(--ui-dur) var(--ui-ease), color var(--ui-dur) var(--ui-ease);
 }
-.fx-tree__row:hover { background: var(--wm-surface-3); color: var(--wm-ink); }
+.fx-tree__row:hover { background: var(--ui-sunken); color: var(--ui-ink); }
 .fx-tree__row.is-active {
-  background: var(--wm-primary-soft); color: var(--wm-primary); font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--wm-primary);
+  background: var(--ui-primary-soft);
+  color: var(--ui-primary);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--ui-primary);
 }
+
 .fx-tree__caret {
-  display: inline-grid; place-items: center; width: 16px; height: 16px; flex: 0 0 16px;
-  border-radius: 4px; font-size: 10px; color: var(--wm-ink-3);
-  transition: transform var(--wm-dur-fast), background var(--wm-dur-fast);
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  border-radius: var(--ui-r-xs);
+  font-size: 10px;
+  color: var(--ui-ink-4);
+  transition: transform var(--ui-dur) var(--ui-ease), background var(--ui-dur) var(--ui-ease);
 }
-.fx-tree__caret:hover { background: var(--wm-line); color: var(--wm-ink); }
+.fx-tree__caret:hover { background: var(--ui-line); color: var(--ui-ink); }
 .fx-tree__caret.is-open { transform: rotate(90deg); }
 .fx-tree__caret.is-leaf { visibility: hidden; }
-.fx-tree__ico { display: inline-grid; place-items: center; font-size: 14px; color: var(--wm-p-amber); flex: 0 0 auto; }
-.fx-tree__name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fx-tree__spin {
-  width: 12px; height: 12px; flex: 0 0 12px; border-radius: 50%;
-  border: 2px solid var(--wm-primary); border-right-color: transparent; animation: fx-spin .7s linear infinite;
+
+.fx-tree__ico {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  font-size: 14px;
+  color: var(--ui-ink-3);
 }
-@keyframes fx-spin { to { transform: rotate(360deg); } }
+.fx-tree__row.is-active .fx-tree__ico { color: var(--ui-primary); }
+
+.fx-tree__name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 </style>

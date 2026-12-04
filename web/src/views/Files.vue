@@ -1,371 +1,509 @@
 <template>
-  <div class="fx">
-    <!-- 左栏：目录树 -->
-    <aside class="fx-side" :class="{ 'is-open': sideOpen }">
-      <header class="fx-side__head">
-        <span class="fx-side__title"><FolderOpenOutlined /> 目录</span>
-        <button type="button" class="fx-ibtn" title="刷新目录树" @click="refreshTree"><ReloadOutlined /></button>
-      </header>
-      <div class="fx-side__body">
-        <FileTree ref="treeRef" :path="path" @select="onTreeSelect" />
-      </div>
-      <footer class="fx-side__foot">
-        <button type="button" class="fx-btn fx-btn--ghost" @click="binOpen = true">
-          <RestOutlined /> 回收站
-        </button>
-      </footer>
-    </aside>
-
-    <!-- 右栏：浏览与操作 -->
-    <section class="fx-main">
-      <header class="fx-bar">
-        <div class="fx-bar__nav">
-          <button type="button" class="fx-ibtn" :disabled="navIndex <= 0" title="后退" @click="back"><ArrowLeftOutlined /></button>
-          <button type="button" class="fx-ibtn" :disabled="navIndex >= navHistory.length - 1" title="前进" @click="forward"><ArrowRightOutlined /></button>
-          <button type="button" class="fx-ibtn" :disabled="isRoot" title="上级目录" @click="goPath(parentPath(path))"><ArrowUpOutlined /></button>
-        </div>
-
-        <div class="fx-addr" title="点击输入路径，回车跳转" @click="startEdit">
-          <button type="button" class="fx-addr__root" title="根目录" @click.stop="goPath('/')"><HomeOutlined /></button>
-          <template v-if="!pathEditing">
-            <template v-for="(c, i) in crumbs" :key="c.p">
-              <span class="fx-addr__sep">/</span>
-              <button
-                type="button"
-                class="fx-addr__seg"
-                :class="{ 'is-last': i === crumbs.length - 1 }"
-                :title="c.p"
-                @click.stop="goPath(c.p)"
-              >{{ c.name }}</button>
-            </template>
-            <button type="button" class="fx-addr__edit" title="输入路径" @click.stop="startEdit"><EditOutlined /></button>
-          </template>
-          <a-input
-            v-else
-            ref="pathEl"
-            v-model:value="pathInput"
-            size="small"
-            placeholder="输入绝对路径，回车跳转，Esc 取消"
-            @keyup.enter="applyPath"
-            @keydown.esc.stop="pathEditing = false"
-            @blur="onPathBlur"
-          />
-        </div>
-
-        <div class="fx-bar__right">
-          <a-input
-            v-model:value="keyword"
-            size="small"
-            allow-clear
-            placeholder="过滤当前目录"
-            class="fx-search"
-          >
-            <template #prefix><SearchOutlined /></template>
-          </a-input>
-          <div class="fx-seg">
-            <button type="button" :class="{ 'is-on': view === 'table' }" title="列表视图" @click="view = 'table'">
-              <UnorderedListOutlined />
-            </button>
-            <button type="button" :class="{ 'is-on': view === 'grid' }" title="图标视图" @click="view = 'grid'">
-              <AppstoreOutlined />
-            </button>
+  <div class="ui-page fx">
+    <!-- 工具条：地址栏 / 过滤 / 视图 + 操作行 -->
+    <section class="ui-panel">
+      <div class="ui-panel__body ui-panel__body--dense">
+        <div class="ui-row">
+          <div class="ui-row ui-row--tight">
+            <UiButton size="sm" :icon="LeftOutlined" :disabled="navIndex <= 0" title="后退" aria-label="后退" @click="back" />
+            <UiButton size="sm" :icon="RightOutlined" :disabled="navIndex >= navHistory.length - 1" title="前进" aria-label="前进" @click="forward" />
+            <UiButton size="sm" :icon="UpOutlined" :disabled="isRoot" title="上级目录" aria-label="上级目录" @click="goPath(parentPath(path))" />
           </div>
-          <button type="button" class="fx-ibtn" title="刷新" @click="reload"><ReloadOutlined /></button>
-        </div>
-      </header>
 
-      <div class="fx-tools">
-        <div class="fx-tools__group">
-          <button type="button" class="fx-btn fx-btn--primary" @click="pickFiles"><UploadOutlined /> 上传文件</button>
-          <button type="button" class="fx-btn" @click="mkdir"><FolderAddOutlined /> 新建目录</button>
-          <button type="button" class="fx-btn" @click="newFile"><FileAddOutlined /> 新建文件</button>
-          <button type="button" class="fx-btn" :disabled="!clipboard" @click="paste">
-            <SnippetsOutlined /> 粘贴<template v-if="clipboard">（{{ clipboard.items.length }}）</template>
-          </button>
-          <button type="button" class="fx-btn" @click="openSearch"><SearchOutlined /> 全盘搜索</button>
-        </div>
-        <div class="fx-tools__group">
-          <a-dropdown :disabled="!selection.length">
-            <button type="button" class="fx-btn" :disabled="!selection.length">
-              <CompressOutlined /> 压缩<span class="fx-caret"><DownOutlined /></span>
+          <div class="fx-addr ui-grow" title="点击输入路径，回车跳转" @click="startEdit">
+            <button type="button" class="fx-addr__btn" title="根目录" aria-label="根目录" @click.stop="goPath('/')">
+              <FolderFill />
             </button>
-            <template #overlay>
-              <a-menu>
-                <a-menu-item key="zip" @click="compress('zip')">压缩为 .zip</a-menu-item>
-                <a-menu-item key="targz" @click="compress('targz')">压缩为 .tar.gz</a-menu-item>
-              </a-menu>
-            </template>
-          </a-dropdown>
-          <button type="button" class="fx-btn fx-btn--danger" :disabled="!selection.length" @click="delSelected">
-            <DeleteOutlined /> 删除
-          </button>
-        </div>
-        <div class="fx-tools__end">
-          <span v-if="selection.length" class="fx-tools__sel">已选 {{ selection.length }} 项</span>
-          <button type="button" class="fx-btn fx-btn--ghost fx-only-mobile" @click="sideOpen = !sideOpen">
-            <FolderOpenOutlined /> 目录
-          </button>
-        </div>
-      </div>
-
-      <div
-        class="fx-body"
-        :class="{ 'is-drop': dragging }"
-        @dragenter.prevent="dragging = true"
-        @dragover.prevent
-        @dragleave.prevent="dragging = false"
-        @drop.prevent="onDrop"
-      >
-        <div v-if="loading" class="fx-mask"><span class="fx-spin" /></div>
-        <div v-if="dragging" class="fx-drop"><UploadOutlined /> 松开鼠标，上传到当前目录</div>
-
-        <table v-if="view === 'table'" class="fx-table">
-          <thead>
-            <tr>
-              <th class="fx-table__check">
+            <template v-if="!pathEditing">
+              <template v-for="(c, i) in crumbs" :key="c.p">
+                <span class="fx-addr__sep">/</span>
                 <button
                   type="button"
-                  class="fx-check"
-                  :class="{ 'is-on': allSelected, 'is-half': someSelected }"
-                  title="全选 / 取消全选"
-                  @click="toggleAll"
-                ><CheckOutlined v-if="allSelected" /></button>
-              </th>
-              <th class="fx-table__name" @click="sortBy('name')">
-                名称 <span class="fx-sort" :class="{ 'is-on': sortKey === 'name' }"><SortAscendingOutlined v-if="sortKey !== 'name' || sortAsc" /><SortDescendingOutlined v-else /></span>
-              </th>
-              <th class="fx-table__num" @click="sortBy('size')">
-                大小 <span class="fx-sort" :class="{ 'is-on': sortKey === 'size' }"><SortAscendingOutlined v-if="sortKey !== 'size' || sortAsc" /><SortDescendingOutlined v-else /></span>
-              </th>
-              <th class="fx-table__mode">权限</th>
-              <th class="fx-table__owner">属主</th>
-              <th class="fx-table__num" @click="sortBy('mtime')">
-                修改时间 <span class="fx-sort" :class="{ 'is-on': sortKey === 'mtime' }"><SortAscendingOutlined v-if="sortKey !== 'mtime' || sortAsc" /><SortDescendingOutlined v-else /></span>
-              </th>
-              <th class="fx-table__ops">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
+                  class="fx-addr__seg"
+                  :class="{ 'is-last': i === crumbs.length - 1 }"
+                  :title="c.p"
+                  @click.stop="goPath(c.p)"
+                >{{ c.name }}</button>
+              </template>
+              <button type="button" class="fx-addr__btn fx-addr__btn--end" title="输入路径" aria-label="输入路径" @click.stop="startEdit">
+                <Edit />
+              </button>
+            </template>
+            <UiInput
+              v-else
+              ref="pathEl"
+              v-model="pathInput"
+              size="sm"
+              class="fx-addr__input"
+              placeholder="输入绝对路径，回车跳转，Esc 取消"
+              @press-enter="applyPath"
+              @keydown.esc.stop="pathEditing = false"
+              @blur="onPathBlur"
+            />
+          </div>
+
+          <div class="ui-row ui-row--tight">
+            <UiInput v-model="keyword" size="sm" clearable class="fx-filter" placeholder="过滤当前目录">
+              <template #prefix><Search /></template>
+            </UiInput>
+            <UiSegmented v-model:value="view" :options="viewOptions" />
+            <UiButton size="sm" :icon="Reload" title="刷新" aria-label="刷新" @click="reload" />
+          </div>
+        </div>
+
+        <div class="ui-row">
+          <UiUpload multiple @select="onUploadSelect">
+            <span class="ui-btn ui-btn--primary ui-btn--sm"><UploadOutlined /> 上传文件</span>
+          </UiUpload>
+          <UiButton size="sm" :icon="FolderAddOutlined" @click="mkdir">新建目录</UiButton>
+          <UiButton size="sm" :icon="PlusOutlined" @click="newFile">新建文件</UiButton>
+          <UiButton size="sm" :icon="CopyOutlined" :disabled="!clipboard" @click="paste">
+            粘贴<template v-if="clipboard">（{{ clipboard.items.length }}）</template>
+          </UiButton>
+          <UiButton size="sm" :icon="Search" @click="openSearch">全盘搜索</UiButton>
+
+          <span class="fx-sep" aria-hidden="true" />
+
+          <UiDropdown :disabled="!selection.length">
+            <UiButton size="sm" :disabled="!selection.length">
+              压缩 <ArrowDown class="fx-caret" />
+            </UiButton>
+            <template #overlay>
+              <UiMenu>
+                <UiMenuItem @click="compress('zip')">压缩为 .zip</UiMenuItem>
+                <UiMenuItem @click="compress('targz')">压缩为 .tar.gz</UiMenuItem>
+              </UiMenu>
+            </template>
+          </UiDropdown>
+          <UiButton
+            size="sm"
+            type="danger-ghost"
+            :icon="Delete"
+            :disabled="!selection.length"
+            @click="delSelected"
+          >删除</UiButton>
+
+          <span class="ui-grow" />
+
+          <UiStatusPill
+            v-if="selection.length"
+            :label="`已选 ${selection.length} 项 · ${fmtBytes(selectedSize)}`"
+            tone="info"
+            :dot="false"
+            mono
+          />
+          <UiButton size="sm" type="ghost" :icon="Box" @click="binOpen = true">回收站</UiButton>
+          <UiButton
+            size="sm"
+            type="ghost"
+            class="fx-only-mobile"
+            :icon="FolderOpen"
+            @click="sideOpen = !sideOpen"
+          >目录</UiButton>
+        </div>
+      </div>
+    </section>
+
+    <!-- 主体：目录树 + 文件列表 +（可选）停靠编辑器 -->
+    <div
+      ref="splitEl"
+      class="fx-split"
+      :class="{ 'is-editor-open': tabs.length, 'is-editor-max': editorMax }"
+      :style="splitStyle"
+    >
+      <aside class="ui-panel fx-side" :class="{ 'is-open': sideOpen }">
+        <div class="ui-panel__head">
+          <div class="ui-panel__title-wrap">
+            <span class="ui-panel__icon"><FolderOpen /></span>
+            <div class="ui-col ui-col--tight">
+              <span class="ui-panel__title">目录</span>
+              <span class="ui-panel__desc">点击跳转，箭头展开</span>
+            </div>
+          </div>
+          <div class="ui-panel__actions">
+            <UiButton size="sm" :icon="Reload" title="刷新目录树" aria-label="刷新目录树" @click="refreshTree" />
+          </div>
+        </div>
+        <div class="fx-side__body">
+          <FileTree ref="treeRef" :path="path" @select="onTreeSelect" />
+        </div>
+      </aside>
+
+      <section class="ui-panel fx-main">
+        <div
+          v-loading="loading"
+          class="fx-body"
+          @dragenter.prevent="dragging = true"
+          @dragover.prevent
+          @dragleave.prevent="dragging = false"
+          @drop.prevent="onDrop"
+        >
+          <div v-if="dragging" class="fx-drop">
+            <UploadOutlined />
+            <span>松开鼠标，上传到当前目录</span>
+          </div>
+
+          <table v-if="view === 'table'" class="ui-table fx-table">
+            <thead>
+              <tr>
+                <th class="fx-table__check">
+                  <UiCheckbox
+                    :checked="allSelected"
+                    :indeterminate="someSelected"
+                    aria-label="全选 / 取消全选"
+                    @change="toggleAll"
+                  />
+                </th>
+                <th class="is-sortable">
+                  <button type="button" class="fx-sort" :class="{ 'is-active': sortKey === 'name' }" @click="sortBy('name')">
+                    名称
+                    <component :is="sortKey === 'name' && !sortAsc ? ArrowDown : UpOutlined" class="fx-sort__ico" />
+                  </button>
+                </th>
+                <th class="is-sortable is-num">
+                  <button type="button" class="fx-sort fx-sort--end" :class="{ 'is-active': sortKey === 'size' }" @click="sortBy('size')">
+                    大小
+                    <component :is="sortKey === 'size' && !sortAsc ? ArrowDown : UpOutlined" class="fx-sort__ico" />
+                  </button>
+                </th>
+                <th>权限</th>
+                <th>属主</th>
+                <th class="is-sortable is-num">
+                  <button type="button" class="fx-sort fx-sort--end" :class="{ 'is-active': sortKey === 'mtime' }" @click="sortBy('mtime')">
+                    修改时间
+                    <component :is="sortKey === 'mtime' && !sortAsc ? ArrowDown : UpOutlined" class="fx-sort__ico" />
+                  </button>
+                </th>
+                <th class="is-num">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in visibleItems"
+                :key="row.path"
+                :class="{ 'is-selected': isSelected(row) }"
+                @click="onRowClick(row, $event)"
+                @dblclick="open(row)"
+                @contextmenu="openRowMenu($event, row)"
+              >
+                <td class="fx-table__check" @click.stop>
+                  <UiCheckbox :checked="isSelected(row)" :aria-label="`选择 ${row.name}`" @change="toggleRow(row)" />
+                </td>
+                <td class="fx-table__name">
+                  <div class="fx-name">
+                    <FileIcon :name="row.name" :is-dir="row.is_dir" :link="row.link" />
+                    <button type="button" class="fx-name__btn ui-truncate" :title="row.name" @click.stop="open(row)">{{ row.name }}</button>
+                    <UiChip v-if="row.link">链接</UiChip>
+                  </div>
+                </td>
+                <td class="is-num ui-mono">{{ row.is_dir ? '-' : fmtBytes(row.size) }}</td>
+                <td class="ui-mono fx-dim">{{ row.mode }}</td>
+                <td class="fx-dim">{{ row.owner }}</td>
+                <td class="is-num ui-mono">{{ fmtTime(row.mtime) }}</td>
+                <td class="is-actions" @click.stop>
+                  <div class="fx-ops">
+                    <UiButton size="sm" type="text" @click="row.is_dir ? open(row) : download(row)">
+                      {{ row.is_dir ? '打开' : '下载' }}
+                    </UiButton>
+                    <UiButton
+                      size="sm"
+                      type="text"
+                      :icon="MoreFilled"
+                      title="更多"
+                      aria-label="更多"
+                      @click="openRowMenu($event, row)"
+                    />
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div v-else class="fx-grid">
+            <button
               v-for="row in visibleItems"
               :key="row.path"
+              type="button"
+              class="fx-tile"
               :class="{ 'is-selected': isSelected(row) }"
+              :title="row.name"
               @click="onRowClick(row, $event)"
               @dblclick="open(row)"
               @contextmenu="openRowMenu($event, row)"
             >
-              <td class="fx-table__check" @click.stop>
-                <button type="button" class="fx-check" :class="{ 'is-on': isSelected(row) }" @click="toggleRow(row)">
-                  <CheckOutlined v-if="isSelected(row)" />
-                </button>
-              </td>
-              <td class="fx-table__name">
-                <div class="fx-name">
-                  <FileIcon :name="row.name" :is-dir="row.is_dir" :link="row.link" />
-                  <button type="button" class="fx-name__btn" :title="row.name" @click.stop="open(row)">{{ row.name }}</button>
-                  <span v-if="row.link" class="fx-tag">链接</span>
-                </div>
-              </td>
-              <td class="fx-table__num wm-mono">{{ row.is_dir ? '-' : fmtBytes(row.size) }}</td>
-              <td class="fx-table__mode wm-mono">{{ row.mode }}</td>
-              <td class="fx-table__owner">{{ row.owner }}</td>
-              <td class="fx-table__num wm-mono">{{ fmtTime(row.mtime) }}</td>
-              <td class="fx-table__ops" @click.stop>
-                <button v-if="row.is_dir" type="button" class="fx-link" @click="open(row)">打开</button>
-                <button v-else type="button" class="fx-link" @click="download(row)">下载</button>
-                <button type="button" class="fx-link" @click="openRowMenu($event, row)">更多</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              <FileIcon :name="row.name" :is-dir="row.is_dir" :link="row.link" size="lg" />
+              <span class="fx-tile__name">{{ row.name }}</span>
+              <span class="fx-tile__meta ui-mono">{{ row.is_dir ? '目录' : fmtBytes(row.size) }}</span>
+            </button>
+          </div>
 
-        <div v-else class="fx-grid">
-          <div
-            v-for="row in visibleItems"
-            :key="row.path"
-            class="fx-tile"
-            :class="{ 'is-selected': isSelected(row) }"
-            :title="row.name"
-            @click="onRowClick(row, $event)"
-            @dblclick="open(row)"
-            @contextmenu="openRowMenu($event, row)"
-          >
-            <FileIcon :name="row.name" :is-dir="row.is_dir" :link="row.link" size="lg" />
-            <span class="fx-tile__name">{{ row.name }}</span>
-            <span class="fx-tile__meta wm-mono">{{ row.is_dir ? '目录' : fmtBytes(row.size) }}</span>
+          <div v-if="!loading && !visibleItems.length" class="fx-empty">
+            <UiEmpty
+              :title="keyword ? '没有匹配的文件' : '此目录为空'"
+              :description="keyword ? '换个关键词，或清空过滤条件。' : '可上传文件、拖入文件，或新建目录。'"
+            >
+              <template #action>
+                <UiButton v-if="keyword" size="sm" @click="keyword = ''">清空过滤</UiButton>
+                <UiButton v-else size="sm" type="primary" :icon="FolderAddOutlined" @click="mkdir">新建目录</UiButton>
+              </template>
+            </UiEmpty>
           </div>
         </div>
 
-        <div v-if="!loading && !visibleItems.length" class="fx-empty">
-          <InboxOutlined class="fx-empty__ico" />
-          <p>{{ keyword ? '没有匹配的文件' : '此目录为空' }}</p>
-          <span>{{ keyword ? '换个关键词，或清空过滤条件。' : '可上传文件、拖入文件，或新建目录。' }}</span>
-          <div class="fx-empty__actions">
-            <button v-if="keyword" type="button" class="fx-btn" @click="keyword = ''">清空过滤</button>
-            <button v-else type="button" class="fx-btn fx-btn--primary" @click="mkdir"><FolderAddOutlined /> 新建目录</button>
-          </div>
+        <div class="ui-panel__foot fx-status">
+          <span>{{ visibleItems.length }} 项</span>
+          <span v-if="keyword" class="ui-muted">（过滤自 {{ items.length }} 项）</span>
+          <span v-if="selection.length" class="ui-muted">· 已选 {{ selection.length }} 项 · {{ fmtBytes(selectedSize) }}</span>
+          <span class="ui-grow" />
+          <span class="ui-mono ui-truncate fx-status__path" :title="path">{{ path }}</span>
         </div>
-      </div>
+      </section>
 
-      <footer class="fx-status">
-        <span>{{ visibleItems.length }} 项</span>
-        <span v-if="keyword">（过滤自 {{ items.length }} 项）</span>
-        <span v-if="selection.length">· 已选 {{ selection.length }} 项 · {{ fmtBytes(selectedSize) }}</span>
-        <span class="fx-status__path" :title="path">{{ path }}</span>
-      </footer>
-    </section>
+      <!-- 文本编辑：右侧停靠，可拖拽调宽、可在页面内放大（不遮盖顶栏与导航） -->
+      <section v-if="tabs.length" class="ui-panel fx-editor">
+        <div
+          v-if="!editorMax"
+          class="fx-editor__grip"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖拽调整编辑器宽度，双击恢复默认"
+          title="拖拽调整宽度，双击恢复默认"
+          @pointerdown="startResize"
+          @dblclick="resetEditorW"
+        />
+        <VscEditor
+          :tabs="tabs"
+          :active-path="activePath"
+          :saving="editSaving"
+          :entries="dirEntries"
+          :maximized="editorMax"
+          @change="onEditorChange"
+          @save="saveTab"
+          @save-all="saveAll"
+          @close="closeTab"
+          @close-all="closeAll"
+          @activate="activePath = $event"
+          @open="openTab"
+          @toggle-max="editorMax = !editorMax"
+        />
+      </section>
+    </div>
 
     <!-- 行菜单（右键 / 更多） -->
-    <div v-if="menu.open" class="fx-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop>
-      <button
-        v-for="it in menuItems"
-        :key="it.key"
-        type="button"
-        class="fx-menu__item"
-        :class="{ 'is-danger': it.danger }"
-        @click="runMenu(it.key)"
-      >
-        <component :is="it.icon" /> {{ it.label }}
-      </button>
+    <div
+      v-if="menu.open"
+      ref="menuEl"
+      class="ui-float fx-menu"
+      :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
+      @click.stop
+    >
+      <UiMenu>
+        <template v-for="(group, gi) in menuGroups" :key="group.label">
+          <UiMenuDivider v-if="gi" />
+          <UiMenuLabel>{{ group.label }}</UiMenuLabel>
+          <UiMenuItem
+            v-for="it in group.items"
+            :key="it.key"
+            :icon="it.icon"
+            :danger="it.danger"
+            @click="runMenu(it.key)"
+          >{{ it.label }}</UiMenuItem>
+        </template>
+      </UiMenu>
     </div>
 
     <!-- 上传队列 -->
-    <div v-if="uploads.length" class="fx-uploads">
-      <div class="fx-uploads__head">
-        <span>上传队列（{{ uploads.length }}）</span>
-        <button type="button" class="fx-link" @click="uploads = []">关闭</button>
+    <div v-if="uploads.length" class="ui-panel fx-uploads">
+      <div class="ui-panel__head">
+        <div class="ui-panel__title-wrap">
+          <span class="ui-panel__title">上传队列（{{ uploads.length }}）</span>
+        </div>
+        <div class="ui-panel__actions">
+          <UiButton size="sm" type="text" @click="uploads = []">关闭</UiButton>
+        </div>
       </div>
-      <div v-for="t in uploads" :key="t.id" class="fx-uploads__row">
-        <span class="fx-uploads__name" :title="t.name">{{ t.name }}</span>
-        <span class="fx-uploads__state" :class="`is-${t.status}`">
-          {{ t.status === 'done' ? '完成' : t.status === 'error' ? t.error : percent(t) + '%' }}
-        </span>
-        <div class="fx-uploads__bar"><i :style="{ width: percent(t) + '%' }" /></div>
+      <div class="fx-uploads__body">
+        <div v-for="t in uploads" :key="t.id" class="fx-uploads__row">
+          <span class="ui-truncate fx-uploads__name" :title="t.name">{{ t.name }}</span>
+          <UiStatusPill :label="uploadLabel(t)" :tone="uploadPillTone(t)" :dot="false" mono />
+          <UiProgress
+            class="fx-uploads__bar"
+            :percent="percent(t)"
+            :tone="uploadBarTone(t)"
+            :show-text="false"
+          />
+        </div>
       </div>
-    </div>
-
-    <input ref="fileEl" type="file" multiple hidden @change="onPick" />
-
-    <!-- 文本编辑：自研 VS Code 风格全屏编辑器 -->
-    <div v-if="tabs.length" class="fx-editor">
-      <VscEditor
-        :tabs="tabs"
-        :active-path="activePath"
-        :saving="editSaving"
-        :entries="dirEntries"
-        @change="onEditorChange"
-        @save="saveTab"
-        @save-all="saveAll"
-        @close="closeTab"
-        @close-all="closeAll"
-        @activate="activePath = $event"
-        @open="openTab"
-      />
     </div>
 
     <!-- 预览 -->
-    <a-modal v-model:open="previewDlg" :title="`预览 - ${previewRow?.name || ''}`" width="900px" :footer="null">
+    <UiModal
+      :open="previewDlg"
+      :title="`预览 - ${previewRow?.name || ''}`"
+      wide
+      width="900px"
+      @update:open="previewDlg = $event"
+    >
       <div class="fx-preview">
-        <div v-if="previewLoading" class="fx-preview__hint">正在读取…</div>
-        <div v-else-if="previewError" class="fx-preview__hint is-error">{{ previewError }}</div>
+        <div v-if="previewLoading" class="fx-preview__hint">
+          <UiSpin />
+          <span>正在读取…</span>
+        </div>
+        <UiAlert v-else-if="previewError" tone="danger">{{ previewError }}</UiAlert>
         <img v-else-if="previewUrl" :src="previewUrl" :alt="previewRow?.name" class="fx-preview__img" />
-        <pre v-else class="fx-preview__text wm-mono">{{ previewText }}</pre>
+        <div v-else class="ui-code">
+          <pre class="ui-code__pre">{{ previewText }}</pre>
+        </div>
       </div>
-      <div class="fx-preview__foot">
-        <button v-if="previewRow && !previewRow.is_dir" type="button" class="fx-btn" @click="download(previewRow)">
-          <DownloadOutlined /> 下载
-        </button>
-        <button
-          v-if="previewRow && !previewRow.is_dir && !previewRow.link && previewRow.size <= 2 * 1024 * 1024"
-          type="button"
-          class="fx-btn fx-btn--primary"
+      <template #footer>
+        <UiButton v-if="previewRow && !previewRow.is_dir" :icon="Download" @click="download(previewRow)">下载</UiButton>
+        <UiButton
+          v-if="previewRow && !previewRow.is_dir && !previewRow.link && previewRow.size <= MAX_EDIT"
+          type="primary"
+          :icon="Edit"
           @click="editFromPreview"
-        ><EditOutlined /> 编辑</button>
-      </div>
-    </a-modal>
+        >编辑</UiButton>
+        <UiButton @click="previewDlg = false">关闭</UiButton>
+      </template>
+    </UiModal>
 
     <!-- 属性与权限 -->
-    <a-modal v-model:open="propDlg" title="属性与权限" width="520px" :footer="null">
-      <div v-if="propRow" class="fx-props">
-        <div class="fx-props__row"><span>名称</span><b :title="propRow.name">{{ propRow.name }}</b></div>
-        <div class="fx-props__row"><span>路径</span><b class="wm-mono" :title="propRow.path">{{ propRow.path }}</b></div>
-        <div class="fx-props__row"><span>类型</span><b>{{ propRow.is_dir ? '目录' : propRow.link ? '符号链接' : '文件' }}</b></div>
-        <div class="fx-props__row"><span>大小</span><b class="wm-mono">{{ propRow.is_dir ? '-' : fmtBytes(propRow.size) }}</b></div>
-        <div class="fx-props__row"><span>属主</span><b>{{ propRow.owner }}</b></div>
-        <div class="fx-props__row"><span>修改时间</span><b class="wm-mono">{{ fmtTime(propRow.mtime) }}</b></div>
-        <div class="fx-props__row">
-          <span>权限</span>
-          <b class="fx-props__mode">
-            <a-input v-model:value="propMode" size="small" style="width: 110px" placeholder="如 644" />
-            <span class="wm-mono fx-props__raw">{{ propRow.mode }}</span>
-          </b>
-        </div>
-        <div class="fx-props__foot">
-          <button type="button" class="fx-btn fx-btn--primary" :disabled="propSaving" @click="saveMode">保存权限</button>
-        </div>
-      </div>
-    </a-modal>
+    <UiModal
+      :open="propDlg"
+      title="属性与权限"
+      :show-cancel="false"
+      ok-text="保存权限"
+      :confirm-loading="propSaving"
+      @update:open="propDlg = $event"
+      @ok="saveMode"
+    >
+      <template v-if="propRow">
+        <UiDescriptions>
+          <UiDescriptionsItem label="名称">
+            <span :title="propRow.name">{{ propRow.name }}</span>
+          </UiDescriptionsItem>
+          <UiDescriptionsItem label="路径">
+            <span class="ui-mono" :title="propRow.path">{{ propRow.path }}</span>
+          </UiDescriptionsItem>
+          <UiDescriptionsItem label="类型">
+            {{ propRow.is_dir ? '目录' : propRow.link ? '符号链接' : '文件' }}
+          </UiDescriptionsItem>
+          <UiDescriptionsItem label="大小">
+            <span class="ui-mono">{{ propRow.is_dir ? '-' : fmtBytes(propRow.size) }}</span>
+          </UiDescriptionsItem>
+          <UiDescriptionsItem label="属主">{{ propRow.owner }}</UiDescriptionsItem>
+          <UiDescriptionsItem label="修改时间">
+            <span class="ui-mono">{{ fmtTime(propRow.mtime) }}</span>
+          </UiDescriptionsItem>
+        </UiDescriptions>
+
+        <UiForm>
+          <UiFormItem
+            label="权限（八进制）"
+            :error="propError"
+            help="填写 3 位八进制，如 644 / 755；留空则不修改。"
+          >
+            <div class="ui-row">
+              <UiInput
+                v-model="propMode"
+                size="sm"
+                class="fx-mode-input"
+                placeholder="如 644"
+                :error="!!propError"
+                @press-enter="saveMode"
+              />
+              <span class="ui-mono ui-muted">当前 {{ propRow.mode }}</span>
+            </div>
+          </UiFormItem>
+        </UiForm>
+      </template>
+    </UiModal>
 
     <!-- 全盘搜索（按文件名遍历所有磁盘/卷） -->
-    <a-modal v-model:open="searchDlg" title="全盘搜索文件" width="860px" :footer="null">
+    <UiModal
+      :open="searchDlg"
+      title="全盘搜索文件"
+      wide
+      width="860px"
+      :show-footer="false"
+      @update:open="searchDlg = $event"
+    >
       <div class="fx-gs">
-        <div class="fx-gs__bar">
-          <a-input
-            v-model:value="searchQ"
-            allow-clear
+        <div class="ui-row">
+          <UiInputSearch
+            v-model="searchQ"
+            class="ui-grow"
             placeholder="输入文件名（支持 * ? 通配符），回车开始搜索"
-            @keyup.enter="runSearch"
-          >
-            <template #prefix><SearchOutlined /></template>
-          </a-input>
-          <a-checkbox v-model:checked="searchDirs">包含目录</a-checkbox>
-          <button
-            type="button"
-            class="fx-btn fx-btn--primary"
-            :disabled="searchLoading || !searchQ.trim()"
-            @click="runSearch"
-          >{{ searchLoading ? '搜索中…' : '搜索' }}</button>
+            :loading="searchLoading"
+            @search="runSearch"
+          />
+          <UiCheckbox v-model:checked="searchDirs">包含目录</UiCheckbox>
         </div>
 
-        <div v-if="searchInfo" class="fx-gs__info">
-          扫描 {{ searchInfo.scanned }} 项 · 命中 {{ searchItems.length }} 项 · 耗时 {{ searchInfo.elapsed_ms }} ms
-          <span v-if="searchInfo.truncated">· 已提前停止（达到结果或扫描上限）</span>
-        </div>
+        <UiAlert v-if="searchInfo" :tone="searchInfo.truncated ? 'warn' : 'info'">
+          扫描 {{ searchInfo.scanned }} 项 · 命中 {{ searchItems.length }} 项 · 耗时 {{ searchInfo.elapsed_ms }} ms<template v-if="searchInfo.truncated"> · 已提前停止（达到结果或扫描上限）</template>
+        </UiAlert>
 
-        <div v-if="searchLoading" class="fx-gs__hint">正在遍历所有磁盘…</div>
-        <div v-else-if="!searchRan" class="fx-gs__hint">只匹配文件名，不读取文件内容。</div>
-        <div v-else-if="!searchItems.length" class="fx-gs__hint">没有匹配的文件</div>
-        <div v-else class="fx-gs__list">
-          <div v-for="it in searchItems" :key="it.path" class="fx-gs__item">
-            <FileIcon :name="it.name" :is-dir="it.is_dir" :link="it.link" />
-            <div class="fx-gs__meta">
-              <div class="fx-gs__name" :title="it.name">{{ it.name }}</div>
-              <div class="fx-gs__path wm-mono" :title="it.path">{{ it.path }}</div>
-            </div>
-            <span class="fx-gs__num wm-mono">{{ it.is_dir ? '目录' : fmtBytes(it.size) }}</span>
-            <span class="fx-gs__num wm-mono">{{ fmtTime(it.mtime) }}</span>
-            <button type="button" class="fx-link" @click="locateResult(it)">定位</button>
-            <button v-if="!it.is_dir" type="button" class="fx-link" @click="editResult(it)">编辑</button>
-          </div>
+        <div v-if="searchLoading" class="fx-gs__hint">
+          <UiSpin />
+          <span>正在遍历所有磁盘…</span>
         </div>
+        <UiEmpty
+          v-else-if="!searchRan"
+          compact
+          title="输入文件名开始搜索"
+          description="只匹配文件名，不读取文件内容。"
+        />
+        <UiEmpty v-else-if="!searchItems.length" compact title="没有匹配的文件" />
+        <UiTable v-else :data="searchItems" row-key="path" max-height="52vh">
+          <UiColumn label="名称" min-width="200">
+            <template #default="{ row }">
+              <div class="fx-gs__name">
+                <FileIcon :name="row.name" :is-dir="row.is_dir" :link="row.link" size="sm" />
+                <span class="ui-truncate" :title="row.name">{{ row.name }}</span>
+              </div>
+            </template>
+          </UiColumn>
+          <UiColumn label="路径" min-width="260">
+            <template #default="{ row }">
+              <span class="ui-mono ui-truncate fx-gs__path" :title="row.path">{{ row.path }}</span>
+            </template>
+          </UiColumn>
+          <UiColumn label="大小" width="100" align="right">
+            <template #default="{ row }">
+              <span class="ui-mono">{{ row.is_dir ? '目录' : fmtBytes(row.size) }}</span>
+            </template>
+          </UiColumn>
+          <UiColumn label="修改时间" width="160" align="right">
+            <template #default="{ row }">
+              <span class="ui-mono">{{ fmtTime(row.mtime) }}</span>
+            </template>
+          </UiColumn>
+          <UiColumn label="操作" align="right">
+            <template #default="{ row }">
+              <div class="fx-ops">
+                <UiButton size="sm" type="text" @click="locateResult(row)">定位</UiButton>
+                <UiButton v-if="!row.is_dir" size="sm" type="text" @click="editResult(row)">编辑</UiButton>
+              </div>
+            </template>
+          </UiColumn>
+        </UiTable>
       </div>
-    </a-modal>
+    </UiModal>
 
     <RecyclePanel v-model:open="binOpen" @changed="reload" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  AppstoreOutlined, ArrowLeftOutlined, ArrowRightOutlined, ArrowUpOutlined, CheckOutlined,
-  CompressOutlined, CopyOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, EditOutlined,
-  ExpandAltOutlined, EyeOutlined, FileAddOutlined, FolderAddOutlined, FolderOpenOutlined, HomeOutlined,
-  InboxOutlined, InfoCircleOutlined, ReloadOutlined, RestOutlined, ScissorOutlined, SearchOutlined,
-  SnippetsOutlined, SortAscendingOutlined, SortDescendingOutlined, UnorderedListOutlined, UploadOutlined
-} from '@ant-design/icons-vue'
-import { ElMessage, ElMessageBox } from '../antd-compat'
+  ArrowDown, Box, CopyOutlined, Delete, Download, Edit, FolderAddOutlined, FolderFill, FolderOpen,
+  InfoCircleOutlined, LeftOutlined, MoreFilled, PlusOutlined, Reload, RightOutlined, Search,
+  UpOutlined, UploadOutlined, View
+} from '../ui/icons'
+import { confirmBox, promptBox, toast } from '../ui/feedback'
 import api from '../api'
 import { fmtBytes, fmtTime } from '../utils'
 import FileIcon from '../components/files/FileIcon.vue'
@@ -385,20 +523,24 @@ const loading = ref(false)
 const selection = ref<any[]>([])
 const keyword = ref('')
 const view = ref<'table' | 'grid'>('table')
+const viewOptions = [
+  { label: '列表', value: 'table' },
+  { label: '图标', value: 'grid' }
+]
 const sortKey = ref<'name' | 'size' | 'mtime'>('name')
 const sortAsc = ref(true)
 const pathEditing = ref(false)
-const pathEl = ref()
+const pathEl = ref<{ focus?: () => void; el?: HTMLInputElement | null } | null>(null)
 const treeRef = ref<{ refresh: () => Promise<void> } | null>(null)
 const sideOpen = ref(false)
 const binOpen = ref(false)
 const dragging = ref(false)
-const fileEl = ref<HTMLInputElement | null>(null)
 const uploads = ref<any[]>([])
 const clipboard = ref<{ mode: 'copy' | 'cut'; items: any[] } | null>(null)
 const navHistory = ref<string[]>(['/'])
 const navIndex = ref(0)
 const menu = reactive({ open: false, x: 0, y: 0, row: null as any })
+const menuEl = ref<HTMLElement | null>(null)
 
 let loadSequence = 0
 
@@ -539,9 +681,8 @@ function startEdit() {
   pathInput.value = path.value
   pathEditing.value = true
   nextTick(() => {
-    const el: any = pathEl.value
-    el?.focus?.()
-    el?.input?.select?.()
+    pathEl.value?.focus?.()
+    pathEl.value?.el?.select?.()
   })
 }
 function onPathBlur() {
@@ -591,15 +732,15 @@ function open(row: any) {
 
 async function ask(title: string, msg: string, ph = ''): Promise<string | null> {
   try {
-    const r: any = await ElMessageBox.prompt(msg, title, { inputValue: ph })
+    const r = await promptBox({ title, content: msg, value: ph })
     return r.value
   } catch {
     return null
   }
 }
-async function ok(msg: string, title = '确认'): Promise<boolean> {
+async function ok(msg: string, title = '确认', danger = false): Promise<boolean> {
   try {
-    await ElMessageBox.confirm(msg, title, { type: 'warning' })
+    await confirmBox({ title, content: msg, okText: '确定', cancelText: '取消', danger })
     return true
   } catch {
     return false
@@ -628,7 +769,7 @@ async function rename(row: any) {
 }
 
 async function delOne(row: any) {
-  if (!(await ok(`确认删除「${row.name}」？将移入面板回收站`))) return
+  if (!(await ok(`确认删除「${row.name}」？将移入面板回收站`, '删除', true))) return
   await api.post('/files/delete', { paths: [row.path] })
   await reload()
 }
@@ -636,7 +777,7 @@ async function delOne(row: any) {
 async function delSelected() {
   const paths = selection.value.map((s: any) => s.path)
   if (!paths.length) return
-  if (!(await ok(`确认删除选中的 ${paths.length} 项？将移入面板回收站`))) return
+  if (!(await ok(`确认删除选中的 ${paths.length} 项？将移入面板回收站`, '删除', true))) return
   await api.post('/files/delete', { paths })
   await reload()
 }
@@ -645,29 +786,29 @@ async function compress(fmt: string) {
   const paths = selection.value.map((s: any) => s.path)
   if (!paths.length) return
   const r: any = await api.post('/files/compress', { paths, format: fmt })
-  ElMessage.success('已生成: ' + (r?.path || ''))
+  toast.success('已生成: ' + (r?.path || ''))
   await reload()
 }
 
 async function compressOne(row: any, fmt: string) {
   const r: any = await api.post('/files/compress', { paths: [row.path], format: fmt })
-  ElMessage.success('已生成: ' + (r?.path || ''))
+  toast.success('已生成: ' + (r?.path || ''))
   await reload()
 }
 
 async function decompress(row: any) {
   const r: any = await api.post('/files/decompress', { path: row.path })
-  ElMessage.success('已解压到: ' + (r?.path || ''))
+  toast.success('已解压到: ' + (r?.path || ''))
   await reload()
 }
 
 function copySel(rows: any[]) {
   clipboard.value = { mode: 'copy', items: rows }
-  ElMessage.success(`已复制 ${rows.length} 项，可到目标目录粘贴`)
+  toast.success(`已复制 ${rows.length} 项，可到目标目录粘贴`)
 }
 function cutSel(rows: any[]) {
   clipboard.value = { mode: 'cut', items: rows }
-  ElMessage.success(`已剪切 ${rows.length} 项，可到目标目录粘贴`)
+  toast.success(`已剪切 ${rows.length} 项，可到目标目录粘贴`)
 }
 async function paste() {
   const clip = clipboard.value
@@ -675,10 +816,10 @@ async function paste() {
   const paths = clip.items.map((s: any) => s.path)
   if (clip.mode === 'copy') {
     const r: any = await api.post('/files/copy', { paths, dst: path.value })
-    ElMessage.success(`已复制 ${r?.items?.length ?? paths.length} 项`)
+    toast.success(`已复制 ${r?.items?.length ?? paths.length} 项`)
   } else {
     for (const src of paths) await api.post('/files/move', { src, dst: path.value })
-    ElMessage.success(`已移动 ${paths.length} 项`)
+    toast.success(`已移动 ${paths.length} 项`)
     clipboard.value = null
   }
   await reload()
@@ -743,6 +884,62 @@ const tabs = ref<EditorTab[]>([])
 const activePath = ref('')
 const editSaving = ref(false)
 
+const EDITOR_W_KEY = 'fx_editor_w'
+const EDITOR_W_MIN = 380
+const EDITOR_W_LIST_MIN = 220
+const editorMax = ref(false)
+const splitEl = ref<HTMLElement | null>(null)
+
+function defaultEditorW(): number {
+  return Math.round(Math.min(820, Math.max(EDITOR_W_MIN, window.innerWidth * 0.42)))
+}
+
+const editorW = ref(hasDom ? Number(localStorage.getItem(EDITOR_W_KEY)) || 0 : 0)
+
+const splitStyle = computed(() => {
+  if (!tabs.value.length) return undefined
+  return { '--fx-editor-w': editorW.value + 'px' }
+})
+
+// 编辑器最大宽度：容器宽度扣掉目录树、间距与列表的最小可读宽度，避免拖到把列表挤没
+function clampEditorW(w: number): number {
+  const box = splitEl.value?.clientWidth || window.innerWidth
+  const tree = window.innerWidth > 1240 ? 248 + 16 : 0
+  const max = Math.max(EDITOR_W_MIN, box - tree - 16 - EDITOR_W_LIST_MIN)
+  return Math.round(Math.min(max, Math.max(EDITOR_W_MIN, w)))
+}
+
+function startResize(e: PointerEvent) {
+  const startX = e.clientX
+  const startW = editorW.value
+  const move = (ev: PointerEvent) => {
+    editorW.value = clampEditorW(startW + (startX - ev.clientX))
+  }
+  const up = () => {
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', up)
+    localStorage.setItem(EDITOR_W_KEY, String(editorW.value))
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', up)
+  e.preventDefault()
+}
+
+function resetEditorW() {
+  editorW.value = defaultEditorW()
+  localStorage.setItem(EDITOR_W_KEY, String(editorW.value))
+}
+
+// 窗口变窄后重新收敛，避免编辑器列过宽把列表挤没并撑出横向滚动
+function onWinResize() {
+  if (!tabs.value.length) return
+  editorW.value = clampEditorW(editorW.value)
+}
+
+watch(() => tabs.value.length, n => {
+  if (!n) editorMax.value = false
+})
+
 const dirEntries = computed<DirEntry[]>(() =>
   items.value.map((i: any) => ({ name: i.name, path: i.path, is_dir: !!i.is_dir }))
 )
@@ -770,7 +967,7 @@ async function openTab(p: string) {
     t.eol = raw.includes('\r\n') ? 'CRLF' : 'LF'
   } catch (e: any) {
     await closeTab(p, true)
-    ElMessage.error(e?.message || '读取失败')
+    toast.error(e?.message || '读取失败')
   } finally {
     const t = tabs.value.find(x => x.path === p)
     if (t) t.loading = false
@@ -794,10 +991,10 @@ async function saveTab(p: string) {
   try {
     await api.post('/files/save', { path: p, content: t.eol === 'CRLF' ? snapshot.replace(/\n/g, '\r\n') : snapshot })
     t.savedContent = snapshot
-    ElMessage.success('已保存')
+    toast.success('已保存')
     await load()
   } catch (e: any) {
-    ElMessage.error(e?.message || '保存失败')
+    toast.error(e?.message || '保存失败')
   } finally {
     editSaving.value = false
   }
@@ -891,19 +1088,27 @@ const propDlg = ref(false)
 const propRow = ref<any>(null)
 const propMode = ref('')
 const propSaving = ref(false)
+const propError = ref('')
 
 function openProps(row: any) {
   propRow.value = row
   propMode.value = modeToOctal(row.mode)
+  propError.value = ''
   propDlg.value = true
 }
 
 async function saveMode() {
   if (!propRow.value || propSaving.value) return
+  const mode = propMode.value.trim()
+  if (!/^[0-7]{3,4}$/.test(mode)) {
+    propError.value = '请输入 3 位八进制权限，例如 644'
+    return
+  }
+  propError.value = ''
   propSaving.value = true
   try {
-    await api.post('/files/chmod', { path: propRow.value.path, mode: propMode.value })
-    ElMessage.success('权限已更新')
+    await api.post('/files/chmod', { path: propRow.value.path, mode })
+    toast.success('权限已更新')
     propDlg.value = false
     await load()
   } finally {
@@ -912,51 +1117,69 @@ async function saveMode() {
 }
 
 /* ---------- 行菜单 ---------- */
+interface MenuEntry { key: string; label: string; icon?: any; danger?: boolean }
+interface MenuGroup { label: string; items: MenuEntry[] }
+
 const MENU_ICONS: Record<string, any> = {
-  open: FolderOpenOutlined,
-  preview: EyeOutlined,
-  edit: EditOutlined,
-  download: DownloadOutlined,
+  open: FolderOpen,
+  preview: View,
+  edit: Edit,
+  download: Download,
   copy: CopyOutlined,
-  cut: ScissorOutlined,
-  rename: EditOutlined,
-  unzip: ExpandAltOutlined,
-  zip: CompressOutlined,
-  targz: CompressOutlined,
+  rename: Edit,
+  unzip: Box,
   props: InfoCircleOutlined,
-  del: DeleteOutlined
+  del: Delete
 }
 
-const menuItems = computed(() => {
+const menuGroups = computed<MenuGroup[]>(() => {
   const row = menu.row
   if (!row) return []
-  const list: { key: string; label: string; icon: any; danger?: boolean }[] = []
-  const add = (key: string, label: string, danger = false) => list.push({ key, label, icon: MENU_ICONS[key], danger })
-  if (row.is_dir) add('open', '打开')
+  const browse: MenuEntry[] = []
+  const organize: MenuEntry[] = []
+  const danger: MenuEntry[] = []
+  const add = (list: MenuEntry[], key: string, label: string, isDanger = false) =>
+    list.push({ key, label, icon: MENU_ICONS[key], danger: isDanger })
+
+  if (row.is_dir) add(browse, 'open', '打开')
   else {
-    add('preview', '预览')
-    if (!row.link && row.size <= MAX_EDIT) add('edit', '编辑')
-    if (!row.link) add('download', '下载')
+    add(browse, 'preview', '预览')
+    if (!row.link && row.size <= MAX_EDIT) add(browse, 'edit', '编辑')
+    if (!row.link) add(browse, 'download', '下载')
   }
-  add('copy', '复制')
-  add('cut', '剪切')
-  add('rename', '重命名')
-  if (isArchive(row.name)) add('unzip', '解压')
-  add('zip', '压缩为 .zip')
-  add('targz', '压缩为 .tar.gz')
-  add('props', '属性与权限')
-  add('del', '删除', true)
-  return list
+  add(organize, 'copy', '复制')
+  add(organize, 'cut', '剪切')
+  add(organize, 'rename', '重命名')
+  if (isArchive(row.name)) add(organize, 'unzip', '解压')
+  add(organize, 'zip', '压缩为 .zip')
+  add(organize, 'targz', '压缩为 .tar.gz')
+  add(organize, 'props', '属性与权限')
+  add(danger, 'del', '删除', true)
+
+  return [
+    { label: '打开', items: browse },
+    { label: '整理', items: organize },
+    { label: '危险操作', items: danger }
+  ]
 })
 
 function openRowMenu(e: MouseEvent, row: any) {
   e.preventDefault()
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
-  menu.x = Math.max(8, Math.min(e.clientX, vw - 210))
-  menu.y = Math.max(8, Math.min(e.clientY, vh - 330))
   menu.row = row
+  menu.x = Math.max(8, Math.min(e.clientX, vw - 210))
+  menu.y = Math.max(8, Math.min(e.clientY, vh - 40))
   menu.open = true
+  // 渲染后按真实尺寸回夹，避免菜单被视口裁掉
+  nextTick(() => {
+    const el = menuEl.value
+    if (!el) return
+    const h = el.offsetHeight
+    const w = el.offsetWidth
+    if (menu.y + h > vh - 8) menu.y = Math.max(8, vh - h - 8)
+    if (menu.x + w > vw - 8) menu.x = Math.max(8, vw - w - 8)
+  })
 }
 function closeMenu() {
   menu.open = false
@@ -983,13 +1206,8 @@ function runMenu(key: string) {
 }
 
 /* ---------- 上传 ---------- */
-function pickFiles() {
-  fileEl.value?.click()
-}
-function onPick(e: Event) {
-  const el = e.target as HTMLInputElement
-  const files = el.files ? Array.from(el.files) : []
-  el.value = ''
+function onUploadSelect(picked: File | File[]) {
+  const files = Array.isArray(picked) ? picked : [picked]
   if (files.length) uploadFiles(files)
 }
 function onDrop(e: DragEvent) {
@@ -1001,6 +1219,22 @@ function onDrop(e: DragEvent) {
 function percent(t: any) {
   if (!t.size) return t.status === 'done' ? 100 : 0
   return Math.min(100, Math.round((t.loaded / t.size) * 100))
+}
+
+function uploadLabel(t: any) {
+  if (t.status === 'done') return '完成'
+  if (t.status === 'error') return t.error || '上传失败'
+  return percent(t) + '%'
+}
+function uploadPillTone(t: any): 'ok' | 'danger' | 'info' {
+  if (t.status === 'done') return 'ok'
+  if (t.status === 'error') return 'danger'
+  return 'info'
+}
+function uploadBarTone(t: any): 'ok' | 'danger' | 'primary' {
+  if (t.status === 'done') return 'ok'
+  if (t.status === 'error') return 'danger'
+  return 'primary'
 }
 
 async function uploadFiles(files: File[]) {
@@ -1067,6 +1301,8 @@ onMounted(() => {
   if (hasDom) {
     document.addEventListener('click', closeMenu)
     document.addEventListener('scroll', closeMenu, true)
+    editorW.value = clampEditorW(editorW.value || defaultEditorW())
+    window.addEventListener('resize', onWinResize)
   }
 })
 
@@ -1076,345 +1312,351 @@ onBeforeUnmount(() => {
   if (hasDom) {
     document.removeEventListener('click', closeMenu)
     document.removeEventListener('scroll', closeMenu, true)
+    window.removeEventListener('resize', onWinResize)
   }
 })
 </script>
 
 <style scoped>
-.fx {
-  --fx-radius: 10px;
-  --fx-row-h: 38px;
-  display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-}
+.fx { min-width: 0; }
 
-/* ---------- 左栏目录树 ---------- */
-.fx-side {
-  position: sticky;
-  top: 16px;
-  display: flex;
-  flex-direction: column;
-  max-height: calc(100dvh - 150px);
-  border: 1px solid var(--wm-line);
-  border-radius: var(--fx-radius);
-  background: var(--wm-surface-2);
-  box-shadow: var(--wm-shadow-1);
-  overflow: hidden;
+.fx-sep {
+  width: 1px;
+  height: 18px;
+  flex: 0 0 1px;
+  background: var(--ui-line);
 }
-.fx-side__head {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 10px 10px 14px;
-  border-bottom: 1px solid var(--wm-line);
-  background: var(--wm-surface);
-}
-.fx-side__title { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: var(--wm-ink); }
-.fx-side__title .anticon { color: var(--wm-p-amber); }
-.fx-side__body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0; }
-.fx-side__foot { padding: 8px 10px; border-top: 1px solid var(--wm-line); background: var(--wm-surface); display: flex; }
-.fx-side__foot .fx-btn { flex: 1; justify-content: center; }
-
-/* ---------- 右栏 ---------- */
-.fx-main {
-  display: flex; flex-direction: column; min-width: 0;
-  border: 1px solid var(--wm-line);
-  border-radius: var(--fx-radius);
-  background: var(--wm-surface);
-  box-shadow: var(--wm-shadow-1);
-  overflow: hidden;
-}
-
-.fx-bar {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--wm-line);
-  background: linear-gradient(180deg, var(--wm-surface), var(--wm-surface-2));
-}
-.fx-bar__nav { display: flex; align-items: center; gap: 2px; }
-.fx-bar__right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.fx-search { width: 190px; }
-.fx-search :deep(.ant-input-affix-wrapper) { border-radius: 6px; }
-
-.fx-addr {
-  display: flex; align-items: center; gap: 2px; flex: 1; min-width: 200px;
-  padding: 3px 6px; overflow-x: auto;
-  border: 1px solid var(--wm-line); border-radius: 7px;
-  background: var(--wm-surface);
-  cursor: text;
-  transition: border-color var(--wm-dur-fast), box-shadow var(--wm-dur-fast);
-}
-.fx-addr:hover { border-color: var(--wm-line-strong); }
-.fx-addr:focus-within { border-color: var(--wm-primary); box-shadow: 0 0 0 3px var(--wm-primary-ring); }
-.fx-addr__root, .fx-addr__edit {
-  display: inline-grid; place-items: center; width: 24px; height: 24px; flex: 0 0 24px;
-  padding: 0; border: 0; border-radius: 5px; background: transparent; cursor: pointer;
-  color: var(--wm-ink-3); font-size: 13px;
-}
-.fx-addr__root { color: var(--wm-p-amber); }
-.fx-addr__root:hover, .fx-addr__edit:hover { background: var(--wm-surface-3); }
-.fx-addr__sep { color: var(--wm-ink-3); font-family: var(--wm-font-mono); font-size: 12px; }
-.fx-addr__seg {
-  flex: 0 0 auto; max-width: 200px; padding: 3px 6px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  border: 0; border-radius: 5px; background: transparent; cursor: pointer;
-  color: var(--wm-ink-2); font-size: 12.5px;
-}
-.fx-addr__seg:hover { color: var(--wm-primary); background: var(--wm-primary-soft); }
-.fx-addr__seg.is-last { color: var(--wm-ink); font-weight: 600; }
-.fx-addr :deep(.ant-input) { min-width: 160px; flex: 1; font-family: var(--wm-font-mono); font-size: 12px; }
-
-.fx-seg { display: inline-flex; border: 1px solid var(--wm-line); border-radius: 6px; overflow: hidden; }
-.fx-seg button {
-  display: grid; place-items: center; width: 28px; height: 26px;
-  border: 0; background: var(--wm-surface); color: var(--wm-ink-3); cursor: pointer; font-size: 13px;
-}
-.fx-seg button + button { border-left: 1px solid var(--wm-line); }
-.fx-seg button:hover { color: var(--wm-ink); background: var(--wm-surface-2); }
-.fx-seg button.is-on { background: var(--wm-primary-soft); color: var(--wm-primary); }
-
-.fx-tools {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 9px 12px; border-bottom: 1px solid var(--wm-line);
-}
-.fx-tools__group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.fx-tools__end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.fx-tools__sel { font-size: 12px; color: var(--wm-primary); font-weight: 500; }
+.fx-caret { font-size: 9px; opacity: 0.7; }
 .fx-only-mobile { display: none; }
 
-.fx-btn {
-  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px;
-  border: 1px solid var(--wm-line-strong); border-radius: 6px;
-  background: var(--wm-surface); color: var(--wm-ink-2);
-  font-size: 12.5px; cursor: pointer; white-space: nowrap;
-  transition: background var(--wm-dur-fast), border-color var(--wm-dur-fast), color var(--wm-dur-fast);
+/* ---------- 地址栏 ---------- */
+.fx-addr {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 200px;
+  min-height: var(--ui-control-h-sm);
+  padding: 0 4px;
+  overflow-x: auto;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-r-sm);
+  background: var(--ui-panel);
+  cursor: text;
+  transition: border-color var(--ui-dur) var(--ui-ease), box-shadow var(--ui-dur) var(--ui-ease);
 }
-.fx-btn:hover:not(:disabled) { border-color: var(--wm-primary-line); color: var(--wm-primary); background: var(--wm-primary-soft); }
-.fx-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.fx-btn--primary { background: var(--wm-primary); border-color: var(--wm-primary); color: #fff; }
-.fx-btn--primary:hover:not(:disabled) { background: var(--wm-primary-hover); border-color: var(--wm-primary-hover); color: #fff; }
-.fx-btn--ghost { border-color: transparent; background: transparent; }
-.fx-btn--danger { color: var(--wm-danger); }
-.fx-btn--danger:hover:not(:disabled) { border-color: var(--wm-danger); background: var(--wm-danger-soft); color: var(--wm-danger); }
-.fx-caret { font-size: 9px; opacity: 0.7; }
+.fx-addr:hover { border-color: var(--ui-ink-4); }
+.fx-addr:focus-within { border-color: var(--ui-primary); box-shadow: 0 0 0 3px var(--ui-primary-ring); }
 
-.fx-ibtn {
-  display: grid; place-items: center; width: 26px; height: 26px;
-  border: 1px solid transparent; border-radius: 6px;
-  background: transparent; color: var(--wm-ink-2); cursor: pointer; font-size: 13px;
-  transition: background var(--wm-dur-fast), color var(--wm-dur-fast);
+.fx-addr__btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-r-xs);
+  background: transparent;
+  color: var(--ui-ink-3);
+  font-size: 13px;
+  cursor: pointer;
 }
-.fx-ibtn:hover:not(:disabled) { background: var(--wm-surface-3); color: var(--wm-ink); }
-.fx-ibtn:disabled { opacity: 0.35; cursor: not-allowed; }
+.fx-addr__btn:hover { background: var(--ui-sunken); color: var(--ui-ink); }
+.fx-addr__btn--end { margin-left: auto; }
 
-.fx-link {
-  border: 0; background: transparent; padding: 2px 6px; border-radius: 4px;
-  color: var(--wm-accent); font-size: 12px; cursor: pointer;
+.fx-addr__sep {
+  flex: 0 0 auto;
+  color: var(--ui-ink-4);
+  font-family: var(--ui-mono);
+  font-size: var(--ui-fs-12);
 }
-.fx-link:hover { background: var(--wm-primary-soft); text-decoration: underline; }
+.fx-addr__seg {
+  flex: 0 0 auto;
+  max-width: 200px;
+  padding: 2px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  border-radius: var(--ui-r-xs);
+  background: transparent;
+  color: var(--ui-ink-2);
+  font-size: var(--ui-fs-12);
+  cursor: pointer;
+}
+.fx-addr__seg:hover { color: var(--ui-primary); background: var(--ui-primary-soft); }
+.fx-addr__seg.is-last { color: var(--ui-ink); font-weight: 600; }
+.fx-addr__input { flex: 1 1 auto; min-width: 160px; font-family: var(--ui-mono); }
+
+.fx-filter { width: 190px; }
+
+/* ---------- 主体分栏 ---------- */
+.fx-split {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: var(--ui-s4);
+  align-items: start;
+  min-width: 0;
+}
+
+.fx-side {
+  position: sticky;
+  top: var(--ui-s4);
+  max-height: calc(100dvh - 140px);
+  overflow: hidden;
+}
+.fx-side .ui-panel__head { flex-direction: row; align-items: center; }
+.fx-side__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--ui-s1) 0;
+}
+
+.fx-main { min-width: 0; }
 
 /* ---------- 列表 ---------- */
-.fx-body { position: relative; min-height: 220px; max-height: calc(100dvh - 320px); overflow: auto; }
-.fx-body.is-drop { outline: 2px dashed var(--wm-primary); outline-offset: -6px; }
-.fx-mask {
-  position: absolute; inset: 0; z-index: 5; display: grid; place-items: center;
-  background: color-mix(in srgb, var(--wm-surface) 70%, transparent);
+.fx-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 240px;
+  max-height: calc(100dvh - 320px);
+  overflow: auto;
 }
-.fx-spin {
-  width: 22px; height: 22px; border-radius: 50%;
-  border: 2px solid var(--wm-primary); border-right-color: transparent; animation: fx-spin .7s linear infinite;
-}
-@keyframes fx-spin { to { transform: rotate(360deg); } }
 .fx-drop {
-  position: absolute; inset: 12px; z-index: 6; display: grid; place-items: center;
-  border-radius: var(--fx-radius); background: color-mix(in srgb, var(--wm-primary-soft) 88%, transparent);
-  color: var(--wm-primary); font-size: 14px; font-weight: 600; pointer-events: none;
+  position: absolute;
+  inset: var(--ui-s3);
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 6px;
+  border: 1px dashed var(--ui-primary);
+  border-radius: var(--ui-r-md);
+  background: color-mix(in srgb, var(--ui-primary-soft) 88%, transparent);
+  color: var(--ui-primary);
+  font-size: var(--ui-fs-13);
+  font-weight: 600;
+  pointer-events: none;
 }
 
-.fx-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.fx-table thead th {
-  position: sticky; top: 0; z-index: 2;
-  padding: 8px 10px; text-align: left; white-space: nowrap;
-  background: var(--wm-surface-2); border-bottom: 1px solid var(--wm-line);
-  color: var(--wm-ink-3); font-size: 12px; font-weight: 600; cursor: default;
+.fx-table thead th { position: sticky; top: 0; z-index: 2; }
+.fx-table th.is-sortable { padding: 0; }
+.fx-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 8px var(--ui-s3);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
 }
-.fx-table thead th.fx-table__name,
-.fx-table thead th.fx-table__num { cursor: pointer; }
-.fx-table thead th.fx-table__name:hover,
-.fx-table thead th.fx-table__num:hover { color: var(--wm-primary); }
-.fx-table tbody td { padding: 0 10px; height: var(--fx-row-h); border-bottom: 1px solid var(--wm-line); vertical-align: middle; }
-.fx-table tbody tr { cursor: pointer; transition: background var(--wm-dur-fast); }
-.fx-table tbody tr:hover { background: color-mix(in srgb, var(--wm-primary) 5%, transparent); }
-.fx-table tbody tr.is-selected { background: var(--wm-primary-soft); box-shadow: inset 2px 0 0 var(--wm-primary); }
+.fx-sort--end { justify-content: flex-end; }
+.fx-sort:hover { color: var(--ui-ink); }
+.fx-sort.is-active { color: var(--ui-primary); }
+.fx-sort__ico { font-size: 10px; color: var(--ui-ink-4); }
+.fx-sort.is-active .fx-sort__ico { color: var(--ui-primary); }
+
+.fx-table tbody tr { cursor: pointer; }
+.fx-body .fx-table tbody tr.is-selected td { background: var(--ui-primary-soft); }
+.fx-body .fx-table tbody tr.is-selected td:first-child { box-shadow: inset 2px 0 0 var(--ui-primary); }
+
 .fx-table__check { width: 34px; text-align: center; }
-.fx-table__name { min-width: 240px; }
-.fx-table__num { width: 130px; text-align: right; white-space: nowrap; }
-.fx-table__mode { width: 110px; white-space: nowrap; }
-.fx-table__owner { width: 90px; }
-.fx-table__ops { width: 110px; text-align: right; white-space: nowrap; }
-.fx-table td.fx-table__num { color: var(--wm-ink-2); font-size: 12px; }
-.fx-table td.fx-table__mode, .fx-table td.fx-table__owner { color: var(--wm-ink-2); font-size: 12px; }
-.fx-sort { margin-left: 3px; font-size: 10px; opacity: 0.35; }
-.fx-sort.is-on { opacity: 1; color: var(--wm-primary); }
+.fx-table__name { min-width: 260px; }
+.fx-table td.is-num, .fx-table td.fx-dim { color: var(--ui-ink-2); font-size: var(--ui-fs-12); }
 
 .fx-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .fx-name__btn {
-  min-width: 0; padding: 2px 4px; border: 0; border-radius: 4px; background: transparent;
-  color: var(--wm-ink); font-size: 13px; text-align: left; cursor: pointer;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--ui-r-xs);
+  background: transparent;
+  color: var(--ui-ink);
+  font-size: var(--ui-fs-13);
+  text-align: left;
+  cursor: pointer;
 }
-.fx-name__btn:hover { color: var(--wm-primary); }
-.fx-tag {
-  flex: 0 0 auto; padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 16px;
-  background: var(--wm-p-cyan-soft); color: var(--wm-p-cyan);
-}
+.fx-name__btn:hover { color: var(--ui-primary); }
 
-.fx-check {
-  display: inline-grid; place-items: center; width: 16px; height: 16px; padding: 0;
-  border: 1px solid var(--wm-line-strong); border-radius: 4px;
-  background: var(--wm-surface); color: #fff; font-size: 10px; cursor: pointer;
-  transition: background var(--wm-dur-fast), border-color var(--wm-dur-fast);
-}
-.fx-check:hover { border-color: var(--wm-primary); }
-.fx-check.is-on { background: var(--wm-primary); border-color: var(--wm-primary); }
-.fx-check.is-half { border-color: var(--wm-primary); background: linear-gradient(90deg, var(--wm-primary) 50%, var(--wm-surface) 50%); }
+.fx-ops { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
 
+/* ---------- 图标视图 ---------- */
 .fx-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
-  gap: 10px; padding: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: var(--ui-s2);
+  padding: var(--ui-s3);
 }
 .fx-tile {
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 14px 8px 10px; border: 1px solid transparent; border-radius: 8px;
-  background: var(--wm-surface-2); cursor: pointer;
-  transition: background var(--wm-dur-fast), border-color var(--wm-dur-fast), transform var(--wm-dur-fast);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: var(--ui-s3) var(--ui-s2);
+  border: 1px solid transparent;
+  border-radius: var(--ui-r-md);
+  background: var(--ui-raised);
+  color: var(--ui-ink);
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--ui-dur) var(--ui-ease), border-color var(--ui-dur) var(--ui-ease);
 }
-.fx-tile:hover { background: var(--wm-surface-3); border-color: var(--wm-line-strong); transform: translateY(-1px); }
-.fx-tile.is-selected { background: var(--wm-primary-soft); border-color: var(--wm-primary-line); }
+.fx-tile:hover { background: var(--ui-sunken); border-color: var(--ui-line-strong); }
+.fx-tile.is-selected { background: var(--ui-primary-soft); border-color: var(--ui-primary-line); }
 .fx-tile__name {
-  max-width: 100%; font-size: 12.5px; text-align: center; line-height: 1.4;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+  max-width: 100%;
+  font-size: var(--ui-fs-12);
+  text-align: center;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
-.fx-tile__meta { font-size: 11px; color: var(--wm-ink-3); }
+.fx-tile__meta { font-size: var(--ui-fs-11); color: var(--ui-ink-3); }
 
-.fx-empty {
-  display: flex; flex-direction: column; align-items: center; gap: 4px;
-  padding: 56px 16px; color: var(--wm-ink-3); font-size: 12px; text-align: center;
-}
-.fx-empty p { margin: 0; font-size: 14px; font-weight: 500; color: var(--wm-ink); }
-.fx-empty__ico { font-size: 30px; margin-bottom: 8px; opacity: 0.6; }
-.fx-empty__actions { margin-top: 12px; display: flex; gap: 8px; }
+.fx-empty { padding: var(--ui-s6) var(--ui-s4); }
 
-.fx-status {
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-  padding: 7px 12px; border-top: 1px solid var(--wm-line);
-  background: var(--wm-surface-2); color: var(--wm-ink-3); font-size: 12px;
-}
-.fx-status__path {
-  margin-left: auto; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-family: var(--wm-font-mono); font-size: 11px;
-}
+.fx-status { font-size: var(--ui-fs-12); color: var(--ui-ink-3); }
+.fx-status__path { max-width: 50%; font-size: var(--ui-fs-11); }
 
 /* ---------- 行菜单 ---------- */
-.fx-menu {
-  position: fixed; z-index: 1000; min-width: 180px; padding: 4px;
-  border: 1px solid var(--wm-line); border-radius: 8px;
-  background: var(--wm-surface); box-shadow: var(--wm-shadow-3);
-}
-.fx-menu__item {
-  display: flex; align-items: center; gap: 8px; width: 100%;
-  padding: 6px 10px; border: 0; border-radius: 5px; background: transparent;
-  color: var(--wm-ink-2); font-size: 12.5px; text-align: left; cursor: pointer;
-}
-.fx-menu__item:hover { background: var(--wm-primary-soft); color: var(--wm-primary); }
-.fx-menu__item.is-danger { color: var(--wm-danger); }
-.fx-menu__item.is-danger:hover { background: var(--wm-danger-soft); color: var(--wm-danger); }
+.fx-menu { max-height: calc(100dvh - 16px); overflow: auto; }
 
 /* ---------- 上传队列 ---------- */
 .fx-uploads {
-  position: fixed; right: 20px; bottom: 20px; z-index: 900; width: 300px;
-  border: 1px solid var(--wm-line); border-radius: 8px; background: var(--wm-surface);
-  box-shadow: var(--wm-shadow-3); overflow: hidden;
+  position: fixed;
+  right: var(--ui-s5);
+  bottom: var(--ui-s5);
+  z-index: 900;
+  width: 320px;
+  box-shadow: 0 18px 48px rgba(9, 13, 20, 0.28);
 }
-.fx-uploads__head {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 8px 10px; border-bottom: 1px solid var(--wm-line);
-  background: var(--wm-surface-2); font-size: 12px; font-weight: 600;
+.fx-uploads .ui-panel__head { flex-direction: row; align-items: center; }
+.fx-uploads__body { max-height: 46vh; overflow-y: auto; }
+.fx-uploads__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  align-items: center;
+  padding: var(--ui-s2) var(--ui-s4);
 }
-.fx-uploads__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; padding: 8px 10px; }
-.fx-uploads__row + .fx-uploads__row { border-top: 1px solid var(--wm-line); }
-.fx-uploads__name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fx-uploads__state { font-size: 11px; color: var(--wm-ink-3); white-space: nowrap; }
-.fx-uploads__state.is-done { color: var(--wm-success); }
-.fx-uploads__state.is-error { color: var(--wm-danger); }
-.fx-uploads__bar { grid-column: 1 / -1; height: 3px; border-radius: 999px; background: var(--wm-surface-3); overflow: hidden; }
-.fx-uploads__bar > i { display: block; height: 100%; background: var(--wm-primary); transition: width 160ms linear; }
-.fx-uploads__state.is-done ~ .fx-uploads__bar > i { background: var(--wm-success); }
-.fx-uploads__state.is-error ~ .fx-uploads__bar > i { background: var(--wm-danger); }
+.fx-uploads__row + .fx-uploads__row { border-top: 1px solid var(--ui-line); }
+.fx-uploads__name { font-size: var(--ui-fs-12); }
+.fx-uploads__bar { grid-column: 1 / -1; }
 
 /* ---------- 预览 / 属性 ---------- */
 .fx-preview { min-height: 200px; max-height: 62vh; overflow: auto; }
-.fx-preview__hint { padding: 40px 16px; text-align: center; color: var(--wm-ink-3); font-size: 13px; }
-.fx-preview__hint.is-error { color: var(--wm-danger); }
-.fx-preview__img { display: block; max-width: 100%; margin: 0 auto; border-radius: 6px; }
-.fx-preview__text {
-  margin: 0; padding: 12px 14px; border-radius: 6px; background: var(--wm-code-bg); color: #d9deeb;
-  font-size: 12px; line-height: 1.7; white-space: pre-wrap; word-break: break-all;
+.fx-preview__hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ui-s2);
+  padding: 40px var(--ui-s4);
+  color: var(--ui-ink-3);
+  font-size: var(--ui-fs-13);
 }
-.fx-preview__foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-
-.fx-props { display: flex; flex-direction: column; }
-.fx-props__row {
-  display: flex; align-items: center; gap: 16px; padding: 10px 2px;
-  border-bottom: 1px solid var(--wm-line); font-size: 13px;
-}
-.fx-props__row > span { width: 72px; flex: 0 0 72px; color: var(--wm-ink-3); font-size: 12px; }
-.fx-props__row > b { min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fx-props__mode { display: inline-flex; align-items: center; gap: 8px; }
-.fx-props__raw { font-size: 11px; color: var(--wm-ink-3); }
-.fx-props__foot { display: flex; justify-content: flex-end; padding-top: 14px; }
+.fx-preview__img { display: block; max-width: 100%; margin: 0 auto; border-radius: var(--ui-r-sm); }
+.fx-mode-input { width: 120px; }
 
 /* ---------- 全盘搜索 ---------- */
-.fx-gs { display: flex; flex-direction: column; gap: 10px; }
-.fx-gs__bar { display: flex; align-items: center; gap: 10px; }
-.fx-gs__bar :deep(.ant-input-affix-wrapper) { flex: 1 1 auto; }
-.fx-gs__bar :deep(.ant-checkbox-wrapper) { flex: 0 0 auto; white-space: nowrap; }
-.fx-gs__info { font-size: 12px; color: var(--wm-ink-3); }
-.fx-gs__hint { padding: 22px 0; text-align: center; font-size: 13px; color: var(--wm-ink-3); }
-.fx-gs__list { max-height: 52vh; overflow: auto; border: 1px solid var(--wm-line); border-radius: 6px; }
-.fx-gs__item {
-  display: flex; align-items: center; gap: 10px; padding: 7px 12px;
-  border-bottom: 1px solid var(--wm-line); font-size: 13px;
+.fx-gs { display: flex; flex-direction: column; gap: var(--ui-s3); min-width: 0; }
+.fx-gs__hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ui-s2);
+  padding: var(--ui-s5) 0;
+  color: var(--ui-ink-3);
+  font-size: var(--ui-fs-13);
 }
-.fx-gs__item:last-child { border-bottom: 0; }
-.fx-gs__item:hover { background: var(--wm-surface-3); }
-.fx-gs__item .fx-link { flex: 0 0 auto; white-space: nowrap; }
-.fx-gs__meta { flex: 1 1 auto; min-width: 0; }
-.fx-gs__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fx-gs__path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--wm-ink-3); }
-.fx-gs__num { flex: 0 0 auto; font-size: 12px; color: var(--wm-ink-3); }
+.fx-gs__name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fx-gs__path { display: block; max-width: 100%; font-size: var(--ui-fs-12); color: var(--ui-ink-3); }
 
-/* ---------- 全屏编辑器 ---------- */
-.fx-editor { position: fixed; inset: 0; z-index: 1200; display: flex; flex-direction: column; }
+/* ---------- 停靠编辑器 ---------- */
+.fx-editor {
+  position: sticky;
+  top: var(--ui-s4);
+  min-width: 0;
+  height: calc(100dvh - 140px);
+  overflow: hidden;
+}
 .fx-editor > * { flex: 1 1 auto; min-height: 0; }
+.fx-editor__grip {
+  position: absolute;
+  left: calc(var(--ui-s4) / -2);
+  top: 0;
+  bottom: 0;
+  width: var(--ui-s4);
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+}
+.fx-editor__grip::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 36px;
+  margin: -18px 0 0 -1px;
+  border-radius: 1px;
+  background: var(--ui-line-strong);
+  opacity: 0;
+  transition: opacity var(--ui-dur) var(--ui-ease);
+}
+.fx-editor__grip:hover::after,
+.fx-editor__grip:active::after { opacity: 1; }
+
+.fx-split.is-editor-open { grid-template-columns: 248px minmax(0, 1fr) var(--fx-editor-w, 480px); }
+.fx-split.is-editor-max { grid-template-columns: minmax(0, 1fr); }
+.fx-split.is-editor-max > .fx-side,
+.fx-split.is-editor-max > .fx-main { display: none; }
 
 /* ---------- 响应式 ---------- */
+@media (min-width: 981px) and (max-width: 1240px) {
+  /* 三栏太挤时收起目录树，编辑器与列表并排 */
+  .fx-split.is-editor-open { grid-template-columns: minmax(0, 1fr) var(--fx-editor-w, 480px); }
+  .fx-split.is-editor-open > .fx-side { display: none; }
+}
 @media (max-width: 980px) {
-  .fx { grid-template-columns: minmax(0, 1fr); }
+  .fx-split,
+  .fx-split.is-editor-open,
+  .fx-split.is-editor-max { grid-template-columns: minmax(0, 1fr); }
+  .fx-split.is-editor-open > .fx-main { display: none; }
+  /* 窄屏：编辑器独占内容区，扣掉页面头部、工具栏与底部导航后一屏放下 */
+  .fx-editor { height: calc(100dvh - 340px); min-height: 360px; }
+  .fx-editor__grip { display: none; }
   .fx-side {
-    position: fixed; inset: 0 auto 0 0; z-index: 60; width: 268px; max-height: none;
-    border-radius: 0; box-shadow: var(--wm-shadow-3);
-    transform: translateX(-104%); transition: transform 200ms var(--wm-ease);
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 60;
+    width: 268px;
+    max-height: none;
+    border-radius: 0;
+    box-shadow: 0 18px 48px rgba(9, 13, 20, 0.32);
+    transform: translateX(-104%);
+    transition: transform 200ms var(--ui-ease);
   }
   .fx-side.is-open { transform: none; }
   .fx-only-mobile { display: inline-flex; }
-  .fx-bar__right { width: 100%; margin-left: 0; }
-  .fx-search { flex: 1; width: auto; }
+  .fx-filter { flex: 1 1 auto; width: auto; }
   .fx-body { max-height: none; }
 }
 @media (max-width: 640px) {
-  .fx-table__mode, .fx-table__owner, .fx-table__num { display: none; }
+  .fx-table th:nth-child(4),
+  .fx-table td:nth-child(4),
+  .fx-table th:nth-child(5),
+  .fx-table td:nth-child(5),
+  .fx-table th:nth-child(6),
+  .fx-table td:nth-child(6) { display: none; }
   .fx-table__name { min-width: 0; }
-  .fx-uploads { left: 12px; right: 12px; width: auto; }
+  .fx-uploads { left: var(--ui-s3); right: var(--ui-s3); width: auto; }
 }
 </style>

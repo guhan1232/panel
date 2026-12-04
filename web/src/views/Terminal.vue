@@ -1,135 +1,295 @@
 <template>
-  <div class="wm-page term-page">
-    <!-- 主机收藏栏 -->
-    <WmSectionCard title="SSH 主机" description="云端收藏的主机凭据（AES 加密存储），点击即开新标签连接；支持上/下移排序" marker dense>
+  <div class="ui-page">
+    <UiPageHeader
+      title="Web 终端"
+      description="多标签同时管理多台服务器；会话经登录态鉴权，全部操作审计。"
+    >
       <template #actions>
-        <a-button size="small" @click="openQuick">快速连接</a-button>
-        <a-button size="small" type="primary" @click="openAddHost">新增主机</a-button>
+        <UiButton size="sm" :icon="LinkOutlined" @click="openQuick">快速连接</UiButton>
+        <UiButton size="sm" type="primary" :icon="PlusOutlined" @click="openAddHost">新增主机</UiButton>
       </template>
-      <div class="host-list">
-        <!-- 本机：面板所在服务器，本地 Shell 无需凭据 -->
-        <div class="host-item host-item--local">
-          <div class="host-main" @click="openLocalTab">
-            <span class="host-name">本机（面板所在服务器）</span>
-            <WmStatusPill label="本地 Shell" tone="success" :dot="false" />
-          </div>
-        </div>
-        <div v-for="(h, i) in hosts" :key="h.id" class="host-item">
-          <div class="host-main" @click="openHostTab(h)">
-            <span class="host-name">{{ h.name || h.host }}</span>
-            <span class="host-meta wm-mono">{{ h.username }}@{{ h.host }}:{{ h.port }}</span>
-            <WmStatusPill :label="h.auth_type === 'key' ? '私钥' : '密码'" tone="info" :dot="false" />
-          </div>
-          <div class="host-ops">
-            <a-button size="small" type="text" :disabled="i === 0" @click.stop="moveHost(i, -1)" title="上移">↑</a-button>
-            <a-button size="small" type="text" :disabled="i === hosts.length - 1" @click.stop="moveHost(i, 1)" title="下移">↓</a-button>
-            <a-button size="small" type="text" @click.stop="openEditHost(h)">编辑</a-button>
-            <a-button size="small" type="text" danger @click.stop="removeHost(h)">删除</a-button>
-          </div>
-        </div>
-        <WmEmptyState v-if="!hosts.length" title="还没有收藏主机" description="点击「新增主机」收藏常用 SSH；「快速连接」可不保存临时使用；本机 Shell 始终可用" />
-      </div>
-    </WmSectionCard>
+    </UiPageHeader>
+
+    <!-- 主机收藏栏：本机 Shell 恒在第一行 -->
+    <UiPanel title="SSH 主机" :description="hostDesc" :icon="CloudServerOutlined" flush>
+      <UiTable :data="hostRows">
+        <UiColumn label="主机" min-width="260">
+          <template #default="{ row }">
+            <div class="ui-col ui-col--tight">
+              <button
+                type="button"
+                class="host-open"
+                @click="row.__local ? openLocalTab() : openHostTab(row)"
+              >
+                {{ row.name || row.host }}
+              </button>
+              <span v-if="row.__local" class="ui-hint">面板所在服务器 · 本地 PTY，无需 SSH 凭据</span>
+              <span v-else class="ui-mono ui-hint">{{ row.username }}@{{ row.host }}:{{ row.port }}</span>
+            </div>
+          </template>
+        </UiColumn>
+        <UiColumn label="认证" width="130">
+          <template #default="{ row }">
+            <UiStatusPill
+              v-if="row.__local"
+              label="本地 Shell"
+              tone="ok"
+              :dot="false"
+            />
+            <UiStatusPill
+              v-else
+              :label="row.auth_type === 'key' ? '私钥' : '密码'"
+              tone="info"
+              :dot="false"
+            />
+          </template>
+        </UiColumn>
+        <UiColumn label="排序" width="96">
+          <template #default="{ row }">
+            <div v-if="!row.__local" class="ui-row ui-row--tight">
+              <UiButton
+                size="sm"
+                type="ghost"
+                :icon="UpOutlined"
+                :disabled="hostIndex(row) <= 0"
+                title="上移"
+                aria-label="上移"
+                @click="moveHost(hostIndex(row), -1)"
+              />
+              <UiButton
+                size="sm"
+                type="ghost"
+                :icon="DownOutlined"
+                :disabled="hostIndex(row) >= hosts.length - 1"
+                title="下移"
+                aria-label="下移"
+                @click="moveHost(hostIndex(row), 1)"
+              />
+            </div>
+            <span v-else class="ui-hint">—</span>
+          </template>
+        </UiColumn>
+        <UiColumn label="操作" width="200" align="right">
+          <template #default="{ row }">
+            <div class="ui-row ui-row--tight ui-row--end">
+              <UiButton
+                size="sm"
+                type="text"
+                @click="row.__local ? openLocalTab() : openHostTab(row)"
+              >
+                连接
+              </UiButton>
+              <template v-if="!row.__local">
+                <UiButton size="sm" type="text" @click="openEditHost(row)">编辑</UiButton>
+                <UiButton size="sm" type="danger-ghost" @click="removeHost(row)">删除</UiButton>
+              </template>
+            </div>
+          </template>
+        </UiColumn>
+      </UiTable>
+      <p v-if="!hosts.length" class="ui-hint host-empty">
+        还没有收藏主机：点「新增主机」收藏常用 SSH；「快速连接」可不保存临时使用；本机 Shell 始终可用。
+      </p>
+    </UiPanel>
 
     <!-- 终端多标签 -->
-    <WmSectionCard title="Web 终端" description="多标签同时管理多台服务器；会话经登录态鉴权，操作全部审计" marker :dense="false">
+    <UiPanel title="终端会话" :description="sessionDesc" :icon="Monitor">
       <template #actions>
-        <a-space :size="6" wrap>
-          <a-select v-model:value="themeName" size="small" style="width: 110px" :options="themeOptions" @change="applyTheme" />
-          <a-button size="small" @click="copySel" title="Ctrl+Shift+C">复制</a-button>
-          <a-button size="small" @click="pasteClip" title="Ctrl+Shift+V / 右键">粘贴</a-button>
-          <a-button size="small" @click="clearTerm">清屏</a-button>
-          <a-button size="small" @click="fontDown">A-</a-button>
-          <a-button size="small" @click="fontUp">A+</a-button>
-        </a-space>
+        <UiSelect
+          v-model="themeName"
+          size="sm"
+          style="width: 116px"
+          :options="themeOptions"
+          aria-label="终端配色"
+          @change="applyTheme"
+        />
+        <UiButton size="sm" title="Ctrl+Shift+C" @click="copySel">复制</UiButton>
+        <UiButton size="sm" title="Ctrl+Shift+V / 右键" @click="pasteClip">粘贴</UiButton>
+        <UiButton size="sm" title="Ctrl+Shift+K" @click="clearTerm">清屏</UiButton>
+        <UiButton size="sm" aria-label="减小字号" @click="fontDown">A-</UiButton>
+        <UiChip mono>{{ fontSize }}px</UiChip>
+        <UiButton size="sm" aria-label="增大字号" @click="fontUp">A+</UiButton>
+        <UiButton size="sm" title="Ctrl+Shift+F" @click="toggleFullscreen">
+          {{ fullscreen ? '退出全屏' : '全屏' }}
+        </UiButton>
       </template>
 
       <!-- 标签条 -->
-      <div class="tabbar">
-        <div v-for="t in tabs" :key="t.id" class="tab" :class="{ active: t.id === activeId }" @click="activate(t.id)">
-          <span class="tab-dot" :class="'s-' + (statusMap[t.id] || t.status)"></span>
-          <span class="tab-title">{{ t.title }}</span>
-          <span class="tab-close" @click.stop="closeTab(t.id)">×</span>
+      <div class="ui-tabs__nav term-tabs" role="tablist">
+        <div
+          v-for="t in tabs"
+          :key="t.id"
+          class="ui-tab"
+          :class="{ 'is-active': t.id === activeId }"
+          role="tab"
+          tabindex="0"
+          :aria-selected="t.id === activeId"
+          @click="activate(t.id)"
+          @keydown.enter.prevent="activate(t.id)"
+        >
+          <i class="term-dot" :class="'s-' + (statusMap[t.id] || t.status)" />
+          <span class="ui-tab__label">{{ t.title }}</span>
+          <button
+            type="button"
+            class="term-tab__close"
+            :aria-label="`关闭 ${t.title}`"
+            @click.stop="closeTab(t.id)"
+          >
+            <Close />
+          </button>
         </div>
-        <div v-if="!tabs.length" class="tabbar-empty">没有打开的终端；点击上方主机或「快速连接」开始</div>
+        <span v-if="!tabs.length" class="ui-hint term-tabs__empty">没有打开的终端</span>
       </div>
 
       <!-- 终端区（所有标签 DOM 常驻，切标签时 display 切换保输出） -->
       <div class="term-area" :style="{ height: termHeight }">
-        <div v-for="t in tabs" :key="t.id" v-show="t.id === activeId" class="term-pane" :style="{ background: paneBg }" :ref="el => setPane(t.id, el)"></div>
+        <div
+          v-for="t in tabs"
+          :key="t.id"
+          v-show="t.id === activeId"
+          class="term-pane"
+          :style="{ background: paneBg }"
+          :ref="(el: any) => setPane(t.id, el)"
+        ></div>
         <div v-if="!tabs.length" class="term-empty">
-          <p>从上方选择主机连接，或使用「快速连接」</p>
-          <p class="wm-text-muted">支持多标签并行 · 选中即复制 · 右键粘贴 · Ctrl+Shift+F 全屏</p>
+          <UiEmpty
+            title="没有打开的终端"
+            description="从上方主机列表点「连接」，或使用「快速连接」临时连接；本机 Shell 始终可用。"
+          />
         </div>
       </div>
 
       <!-- 移动端/触屏快捷键条 -->
       <div class="keybar">
-        <button v-for="k in keyItems" :key="k.label" class="key-btn" :title="k.title" @click="k.run">{{ k.label }}</button>
-        <button class="key-btn key-btn--add" @click="openKeysModal" title="自定义快捷键条"><span class="wm-icon"><Setting /></span></button>
+        <button
+          v-for="k in keyItems"
+          :key="k.label"
+          class="ui-btn ui-btn--sm key-btn"
+          :title="k.title"
+          @click="k.run"
+        >
+          {{ k.label }}
+        </button>
+        <UiButton
+          size="sm"
+          class="key-btn"
+          :icon="Setting"
+          title="自定义快捷键条"
+          aria-label="自定义快捷键条"
+          @click="openKeysModal"
+        />
       </div>
-      <p class="term-tip">
+      <p class="ui-hint">
         选中自动复制 · 右键复制/粘贴 · Ctrl+Shift+C/V 复制粘贴 · Ctrl+Shift+F 全屏 · Ctrl+Shift+K 清屏 · 空闲 10 分钟提醒、15 分钟自动断开
       </p>
-    </WmSectionCard>
+    </UiPanel>
 
     <!-- 快速连接 / 主机编辑 抽屉 -->
-    <a-drawer v-model:open="dlgOpen" :title="dlgTitle" :width="680">
-      <a-form layout="vertical">
-        <div class="wm-form-sec">
-          <div class="wm-form-sec__title">连接信息</div>
-          <a-form-item label="类型">
-            <a-radio-group v-model:value="dlg.mode" :disabled="dlg.mode === 'edit'">
-              <a-radio value="quick">临时连接（不保存）</a-radio>
-              <a-radio value="new">保存为收藏</a-radio>
-              <a-radio v-if="dlg.mode === 'edit'" value="edit">编辑收藏</a-radio>
-            </a-radio-group>
-          </a-form-item>
-          <a-form-item v-if="dlg.mode !== 'quick'" label="备注名"><a-input v-model:value="dlg.name" placeholder="如：生产 Web" /></a-form-item>
-          <a-form-item label="主机"><a-input v-model:value="dlg.host" placeholder="IP 或域名" /></a-form-item>
-          <a-form-item label="端口"><a-input-number v-model:value="dlg.port" :min="1" :max="65535" style="width: 140px" /></a-form-item>
-          <a-form-item label="用户名" style="margin-bottom: 0"><a-input v-model:value="dlg.username" placeholder="root" /></a-form-item>
-        </div>
-        <div class="wm-form-sec">
-          <div class="wm-form-sec__title">认证</div>
-          <a-form-item label="认证方式">
-            <a-radio-group v-model:value="dlg.authType">
-              <a-radio value="password">密码</a-radio>
-              <a-radio value="key">私钥</a-radio>
-            </a-radio-group>
-          </a-form-item>
-          <a-form-item v-if="dlg.authType === 'password'" label="密码" style="margin-bottom: 0">
-            <a-input-password v-model:value="dlg.password" :placeholder="dlg.mode === 'edit' ? '留空表示不修改' : ''" />
-          </a-form-item>
+    <UiDrawer v-model:open="dlgOpen" :title="dlgTitle" :width="680">
+      <UiPanel title="连接信息" dense>
+        <UiForm layout="vertical">
+          <UiFormItem label="类型">
+            <UiRadioGroup v-model:value="dlg.mode" :disabled="dlg.mode === 'edit'">
+              <UiRadio value="quick">临时连接（不保存）</UiRadio>
+              <UiRadio value="new">保存为收藏</UiRadio>
+              <UiRadio v-if="dlg.mode === 'edit'" value="edit">编辑收藏</UiRadio>
+            </UiRadioGroup>
+          </UiFormItem>
+          <UiFormItem v-if="dlg.mode !== 'quick'" label="备注名">
+            <UiInput v-model="dlg.name" placeholder="如：生产 Web" />
+          </UiFormItem>
+          <UiFormItem label="主机" required>
+            <UiInput v-model="dlg.host" placeholder="IP 或域名" />
+          </UiFormItem>
+          <UiFormItem label="端口">
+            <div style="width: 168px">
+              <UiInputNumber v-model="dlg.port" :min="1" :max="65535" style="width: 100%" />
+            </div>
+          </UiFormItem>
+          <UiFormItem label="用户名" required>
+            <UiInput v-model="dlg.username" placeholder="root" />
+          </UiFormItem>
+        </UiForm>
+      </UiPanel>
+
+      <UiPanel title="认证" dense>
+        <UiForm layout="vertical">
+          <UiFormItem label="认证方式">
+            <UiRadioGroup v-model:value="dlg.authType">
+              <UiRadio value="password">密码</UiRadio>
+              <UiRadio value="key">私钥</UiRadio>
+            </UiRadioGroup>
+          </UiFormItem>
+          <UiFormItem v-if="dlg.authType === 'password'" label="密码">
+            <UiInputPassword
+              v-model="dlg.password"
+              :placeholder="dlg.mode === 'edit' ? '留空表示不修改' : ''"
+            />
+          </UiFormItem>
           <template v-else>
-            <a-form-item label="私钥（PEM）">
-              <a-textarea v-model:value="dlg.privateKey" :rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" />
-            </a-form-item>
-            <a-form-item label="私钥口令（可选）" style="margin-bottom: 0"><a-input-password v-model:value="dlg.passphrase" /></a-form-item>
+            <UiFormItem label="私钥（PEM）">
+              <UiTextarea
+                v-model="dlg.privateKey"
+                :rows="4"
+                class="ui-mono"
+                placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+              />
+            </UiFormItem>
+            <UiFormItem label="私钥口令（可选）">
+              <UiInputPassword v-model="dlg.passphrase" />
+            </UiFormItem>
           </template>
-          <WmNotice v-if="dlg.mode === 'quick'" tone="warning" class="wm-mt-4">临时连接的凭据只在本次会话内存中使用，不落库、不保存。</WmNotice>
-        </div>
-      </a-form>
+        </UiForm>
+        <UiAlert v-if="dlg.mode === 'quick'" tone="warn" title="临时连接">
+          临时连接的凭据只在本次会话内存中使用，不落库、不保存。
+        </UiAlert>
+      </UiPanel>
+
       <template #footer>
-        <a-button @click="dlgOpen = false">取消</a-button>
-        <a-button type="primary" data-testid="dlg-ok" @click="dlgOk">{{ dlg.mode === 'quick' ? '连接' : '保存' }}</a-button>
+        <UiButton @click="dlgOpen = false">取消</UiButton>
+        <UiButton type="primary" data-testid="dlg-ok" @click="dlgOk">
+          {{ dlg.mode === 'quick' ? '连接' : '保存' }}
+        </UiButton>
       </template>
-    </a-drawer>
+    </UiDrawer>
 
     <!-- 自定义快捷键条 -->
-    <a-modal v-model:open="keysOpen" title="自定义快捷键条" ok-text="保存" cancel-text="取消" @ok="saveKeys">
-      <p class="wm-text-muted">每行一个按钮，格式 <code>显示文本:发送内容</code>，支持 \t \e（Esc）等转义；留发送内容则只显示不可发。</p>
-      <a-textarea v-model:value="keysDraft" :rows="8" class="wm-mono" />
-    </a-modal>
+    <UiModal
+      v-model:open="keysOpen"
+      title="自定义快捷键条"
+      ok-text="保存"
+      cancel-text="取消"
+      @ok="saveKeys"
+    >
+      <p class="ui-hint">
+        每行一个按钮，格式 <span class="ui-kbd">显示文本:发送内容</span>，支持 \t \e（Esc）等转义；留空发送内容则只显示不可发。
+      </p>
+      <UiTextarea v-model="keysDraft" :rows="8" class="ui-mono" />
+    </UiModal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox, Setting } from '../antd-compat'
+import { confirmBox, toast } from '../ui/feedback'
+import {
+  Close,
+  CloudServerOutlined,
+  DownOutlined,
+  LinkOutlined,
+  Monitor,
+  PlusOutlined,
+  Setting,
+  UpOutlined
+} from '../ui/icons'
 import api from '../api'
 import { TermTab, THEMES, type HostInfo, type TabMsg } from './term-session'
+
+interface HostRow extends HostInfo {
+  /** 本机 Shell 行（非收藏主机，无凭据） */
+  __local?: boolean
+}
 
 const hosts = ref<HostInfo[]>([])
 const route = useRoute()
@@ -145,6 +305,38 @@ const panes = new Map<number, HTMLElement>()
 const themeOptions = Object.entries(THEMES).map(([k, v]) => ({ value: k, label: v.name }))
 // 终端容器底色随所选主题（与 xterm 实例自身主题底色一致）
 const paneBg = computed(() => (THEMES[themeName.value] || THEMES.dark).bg)
+
+const hostRows = computed<HostRow[]>(() => [
+  {
+    id: -1,
+    name: '本机（面板所在服务器）',
+    host: '',
+    port: 0,
+    username: '',
+    auth_type: 'password',
+    has_password: false,
+    has_key: false,
+    sort: -1,
+    __local: true
+  },
+  ...hosts.value
+])
+
+const hostDesc = computed(() =>
+  hosts.value.length
+    ? `已收藏 ${hosts.value.length} 台 · 凭据云端 AES 加密存储，点击即开新标签连接；支持上/下移排序`
+    : '本机 Shell 始终可用；收藏主机凭据云端 AES 加密存储'
+)
+
+const sessionDesc = computed(() =>
+  tabs.value.length
+    ? `${tabs.value.length} 个会话 · 多标签并行 · 会话经登录态鉴权，操作全部审计`
+    : '多标签并行 · 会话经登录态鉴权，操作全部审计'
+)
+
+function hostIndex(row: HostRow): number {
+  return hosts.value.findIndex((h) => h.id === row.id)
+}
 
 function setPane(id: number, el: any) {
   if (el) panes.set(id, el as HTMLElement)
@@ -197,15 +389,15 @@ function saveKeys() {
   localStorage.setItem('term_keys', keysDraft.value)
   keyItems.value = parseKeys(keysDraft.value)
   keysOpen.value = false
-  ElMessage.success('快捷键条已保存')
+  toast.success('快捷键条已保存')
 }
 
 // ---- 空闲提醒 ----
 async function handleIdle(t: TermTab, msg: string) {
   try {
-    await ElMessageBox.confirm(msg, '会话空闲', { type: 'warning' })
+    await confirmBox({ title: '会话空闲', content: msg, okText: '继续会话', cancelText: '断开' })
     t.keepAlive()
-    ElMessage.success('会话已保持')
+    toast.success('会话已保持')
   } catch {
     t.send({ type: 'input', data: 'exit\n' })
   }
@@ -259,12 +451,6 @@ function closeTab(id: number) {
 }
 
 // ---- 连接入口 ----
-declare module './term-session' {
-  interface TermTab {
-    pendingCred?: TabMsg
-  }
-}
-
 function openHostTab(h: HostInfo) {
   const t = new TermTab({ title: h.name || h.host, hostId: h.id, hostLabel: h.username + '@' + h.host, theme: themeName.value, fontSize: fontSize.value })
   addTab(t)
@@ -303,7 +489,7 @@ function openEditHost(h: HostInfo) {
 
 async function dlgOk() {
   if (!dlg.host || !dlg.username) {
-    ElMessage.warning('请填写主机与用户名')
+    toast.warning('请填写主机与用户名')
     return
   }
   if (dlg.mode === 'quick') {
@@ -326,7 +512,7 @@ async function dlgOk() {
     await api.post('/term/hosts', payload)
   }
   dlgOpen.value = false
-  ElMessage.success('已保存')
+  toast.success('已保存')
   loadHosts()
 }
 
@@ -341,6 +527,7 @@ async function loadHosts(): Promise<HostInfo[]> {
 }
 
 async function moveHost(i: number, d: number) {
+  if (i < 0) return
   const arr = [...hosts.value]
   const [it] = arr.splice(i, 1)
   arr.splice(i + d, 0, it)
@@ -350,7 +537,13 @@ async function moveHost(i: number, d: number) {
 
 async function removeHost(h: HostInfo) {
   try {
-    await ElMessageBox.confirm(`确认删除收藏「${h.name || h.host}」？`, '删除', { type: 'warning' })
+    await confirmBox({
+      title: '删除收藏主机',
+      content: `确认删除收藏「${h.name || h.host}」？`,
+      okText: '删除',
+      cancelText: '取消',
+      danger: true
+    })
   } catch {
     return
   }
@@ -373,7 +566,7 @@ async function pasteClip() {
     const text = await navigator.clipboard.readText()
     t.paste(text)
   } catch {
-    ElMessage.warning('浏览器拒绝了剪贴板权限，请使用 Ctrl+Shift+V 或右键粘贴')
+    toast.warning('浏览器拒绝了剪贴板权限，请使用 Ctrl+Shift+V 或右键粘贴')
   }
 }
 
@@ -406,6 +599,11 @@ function applyTheme() {
   for (const t of tabs.value) t.term.options.theme = { background: th.bg, foreground: th.fg, cursor: th.cursor, selectionBackground: th.sel }
 }
 
+function toggleFullscreen() {
+  fullscreen.value = !fullscreen.value
+  requestAnimationFrame(() => activeTab()?.fitNow())
+}
+
 function onKey(e: KeyboardEvent) {
   if (!e.ctrlKey || !e.shiftKey) return
   const k = e.key.toLowerCase()
@@ -417,8 +615,7 @@ function onKey(e: KeyboardEvent) {
     if (t?.term.hasSelection()) e.preventDefault()
   } else if (k === 'f') {
     e.preventDefault()
-    fullscreen.value = !fullscreen.value
-    requestAnimationFrame(() => activeTab()?.fitNow())
+    toggleFullscreen()
   } else if (k === 'k') {
     e.preventDefault()
     clearTerm()
@@ -457,178 +654,91 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* 主机收藏栏 */
-.host-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.host-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border: 1px solid var(--wm-line);
-  border-radius: var(--wm-r-lg);
-  background: var(--wm-surface);
-  transition: border-color var(--wm-dur-fast) var(--wm-ease);
-}
-.host-item:hover {
-  border-color: var(--wm-line-strong);
-}
-.host-item--local {
-  border-left: 3px solid var(--wm-primary);
-}
-.host-main {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-  min-width: 0;
-}
-.host-main:hover .host-name {
-  color: var(--wm-primary);
-}
-.host-name {
+/* 主机名：整行点击建连，视觉仍是链接 */
+.host-open {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.host-meta {
-  color: var(--wm-ink-3);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.host-ops {
-  display: flex;
-  gap: 2px;
-  flex-shrink: 0;
-}
-/* 标签条 */
-.tabbar {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  padding: 4px 2px 0;
-  border-bottom: 1px solid var(--wm-line);
-  margin-bottom: 8px;
-}
-.tab {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: var(--wm-r-md) var(--wm-r-md) 0 0;
+  color: var(--ui-ink);
+  text-align: left;
   cursor: pointer;
-  font-size: 13px;
-  color: var(--wm-ink-2);
-  white-space: nowrap;
-  border: 1px solid transparent;
-  border-bottom: 0;
-  user-select: none;
 }
-.tab:hover {
-  background: var(--wm-surface-3);
+.host-open:hover {
+  color: var(--ui-primary);
 }
-.tab.active {
-  background: var(--wm-surface);
-  border-color: var(--wm-line);
-  color: var(--wm-ink);
-  font-weight: 600;
+.host-empty {
+  padding: 10px var(--ui-s4);
+  border-top: 1px solid var(--ui-line);
 }
-.tab-dot {
-  width: 8px;
-  height: 8px;
+
+/* 标签条：复用 .ui-tabs__nav / .ui-tab，只补状态点与关闭钮 */
+.term-tabs {
+  align-items: center;
+}
+.term-tabs__empty {
+  padding: 7px 12px;
+}
+.term-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
   border-radius: 50%;
-  flex-shrink: 0;
+  background: var(--ui-ink-4);
 }
-.s-connecting {
-  background: var(--wm-warning);
+.term-dot.s-connecting {
+  background: var(--ui-warn);
 }
-.s-connected {
-  background: var(--wm-success);
+.term-dot.s-connected {
+  background: var(--ui-ok);
 }
-.s-closed {
-  background: var(--wm-ink-3);
+.term-tab__close {
+  display: inline-flex;
+  border: 0;
+  background: transparent;
+  padding: 2px;
+  border-radius: var(--ui-r-xs);
+  color: var(--ui-ink-3);
+  font-size: 11px;
+  cursor: pointer;
 }
-.tab-close {
-  opacity: 0.55;
-  padding: 0 2px;
-  border-radius: var(--wm-r-sm);
+.term-tab__close:hover {
+  background: var(--ui-sunken);
+  color: var(--ui-ink);
 }
-.tab-close:hover {
-  opacity: 1;
-  background: var(--wm-surface-3);
-}
-.tabbar-empty {
-  color: var(--wm-ink-3);
-  font-size: 13px;
-  padding: 6px;
-}
-/* 终端区 */
+
+/* 终端区：画布保持代码底色 */
 .term-area {
   position: relative;
   min-height: 300px;
-  border-radius: var(--wm-r-lg);
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-r-md);
   overflow: hidden;
+  background: var(--ui-code-bg);
 }
 .term-pane {
   width: 100%;
   height: 100%;
   padding: 8px 10px;
-  border-radius: var(--wm-r-lg);
-  }
+}
 .term-empty {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  border-radius: var(--wm-r-lg);
-  background: var(--wm-surface-2);
-  color: var(--wm-ink-3);
+  display: grid;
+  place-items: center;
+  background: var(--ui-raised);
 }
-.term-tip {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--wm-ink-3);
-}
-/* 快捷键条（移动端友好：大按钮、横向滚动） */
+
+/* 快捷键条（移动端友好：横向滚动） */
 .keybar {
   display: flex;
   gap: 6px;
   overflow-x: auto;
-  margin-top: 10px;
-  padding: 4px 0;
-  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
 }
 .key-btn {
-  flex-shrink: 0;
   min-width: 52px;
-  padding: 8px 12px;
-  border-radius: var(--wm-r-md);
-  border: 1px solid var(--wm-line);
-  background: var(--wm-surface);
-  color: var(--wm-ink-2);
-  font-family: var(--wm-font-mono);
-  font-size: 13px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  font-family: var(--ui-mono);
 }
-.key-btn:active {
-  background: var(--wm-primary);
-  color: var(--wm-primary-contrast);
-}
-.key-btn--add {
-  min-width: 40px;
-}
-
 </style>

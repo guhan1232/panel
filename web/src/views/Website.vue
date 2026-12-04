@@ -1,403 +1,727 @@
 <template>
-  <div class="wm-page">
-    <WmSectionCard title="站点列表" description="Nginx 配置在写入前执行 nginx -t 校验，失败自动回滚" flush>
-      <template #actions>
-        <WmStatusPill :label="nginxLabel" :tone="nginx.installed ? (nginx.running ? 'success' : 'warning') : 'danger'" :pulse="nginx.running" />
-        <span v-if="nginx.installed && nginx.version" class="wm-mono wm-text-muted">{{ nginx.version }}</span>
-        <span class="wm-text-muted wm-row-stats">{{ totalStats.total }} 站点 · {{ totalStats.enabled }} 启用 · {{ totalStats.https }} HTTPS</span>
-      </template>
-
-      <WmToolbar>
-        <a-segmented v-model:value="seg" :options="segOptions" size="small" />
-        <a-select v-model:value="subFilter" class="sub-filter" size="small" allow-clear placeholder="后端项目类型">
-          <a-select-option v-for="t in backendTypes" :key="t.id" :value="t.id">{{ t.name }}项目（{{ catCounts[t.id] || 0 }}）</a-select-option>
-        </a-select>
-        <template #end>
-          <a-button v-if="!nginx.installed" size="small" type="primary" :loading="installing" @click="installNginx">安装 Nginx</a-button>
-          <template v-else>
-            <a-button size="small" :loading="acting === 'reload'" @click="nginxDo('reload')">重载</a-button>
-            <a-dropdown>
-              <a-button size="small">Nginx<span class="wm-icon wm-dd-icon"><ArrowDown /></span></a-button>
-              <template #overlay>
-                <a-menu @click="onNginxMenu">
-                  <a-menu-item v-if="!nginx.running" key="start">启动 Nginx</a-menu-item>
-                  <a-menu-item v-if="nginx.running" key="restart">重启 Nginx</a-menu-item>
-                  <a-menu-item v-if="nginx.running" key="stop">停止 Nginx</a-menu-item>
-                  <a-menu-divider />
-                  <a-menu-item key="configs">配置文件</a-menu-item>
-                  <a-menu-item key="import">同步系统站点</a-menu-item>
-                </a-menu>
-              </template>
-            </a-dropdown>
-          </template>
-          <a-button type="primary" size="small" @click="openCreate()">创建站点</a-button>
-          <a-button size="small" @click="load">刷新</a-button>
-        </template>
-      </WmToolbar>
-
-      <WmTable :data="filteredSites" v-loading="loading" empty-title="该分类下还没有站点" empty-description="点击「创建站点」，按类型创建；HTML/PHP 为文件站，其余分类为反向代理到本机后端。">
-        <template #empty>
-          <WmEmptyState compact :title="typeFilter === 'all' ? '还没有站点' : CATE_NAME[typeFilter] + '分类下还没有站点'" :description="typeFilter === 'html' || typeFilter === 'php' || typeFilter === 'all' ? '创建后 Nginx 自动生成配置；HTML/PHP 为文件站。' : '创建后反向代理到本机端口，请先在「进程管理」启动对应后端服务。'">
-            <template #action>
-              <a-button type="primary" @click="openCreate(typeFilter === 'all' ? undefined : typeFilter)">
-                {{ typeFilter === 'all' ? '创建站点' : '创建' + CATE_NAME[typeFilter] }}
-              </a-button>
-            </template>
-          </WmEmptyState>
-        </template>
-        <WmColumn label="站点" min-width="150"><template #default="{ row }"><b>{{ row.name }}</b></template></WmColumn>
-        <WmColumn label="类型" width="110">
-          <template #default="{ row }"><WmStatusPill :label="typeLabel(row)" tone="neutral" :dot="false" outline /></template>
-        </WmColumn>
-        <WmColumn label="域名" min-width="210">
-          <template #default="{ row }">
-            <span class="wm-mono">{{ row.domains }}</span>
-            <div v-if="row.root" class="wm-row-stats">
-              <a class="root-link" title="在文件管理中打开" @click="openRoot(row)">{{ row.root }}</a>
-            </div>
-          </template>
-        </WmColumn>
-        <WmColumn label="SSL" width="90">
-          <template #default="{ row }">
-            <WmStatusPill v-if="row.ssl_cert" label="HTTPS" tone="success" :dot="false" />
-            <span v-else class="wm-text-muted">—</span>
-          </template>
-        </WmColumn>
-        <WmColumn label="CDN" width="80">
-          <template #default="{ row }">
-            <WmStatusPill v-if="(cdnMap[row.id] || []).length" :label="`CDN×${(cdnMap[row.id] as any[]).length}`" tone="success" :dot="false" />
-            <span v-else class="wm-text-muted">—</span>
-          </template>
-        </WmColumn>
-        <WmColumn label="启用" width="80">
-          <template #default="{ row }"><a-switch :checked="row.enabled && row.conf_exists" @change="toggle(row)" /></template>
-        </WmColumn>
-        <WmColumn label="操作" width="310" fixed="right">
-          <template #default="{ row }">
-            <a-button type="link" size="small" @click="openEdit(row)">编辑</a-button>
-            <a-button type="link" size="small" @click="openTraffic(row)">流量</a-button>
-            <a-dropdown>
-              <a-button type="link" size="small">日志<span class="wm-icon wm-dd-icon"><ArrowDown /></span></a-button>
-              <template #overlay>
-                <a-menu>
-                  <a-menu-item key="access" @click="viewLog(row, 'access')">访问日志</a-menu-item>
-                  <a-menu-item key="error" @click="viewLog(row, 'error')">错误日志</a-menu-item>
-                </a-menu>
-              </template>
-            </a-dropdown>
-            <a-button type="link" size="small" @click="openSiteBackup(row)">备份</a-button>
-            <a-button type="link" size="small" @click="openCdn(row)">CDN</a-button>
-            <a-button type="link" size="small" danger @click="del(row)">删除</a-button>
-          </template>
-        </WmColumn>
-      </WmTable>
-    </WmSectionCard>
-
-    <a-drawer v-model:open="dlg" :title="dlgTitle" :width="680">
-      <a-form layout="vertical" class="site-form">
-        <div class="wm-form-sec">
-          <div class="wm-form-sec__title">基本信息</div>
-          <a-form-item label="站点标识"><a-input v-model:value="form.name" placeholder="小写字母数字点短横线，如 myblog" :disabled="!!form.id" /></a-form-item>
-          <a-form-item label="域名" style="margin-bottom: 0"><a-input v-model:value="form.domains" placeholder="example.com www.example.com（空格分隔多个）" /></a-form-item>
-        </div>
-        <div class="wm-form-sec">
-          <div class="wm-form-sec__title">类型与目标</div>
-          <a-form-item label="站点类型">
-            <a-radio-group v-model:value="form.type" option-type="button" button-style="solid">
-              <a-radio-button value="static">静态站</a-radio-button>
-              <a-radio-button value="php">PHP 站</a-radio-button>
-              <a-radio-button value="proxy">反向代理</a-radio-button>
-            </a-radio-group>
-          </a-form-item>
-          <a-form-item v-if="form.type !== 'proxy'" label="网站根目录">
-            <a-input v-model:value="form.root" placeholder="/www/wwwroot/站点标识" />
-            <div class="hint">统一存放在 /www/wwwroot 下：已按站点标识自动填充，可手动调整；保存时自动创建目录。</div>
-          </a-form-item>
-          <a-form-item v-if="form.type === 'php'" label="PHP 版本">
-            <a-select v-if="phpOptions.length" v-model:value="phpChoice" option-label-prop="label" style="width: 100%" allow-clear placeholder="选择面板已安装的 PHP 版本">
-              <a-select-option v-for="p in phpOptions" :key="p.value" :value="p.value" :label="`PHP ${p.version}`">
-                PHP {{ p.version }}<span class="wm-mono wm-text-muted" style="font-size: 12px; margin-left: 8px">{{ p.value }}</span>
-              </a-select-option>
-              <a-select-option :value="PHP_CUSTOM" label="手动输入 FPM 地址…">手动输入 FPM 地址…</a-select-option>
-            </a-select>
-            <a-input v-if="!phpOptions.length || phpChoice === PHP_CUSTOM" v-model:value="form.php_socket" placeholder="/run/php/php8.2-fpm.sock 或 127.0.0.1:9000" :class="{ 'wm-mt-2': phpOptions.length }" />
-            <WmNotice v-if="!phpOptions.length" tone="warning" class="wm-mt-2">未检测到面板安装的 PHP：请先到「软件商店」安装 PHP 后刷新，或直接填写 FPM 地址</WmNotice>
-          </a-form-item>
-          <a-form-item v-if="form.type === 'proxy'" label="项目分类">
-            <a-select v-model:value="form.sub_type" style="width: 100%">
-              <a-select-option value="">无（纯反代）</a-select-option>
-              <a-select-option value="java">Java 项目</a-select-option>
-              <a-select-option value="node">Node 项目</a-select-option>
-              <a-select-option value="go">Go 项目</a-select-option>
-              <a-select-option value="python">Python 项目</a-select-option>
-              <a-select-option value="dotnet">.Net 项目</a-select-option>
-              <a-select-option value="other">其他项目</a-select-option>
-            </a-select>
-            <div class="hint">分类仅用于列表筛选展示；请先确保对应后端服务已在「进程管理」中启动。</div>
-          </a-form-item>
-          <a-form-item v-if="form.type === 'proxy'" label="反代目标"><a-input v-model:value="form.upstream" placeholder="http://127.0.0.1:3000" /></a-form-item>
-          <a-form-item v-if="form.type === 'proxy'" label="附加路径规则" style="margin-bottom: 0">
-            <div v-for="(loc, i) in form.extra" :key="i" class="loc-row">
-              <a-input v-model:value="loc.prefix" placeholder="/api" style="width: 160px" />
-              <a-input v-model:value="loc.target" placeholder="http://127.0.0.1:8000" style="width: 300px" />
-              <a-button size="small" shape="circle" danger @click="form.extra.splice(i, 1)"><span class="wm-icon"><Delete /></span></a-button>
-            </div>
-            <a-button size="small" @click="form.extra.push({ prefix: '', target: '' })">添加规则</a-button>
-          </a-form-item>
-        </div>
-        <div class="wm-form-sec">
-          <div class="wm-form-sec__title">HTTPS</div>
-          <a-form-item label="SSL 证书">
-            <a-select v-model:value="form.ssl_cert" placeholder="选择已托管证书、自动申请或留空" style="width: 100%" allow-clear>
-              <a-select-option :value="AUTO_CERT">自动申请证书（DNS 验证 · Let's Encrypt · 支持泛域名）</a-select-option>
-              <a-select-option v-for="ct in certs" :key="ct.domain" :value="ct.domain">{{ `${ct.domain}（至 ${ct.not_after?.slice(0, 10)}）` }}</a-select-option>
-            </a-select>
-            <WmNotice v-if="form.ssl_cert && form.ssl_cert !== AUTO_CERT" tone="neutral" class="wm-mt-2">将使用 <span class="wm-mono">{{ certBase }}</span> 路径下 fullchain.pem / privkey.pem</WmNotice>
-          </a-form-item>
-          <a-form-item v-if="form.ssl_cert === AUTO_CERT" label="通知邮箱（可选）" style="margin-bottom: 0">
-            <a-input v-model:value="certEmail" placeholder="ACME 账户邮箱，首次注册时使用，可留空" />
-            <div class="hint">保存站点后将用「域名接入」所选 DNS 账户经 DNS-01 验证自动申请并绑定：不占 80/443（Nginx 不停机）、泛域名与 CDN 加速模式均可用、90 天到期自动续期。</div>
-          </a-form-item>
-          <a-form-item v-if="form.ssl_cert" label="强制 HTTPS" style="margin-bottom: 0"><a-switch v-model:checked="form.force_https" /></a-form-item>
-        </div>
-        <div class="wm-form-sec">
-          <div class="wm-form-sec__title">域名接入（保存站点后自动执行）</div>
-          <a-form-item label="接入方式">
-            <a-radio-group v-model:value="form.access_mode" option-type="button" button-style="solid">
-              <a-radio-button value="direct">直接接入</a-radio-button>
-              <a-radio-button value="cdn">CDN 加速（恒枢云）</a-radio-button>
-              <a-radio-button value="none">暂不解析</a-radio-button>
-            </a-radio-group>
-            <div class="hint">{{ accessModeHint }}</div>
-          </a-form-item>
-          <template v-if="form.access_mode !== 'none'">
-            <a-form-item label="DNS 账户">
-              <a-select v-model:value="form.dns_account_id" allow-clear placeholder="选择 DNS 账户" style="width: 100%">
-                <a-select-option v-for="a in dnsAccounts" :key="a.id" :value="a.id">{{ a.name }}（{{ dnsProviderName(a.provider) }}）</a-select-option>
-              </a-select>
-              <div v-if="!dnsAccounts.length" class="hint">还没有 DNS 账户：可到「域名解析」页添加，或选择「暂不解析」后手动到服务商配置。</div>
-              <div v-else class="hint">解析结果保存后逐域名同步反馈（弹窗），明细见「域名解析 → 解析日志」。</div>
-            </a-form-item>
-          </template>
-          <template v-if="form.access_mode === 'cdn'">
-            <WmNotice v-if="!cdnStatus.valid" tone="warning">
-              API 密钥未配置或已失效{{ cdnStatus.configured ? '（' + cdnStatus.error + '）' : '' }}——请先在「系统设置 → 接入与扩展 → CDN 加速（恒枢云）」手动配置密钥。
-              <a-button type="link" size="small" style="padding: 0 4px" @click="goCdnSetting">去配置</a-button>
-            </WmNotice>
+  <div class="ui-page">
+    <!-- 运行状态条：Nginx 结论 + 全局动作 -->
+    <section class="ui-panel">
+      <div class="ui-panel__body ui-panel__body--dense">
+        <div class="ui-row ui-row--between">
+          <div class="ui-row">
+            <UiStatusPill :label="nginxLabel" :tone="nginxTone" :pulse="!!nginx.running" />
+            <span v-if="nginx.installed && nginx.version" class="ui-mono ui-muted">{{ nginx.version }}</span>
+            <span class="ui-hint">Nginx 配置在写入前执行 nginx -t 校验，失败自动回滚</span>
+          </div>
+          <div class="ui-row ui-row--tight">
+            <UiButton v-if="!nginx.installed" type="primary" size="sm" :loading="installing" @click="installNginx">
+              安装 Nginx
+            </UiButton>
             <template v-else>
-              <a-form-item label="CDN 套餐">
-                <a-select v-model:value="cdnCfg.package_id" allow-clear placeholder="自动选取已购套餐（默认）" style="width: 100%">
-                  <a-select-option v-for="p in cdnPackages" :key="p.id" :value="p.package_id">{{ pkgLabel(p) }}</a-select-option>
-                </a-select>
-              </a-form-item>
-              <a-form-item label="回源地址">
-                <a-input v-model:value="cdnCfg.origin_addr" :placeholder="cdnStatus.server_ip ? `默认本机公网 IPv4 ${cdnStatus.server_ip}` : '填写源站公网 IPv4 或域名'" />
-              </a-form-item>
-              <a-form-item label="回源协议">
-                <a-radio-group v-model:value="cdnCfg.origin_protocol" option-type="button" button-style="solid">
-                  <a-radio-button value="follow">跟随源站</a-radio-button>
-                  <a-radio-button value="http">HTTP</a-radio-button>
-                  <a-radio-button value="https">HTTPS</a-radio-button>
-                </a-radio-group>
-              </a-form-item>
-              <a-form-item label="CDN 强制 HTTPS 跳转" style="margin-bottom: 0"><a-switch v-model:checked="cdnCfg.force_https" /></a-form-item>
+              <UiButton size="sm" :loading="acting === 'reload'" @click="nginxDo('reload')">重载</UiButton>
+              <UiDropdown placement="bottomRight">
+                <UiButton size="sm">Nginx<ArrowDown /></UiButton>
+                <template #overlay>
+                  <UiMenu>
+                    <UiMenuItem v-if="!nginx.running" @click="onNginxMenu('start')">启动 Nginx</UiMenuItem>
+                    <UiMenuItem v-if="nginx.running" @click="onNginxMenu('restart')">重启 Nginx</UiMenuItem>
+                    <UiMenuItem v-if="nginx.running" danger @click="onNginxMenu('stop')">停止 Nginx</UiMenuItem>
+                    <UiMenuDivider />
+                    <UiMenuItem @click="onNginxMenu('configs')">配置文件</UiMenuItem>
+                    <UiMenuItem :disabled="importing" @click="onNginxMenu('import')">同步系统站点</UiMenuItem>
+                  </UiMenu>
+                </template>
+              </UiDropdown>
+            </template>
+            <UiButton type="primary" size="sm" :icon="PlusOutlined" @click="openCreate()">创建站点</UiButton>
+            <UiButton size="sm" :icon="Reload" :loading="loading" @click="load">刷新</UiButton>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="ui-grid ui-grid--4">
+      <UiStatCard dense label="站点总数" :value="totalStats.total" :icon="Connection" tone="neutral">
+        <template #sub>当前筛选 {{ filteredSites.length }} 个</template>
+      </UiStatCard>
+      <UiStatCard dense label="已启用" :value="totalStats.enabled" :icon="CircleCheckFilled" tone="ok">
+        <template #sub>配置已生成且开关打开</template>
+      </UiStatCard>
+      <UiStatCard dense label="HTTPS" :value="totalStats.https" :icon="StampFill" tone="ok">
+        <template #sub>已绑定 SSL 证书</template>
+      </UiStatCard>
+      <UiStatCard dense label="CDN 加速域名" :value="cdnTotal" :icon="Shield" tone="neutral">
+        <template #sub>恒枢云已开通绑定</template>
+      </UiStatCard>
+    </div>
+
+    <UiPanel title="站点列表" description="按类型筛选；HTML / PHP 为文件站，其余分类为反向代理到本机后端" :icon="Connection" flush>
+      <div class="site-toolbar">
+        <UiSegmented v-model:value="seg" :options="segOptions" />
+        <UiSelect
+          v-model="subFilter"
+          size="sm"
+          class="site-toolbar__sub"
+          placeholder="后端项目类型"
+          :clearable="!!subFilter"
+        >
+          <UiOption
+            v-for="t in backendTypes"
+            :key="t.id"
+            :value="t.id"
+            :label="`${t.name} 项目（${catCounts[t.id] || 0}）`"
+          />
+        </UiSelect>
+        <span class="ui-grow" />
+        <span class="ui-hint ui-mono">{{ filteredSites.length }} / {{ sites.length }}</span>
+      </div>
+
+      <UiTable :data="filteredSites" :loading="loading" row-key="id">
+        <template #empty>
+          <UiEmpty
+            compact
+            :title="typeFilter === 'all' ? '还没有站点' : CATE_NAME[typeFilter] + '分类下还没有站点'"
+            :description="
+              typeFilter === 'html' || typeFilter === 'php' || typeFilter === 'all'
+                ? '创建后 Nginx 自动生成配置；HTML/PHP 为文件站。'
+                : '创建后反向代理到本机端口，请先在「进程管理」启动对应后端服务。'
+            "
+          >
+            <template #action>
+              <UiButton type="primary" @click="openCreate(typeFilter === 'all' ? undefined : typeFilter)">
+                {{ typeFilter === 'all' ? '创建站点' : '创建' + CATE_NAME[typeFilter] }}
+              </UiButton>
+            </template>
+          </UiEmpty>
+        </template>
+
+        <UiColumn label="站点" min-width="150">
+          <template #default="{ row }"><b>{{ row.name }}</b></template>
+        </UiColumn>
+        <UiColumn label="类型" width="110">
+          <template #default="{ row }">
+            <UiStatusPill :label="typeLabel(row)" tone="neutral" :dot="false" />
+          </template>
+        </UiColumn>
+        <UiColumn label="域名 / 根目录" min-width="210">
+          <template #default="{ row }">
+            <span class="ui-mono">{{ row.domains }}</span>
+            <div v-if="row.root" class="site-root">
+              <a class="ui-link" title="在文件管理中打开" @click="openRoot(row)">{{ row.root }}</a>
+            </div>
+          </template>
+        </UiColumn>
+        <UiColumn label="SSL" width="90">
+          <template #default="{ row }">
+            <UiStatusPill v-if="row.ssl_cert" label="HTTPS" tone="ok" :dot="false" />
+            <span v-else class="ui-muted">—</span>
+          </template>
+        </UiColumn>
+        <UiColumn label="CDN" width="84">
+          <template #default="{ row }">
+            <UiStatusPill
+              v-if="(cdnMap[row.id] || []).length"
+              :label="`CDN×${(cdnMap[row.id] || []).length}`"
+              tone="ok"
+              :dot="false"
+            />
+            <span v-else class="ui-muted">—</span>
+          </template>
+        </UiColumn>
+        <UiColumn label="启用" width="76">
+          <template #default="{ row }">
+            <UiSwitch
+              :checked="row.enabled && row.conf_exists"
+              :aria-label="`启用 ${row.name}`"
+              @change="toggle(row)"
+            />
+          </template>
+        </UiColumn>
+        <UiColumn label="操作" width="300" align="right" fixed="right">
+          <template #default="{ row }">
+            <div class="site-actions">
+              <UiButton type="text" size="sm" @click="openEdit(row)">编辑</UiButton>
+              <UiButton type="text" size="sm" @click="openTraffic(row)">流量</UiButton>
+              <UiDropdown placement="bottomRight">
+                <UiButton type="text" size="sm">日志<ArrowDown /></UiButton>
+                <template #overlay>
+                  <UiMenu>
+                    <UiMenuItem @click="viewLog(row, 'access')">访问日志</UiMenuItem>
+                    <UiMenuItem @click="viewLog(row, 'error')">错误日志</UiMenuItem>
+                  </UiMenu>
+                </template>
+              </UiDropdown>
+              <UiButton type="text" size="sm" @click="openCdn(row)">CDN</UiButton>
+              <UiDropdown placement="bottomRight">
+                <UiButton type="text" size="sm">更多<ArrowDown /></UiButton>
+                <template #overlay>
+                  <UiMenu>
+                    <UiMenuItem @click="openSiteBackup(row)">数据备份</UiMenuItem>
+                    <UiMenuDivider />
+                    <UiMenuItem danger @click="del(row)">删除站点</UiMenuItem>
+                  </UiMenu>
+                </template>
+              </UiDropdown>
+            </div>
+          </template>
+        </UiColumn>
+      </UiTable>
+    </UiPanel>
+
+    <!-- 创建 / 编辑站点 -->
+    <UiDrawer v-model:open="dlg" :title="dlgTitle" :width="720">
+      <UiForm layout="vertical" @submit.prevent>
+        <section class="form-sec">
+          <div class="form-sec__title">基本信息</div>
+          <UiFormItem label="站点标识">
+            <UiInput
+              v-model="form.name"
+              placeholder="小写字母数字点短横线，如 myblog"
+              :disabled="!!form.id"
+            />
+          </UiFormItem>
+          <UiFormItem label="域名" help="多个域名用空格分隔">
+            <UiInput v-model="form.domains" placeholder="example.com www.example.com（空格分隔多个）" />
+          </UiFormItem>
+        </section>
+
+        <section class="form-sec">
+          <div class="form-sec__title">类型与目标</div>
+          <UiFormItem label="站点类型">
+            <UiRadioGroup v-model:value="form.type" button :options="siteTypeOptions" />
+          </UiFormItem>
+
+          <UiFormItem
+            v-if="form.type !== 'proxy'"
+            label="网站根目录"
+            help="统一存放在 /www/wwwroot 下：已按站点标识自动填充，可手动调整；保存时自动创建目录。"
+          >
+            <UiInput v-model="form.root" placeholder="/www/wwwroot/站点标识" />
+          </UiFormItem>
+
+          <UiFormItem v-if="form.type === 'php'" label="PHP 版本">
+            <UiSelect
+              v-if="phpOptions.length"
+              v-model="phpChoice"
+              placeholder="选择面板已安装的 PHP 版本"
+              :clearable="!!phpChoice"
+            >
+              <UiOption
+                v-for="p in phpOptions"
+                :key="p.value"
+                :value="p.value"
+                :label="`PHP ${p.version} · ${p.value}`"
+              />
+              <UiOption :value="PHP_CUSTOM" label="手动输入 FPM 地址…" />
+            </UiSelect>
+            <UiInput
+              v-if="!phpOptions.length || phpChoice === PHP_CUSTOM"
+              v-model="form.php_socket"
+              placeholder="/run/php/php8.2-fpm.sock 或 127.0.0.1:9000"
+            />
+            <UiAlert v-if="!phpOptions.length" tone="warn">
+              未检测到面板安装的 PHP：请先到「软件商店」安装 PHP 后刷新，或直接填写 FPM 地址
+            </UiAlert>
+          </UiFormItem>
+
+          <UiFormItem
+            v-if="form.type === 'proxy'"
+            label="项目分类"
+            help="分类仅用于列表筛选展示；请先确保对应后端服务已在「进程管理」中启动。"
+          >
+            <UiSelect v-model="form.sub_type">
+              <UiOption
+                v-for="s in subTypeOptions"
+                :key="s.value || 'none'"
+                :value="s.value"
+                :label="s.label"
+              />
+            </UiSelect>
+          </UiFormItem>
+
+          <UiFormItem v-if="form.type === 'proxy'" label="反代目标">
+            <UiInput v-model="form.upstream" placeholder="http://127.0.0.1:3000" />
+          </UiFormItem>
+
+          <UiFormItem v-if="form.type === 'proxy'" label="附加路径规则">
+            <div v-for="(loc, i) in form.extra" :key="i" class="loc-row">
+              <UiInput v-model="loc.prefix" placeholder="/api" />
+              <UiInput v-model="loc.target" placeholder="http://127.0.0.1:8000" />
+              <UiButton
+                type="danger-ghost"
+                size="sm"
+                :icon="Delete"
+                title="删除规则"
+                aria-label="删除规则"
+                @click="form.extra.splice(i, 1)"
+              />
+            </div>
+            <div>
+              <UiButton size="sm" :icon="PlusOutlined" @click="form.extra.push({ prefix: '', target: '' })">
+                添加规则
+              </UiButton>
+            </div>
+          </UiFormItem>
+        </section>
+
+        <section class="form-sec">
+          <div class="form-sec__title">HTTPS</div>
+          <UiFormItem label="SSL 证书">
+            <UiSelect
+              v-model="sslCert"
+              placeholder="选择已托管证书、自动申请或留空"
+              :clearable="!!form.ssl_cert"
+            >
+              <UiOption
+                :value="AUTO_CERT"
+                label="自动申请证书（DNS 验证 · Let's Encrypt · 支持泛域名）"
+              />
+              <UiOption
+                v-for="ct in certs"
+                :key="ct.domain"
+                :value="ct.domain"
+                :label="`${ct.domain}（至 ${ct.not_after?.slice(0, 10)}）`"
+              />
+            </UiSelect>
+            <UiAlert v-if="form.ssl_cert && form.ssl_cert !== AUTO_CERT" tone="neutral">
+              将使用 <span class="ui-mono">{{ certBase }}</span> 路径下 fullchain.pem / privkey.pem
+            </UiAlert>
+          </UiFormItem>
+
+          <UiFormItem
+            v-if="form.ssl_cert === AUTO_CERT"
+            label="通知邮箱（可选）"
+            help="保存站点后将用「域名接入」所选 DNS 账户经 DNS-01 验证自动申请并绑定：不占 80/443（Nginx 不停机）、泛域名与 CDN 加速模式均可用、90 天到期自动续期。"
+          >
+            <UiInput v-model="certEmail" placeholder="ACME 账户邮箱，首次注册时使用，可留空" />
+          </UiFormItem>
+
+          <UiFormItem v-if="form.ssl_cert" label="强制 HTTPS">
+            <UiSwitch v-model:checked="form.force_https" />
+          </UiFormItem>
+        </section>
+
+        <section class="form-sec">
+          <div class="form-sec__title">域名接入（保存站点后自动执行）</div>
+          <UiFormItem label="接入方式" :help="accessModeHint">
+            <UiRadioGroup v-model:value="form.access_mode" button :options="accessModeOptions" />
+          </UiFormItem>
+
+          <template v-if="form.access_mode !== 'none'">
+            <UiFormItem
+              label="DNS 账户"
+              :help="
+                dnsAccounts.length
+                  ? '解析结果保存后逐域名同步反馈（弹窗），明细见「域名解析 → 解析日志」。'
+                  : '还没有 DNS 账户：可到「域名解析」页添加，或选择「暂不解析」后手动到服务商配置。'
+              "
+            >
+              <UiSelect
+                v-model="dnsAccountId"
+                placeholder="选择 DNS 账户"
+                :clearable="!!form.dns_account_id"
+              >
+                <UiOption
+                  v-for="a in dnsAccounts"
+                  :key="a.id"
+                  :value="a.id"
+                  :label="`${a.name}（${dnsProviderName(a.provider)}）`"
+                />
+              </UiSelect>
+            </UiFormItem>
+          </template>
+
+          <template v-if="form.access_mode === 'cdn'">
+            <UiAlert v-if="!cdnStatus.valid" tone="warn">
+              API 密钥未配置或已失效{{ cdnStatus.configured ? '（' + cdnStatus.error + '）' : '' }}——请先在「系统设置 → 接入与扩展 → CDN 加速（恒枢云）」手动配置密钥。
+              <template #action>
+                <UiButton type="text" size="sm" @click="goCdnSetting">去配置</UiButton>
+              </template>
+            </UiAlert>
+            <template v-else>
+              <UiFormItem label="CDN 套餐">
+                <UiSelect
+                  v-model="cdnPackageId"
+                  placeholder="自动选取已购套餐（默认）"
+                  :clearable="cdnCfg.package_id != null"
+                >
+                  <UiOption v-for="p in cdnPackages" :key="p.id" :value="p.package_id" :label="pkgLabel(p)" />
+                </UiSelect>
+              </UiFormItem>
+              <UiFormItem label="回源地址">
+                <UiInput
+                  v-model="cdnCfg.origin_addr"
+                  :placeholder="
+                    cdnStatus.server_ip ? `默认本机公网 IPv4 ${cdnStatus.server_ip}` : '填写源站公网 IPv4 或域名'
+                  "
+                />
+              </UiFormItem>
+              <UiFormItem label="回源协议">
+                <UiRadioGroup v-model:value="cdnCfg.origin_protocol" button :options="originProtocolOptions" />
+              </UiFormItem>
+              <UiFormItem label="CDN 强制 HTTPS 跳转">
+                <UiSwitch v-model:checked="cdnCfg.force_https" />
+              </UiFormItem>
             </template>
           </template>
-        </div>
-      </a-form>
-      <template #footer>
-        <a-button @click="dlg = false">取消</a-button>
-        <a-button type="primary" :loading="saving" @click="save">保存（nginx -t 校验）</a-button>
-      </template>
-    </a-drawer>
+        </section>
+      </UiForm>
 
-    <a-modal v-model:open="logDlg" :title="`日志 - ${logSite} (${logType})`" width="860px">
-      <WmCodeBlock :content="logContent" :label="`${logSite} / ${logType}.log`" empty-text="（日志为空）" />
-    </a-modal>
+      <template #footer>
+        <UiButton @click="dlg = false">取消</UiButton>
+        <UiButton type="primary" :loading="saving" @click="save">保存（nginx -t 校验）</UiButton>
+      </template>
+    </UiDrawer>
+
+    <!-- 站点日志 -->
+    <UiModal v-model:open="logDlg" :title="`日志 - ${logSite} (${logType})`" :width="860" :show-footer="false">
+      <UiCodeBlock :content="logContent" :label="`${logSite} / ${logType}.log`" empty-text="（日志为空）" />
+    </UiModal>
 
     <!-- 站点数据备份 -->
-    <a-modal v-model:open="bakDlg" :title="'数据备份 - ' + (bakSite?.name || '')" width="680px" :footer="null">
-      <WmToolbar>
-        <a-button type="primary" size="small" :loading="bakCreating" @click="createSiteBackup">立即备份</a-button>
-        <a-button size="small" @click="loadSiteBackups">刷新</a-button>
+    <UiModal
+      v-model:open="bakDlg"
+      :title="'数据备份 - ' + (bakSite?.name || '')"
+      :width="720"
+      :show-footer="false"
+    >
+      <UiToolbar>
+        <UiButton type="primary" size="sm" :loading="bakCreating" @click="createSiteBackup">立即备份</UiButton>
+        <UiButton size="sm" :icon="Reload" @click="loadSiteBackups">刷新</UiButton>
         <template #note>打包站点根目录与 Nginx 配置为 tar.gz，可下载导出、上传导入恢复。</template>
-      </WmToolbar>
-      <WmTable :data="siteBackups" size="small" v-loading="bakLoading" empty-title="暂无备份" empty-description="点击「立即备份」生成第一个备份包。">
-        <WmColumn label="文件" min-width="300"><template #default="{ row }"><span class="wm-mono">{{ row.file }}</span></template></WmColumn>
-        <WmColumn label="大小" width="110"><template #default="{ row }">{{ fmtSize(row.size) }}</template></WmColumn>
-        <WmColumn label="时间" width="170"><template #default="{ row }">{{ row.time }}</template></WmColumn>
-        <WmColumn label="操作" width="240" fixed="right">
+      </UiToolbar>
+      <UiTable
+        :data="siteBackups"
+        :loading="bakLoading"
+        row-key="file"
+        empty-title="暂无备份"
+        empty-description="点击「立即备份」生成第一个备份包。"
+      >
+        <UiColumn label="文件" min-width="300">
+          <template #default="{ row }"><span class="ui-mono">{{ row.file }}</span></template>
+        </UiColumn>
+        <UiColumn label="大小" width="110" align="right">
+          <template #default="{ row }"><span class="ui-mono">{{ fmtSize(row.size) }}</span></template>
+        </UiColumn>
+        <UiColumn label="时间" width="170">
+          <template #default="{ row }"><span class="ui-mono">{{ row.time }}</span></template>
+        </UiColumn>
+        <UiColumn label="操作" width="240" align="right">
           <template #default="{ row }">
-            <a-button size="small" @click="downloadSiteBackup(row)">下载</a-button>
-            <a-button size="small" @click="restoreSiteBackup(row)">恢复</a-button>
-            <a-button size="small" danger @click="deleteSiteBackup(row)">删除</a-button>
+            <div class="site-actions">
+              <UiButton size="sm" @click="downloadSiteBackup(row)">下载</UiButton>
+              <UiButton size="sm" @click="restoreSiteBackup(row)">恢复</UiButton>
+              <UiButton type="danger-ghost" size="sm" @click="deleteSiteBackup(row)">删除</UiButton>
+            </div>
           </template>
-        </WmColumn>
-      </WmTable>
-      <p class="hint" style="margin-top:8px">恢复前当前数据自动留存为 *.pre-restore-*.tar.gz 安全备份；也支持「上传恢复」导入外部 tar.gz。</p>
+        </UiColumn>
+      </UiTable>
+      <p class="ui-hint">
+        恢复前当前数据自动留存为 *.pre-restore-*.tar.gz 安全备份；也支持「上传恢复」导入外部 tar.gz。
+      </p>
       <div class="bak-upload">
-        <a-upload accept=".tar.gz,.tgz" :show-upload-list="false" :before-upload="pickBakFile">
-          <a-button size="small">选择备份包…</a-button>
-        </a-upload>
-        <span v-if="uploadBakFile" class="wm-mono wm-text-muted bak-upload__name">{{ (uploadBakFile as any).name }}</span>
-        <a-button size="small" type="primary" :disabled="!uploadBakFile" @click="uploadRestore">上传恢复</a-button>
+        <UiUpload accept=".tar.gz,.tgz" :before-upload="pickBakFile">
+          <UiButton size="sm">选择备份包…</UiButton>
+        </UiUpload>
+        <span v-if="uploadBakFile" class="ui-mono ui-muted ui-truncate bak-upload__name">{{ uploadBakFile.name }}</span>
+        <UiButton size="sm" type="primary" :disabled="!uploadBakFile" @click="uploadRestore">上传恢复</UiButton>
       </div>
-    </a-modal>
+    </UiModal>
+
     <!-- CDN 加速管理（恒枢云） -->
-    <a-modal v-model:open="cdnDlg" :title="'CDN 加速 - ' + (cdnSite?.name || '')" width="780px" :footer="null">
-      <WmNotice v-if="!cdnStatus.configured" tone="warning" class="wm-mb-2">未配置恒枢云 API 密钥：请先在「系统设置 → 接入与扩展 → CDN 加速（恒枢云）」手动配置。<a-button type="link" size="small" style="padding: 0 4px" @click="goCdnSetting">去配置</a-button></WmNotice>
-      <WmNotice v-else-if="!cdnStatus.valid" tone="warning" class="wm-mb-2">API 密钥已失效：{{ cdnStatus.error }}，请在「系统设置 → 接入与扩展」重新保存密钥。<a-button type="link" size="small" style="padding: 0 4px" @click="goCdnSetting">去配置</a-button></WmNotice>
+    <UiModal
+      v-model:open="cdnDlg"
+      :title="'CDN 加速 - ' + (cdnSite?.name || '')"
+      :width="820"
+      :show-footer="false"
+    >
+      <UiAlert v-if="!cdnStatus.configured" tone="warn">
+        未配置恒枢云 API 密钥：请先在「系统设置 → 接入与扩展 → CDN 加速（恒枢云）」手动配置。
+        <template #action>
+          <UiButton type="text" size="sm" @click="goCdnSetting">去配置</UiButton>
+        </template>
+      </UiAlert>
+      <UiAlert v-else-if="!cdnStatus.valid" tone="warn">
+        API 密钥已失效：{{ cdnStatus.error }}，请在「系统设置 → 接入与扩展」重新保存密钥。
+        <template #action>
+          <UiButton type="text" size="sm" @click="goCdnSetting">去配置</UiButton>
+        </template>
+      </UiAlert>
+
       <template v-if="cdnStatus.valid">
-        <div class="wm-form-sec">
-          <div class="wm-form-sec__title">接入配置（幂等：已开通的域名自动跳过，仅补建新增域名）</div>
-          <a-form-item label="CDN 套餐">
-            <a-select v-model:value="cdnCfg.package_id" allow-clear placeholder="自动选取已购套餐（默认）" style="width: 100%">
-              <a-select-option v-for="p in cdnPackages" :key="p.id" :value="p.id">{{ pkgLabel(p) }}</a-select-option>
-            </a-select>
-          </a-form-item>
-          <a-form-item label="回源地址">
-            <a-input v-model:value="cdnCfg.origin_addr" :placeholder="cdnStatus.server_ip ? `默认本机公网 IPv4 ${cdnStatus.server_ip}` : '填写源站公网 IPv4 或域名'" />
-          </a-form-item>
-          <a-form-item label="回源协议与边缘 HTTPS">
-            <a-radio-group v-model:value="cdnCfg.origin_protocol" option-type="button" button-style="solid">
-              <a-radio-button value="follow">跟随源站</a-radio-button>
-              <a-radio-button value="http">HTTP</a-radio-button>
-              <a-radio-button value="https">HTTPS</a-radio-button>
-            </a-radio-group>
-            <a-switch v-model:checked="cdnCfg.force_https" style="margin-left: 12px" />
-            <span class="hint" style="margin-left: 8px">强制 HTTPS</span>
-          </a-form-item>
-          <a-form-item label="DNS 账户（自动 CNAME）">
-            <a-select v-model:value="cdnCfg.dns_account_id" allow-clear placeholder="不自动解析" style="width: 100%">
-              <a-select-option v-for="a in dnsAccounts" :key="a.id" :value="a.id">{{ a.name }}（{{ dnsProviderName(a.provider) }}）</a-select-option>
-            </a-select>
-          </a-form-item>
-          <a-button type="primary" :loading="cdnApplying" @click="applyCdnCfg">应用配置</a-button>
-        </div>
-        <div class="wm-form-sec">
-          <div class="wm-form-sec__title">已开通域名（{{ cdnBindings.length }}）</div>
-          <WmTable :data="cdnBindings" size="small" empty-title="尚未开通 CDN" empty-description="点击「应用配置」为站点绑定域名开通恒枢云 CDN 加速。">
-            <WmColumn label="域名" min-width="200"><template #default="{ row }"><span class="wm-mono">{{ row.domain }}</span></template></WmColumn>
-            <WmColumn label="CNAME" min-width="220"><template #default="{ row }"><span class="wm-mono">{{ row.cname || '—' }}</span></template></WmColumn>
-            <WmColumn label="状态" width="90">
-              <template #default="{ row }"><WmStatusPill :label="row.enabled ? '启用' : '停用'" :tone="row.enabled ? 'success' : 'neutral'" :dot="false" /></template>
-            </WmColumn>
-          </WmTable>
-          <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap">
-            <a-select v-model:value="cdnSyncAccount" allow-clear placeholder="选择 DNS 账户" style="width: 200px" size="small">
-              <a-select-option v-for="a in dnsAccounts" :key="a.id" :value="a.id">{{ a.name }}（{{ dnsProviderName(a.provider) }}）</a-select-option>
-            </a-select>
-            <a-button size="small" :disabled="!cdnBindings.length" @click="syncCname">同步 CNAME 解析</a-button>
-            <a-button size="small" :disabled="!cdnBindings.length" :loading="cdnRefreshing" @click="refreshCdnCache">刷新缓存</a-button>
-            <a-button v-if="cdnBindings.length" size="small" danger @click="destroyCdn">删除 CDN 站点</a-button>
+        <section class="form-sec">
+          <div class="form-sec__title">接入配置（幂等：已开通的域名自动跳过，仅补建新增域名）</div>
+          <UiForm layout="vertical" @submit.prevent>
+            <UiFormItem label="CDN 套餐">
+              <UiSelect
+                v-model="cdnPackageId"
+                placeholder="自动选取已购套餐（默认）"
+                :clearable="cdnCfg.package_id != null"
+              >
+                <UiOption v-for="p in cdnPackages" :key="p.id" :value="p.id" :label="pkgLabel(p)" />
+              </UiSelect>
+            </UiFormItem>
+            <UiFormItem label="回源地址">
+              <UiInput
+                v-model="cdnCfg.origin_addr"
+                :placeholder="
+                  cdnStatus.server_ip ? `默认本机公网 IPv4 ${cdnStatus.server_ip}` : '填写源站公网 IPv4 或域名'
+                "
+              />
+            </UiFormItem>
+            <UiFormItem label="回源协议与边缘 HTTPS">
+              <div class="ui-row">
+                <UiRadioGroup v-model:value="cdnCfg.origin_protocol" button :options="originProtocolOptions" />
+                <UiSwitch v-model:checked="cdnCfg.force_https" aria-label="强制 HTTPS" />
+                <span class="ui-hint">强制 HTTPS</span>
+              </div>
+            </UiFormItem>
+            <UiFormItem label="DNS 账户（自动 CNAME）">
+              <UiSelect
+                v-model="cdnDnsAccountId"
+                placeholder="不自动解析"
+                :clearable="!!cdnCfg.dns_account_id"
+              >
+                <UiOption
+                  v-for="a in dnsAccounts"
+                  :key="a.id"
+                  :value="a.id"
+                  :label="`${a.name}（${dnsProviderName(a.provider)}）`"
+                />
+              </UiSelect>
+            </UiFormItem>
+          </UiForm>
+          <div>
+            <UiButton type="primary" :loading="cdnApplying" @click="applyCdnCfg">应用配置</UiButton>
           </div>
-          <p class="hint" style="margin-top: 8px">CNAME 指向 CDN 分配值后加速才生效；「同步 CNAME 解析」会同时移除同名 A/AAAA 记录，结果见「域名解析 → 解析日志」。</p>
-        </div>
+        </section>
+
+        <section class="form-sec">
+          <div class="form-sec__title">已开通域名（{{ cdnBindings.length }}）</div>
+          <UiTable
+            :data="cdnBindings"
+            row-key="domain"
+            empty-title="尚未开通 CDN"
+            empty-description="点击「应用配置」为站点绑定域名开通恒枢云 CDN 加速。"
+          >
+            <UiColumn label="域名" min-width="200">
+              <template #default="{ row }"><span class="ui-mono">{{ row.domain }}</span></template>
+            </UiColumn>
+            <UiColumn label="CNAME" min-width="220">
+              <template #default="{ row }"><span class="ui-mono ui-muted">{{ row.cname || '—' }}</span></template>
+            </UiColumn>
+            <UiColumn label="状态" width="90">
+              <template #default="{ row }">
+                <UiStatusPill :label="row.enabled ? '启用' : '停用'" :tone="row.enabled ? 'ok' : 'neutral'" :dot="false" />
+              </template>
+            </UiColumn>
+          </UiTable>
+
+          <div class="ui-row">
+            <UiSelect
+              v-model="cdnSyncAccount"
+              size="sm"
+              class="cdn-sync-account"
+              placeholder="选择 DNS 账户"
+              :clearable="!!cdnSyncAccount"
+            >
+              <UiOption
+                v-for="a in dnsAccounts"
+                :key="a.id"
+                :value="a.id"
+                :label="`${a.name}（${dnsProviderName(a.provider)}）`"
+              />
+            </UiSelect>
+            <UiButton size="sm" :disabled="!cdnBindings.length" @click="syncCname">同步 CNAME 解析</UiButton>
+            <UiButton size="sm" :disabled="!cdnBindings.length" :loading="cdnRefreshing" @click="refreshCdnCache">
+              刷新缓存
+            </UiButton>
+            <UiButton v-if="cdnBindings.length" type="danger-ghost" size="sm" @click="destroyCdn">
+              删除 CDN 站点
+            </UiButton>
+          </div>
+          <p class="ui-hint">
+            CNAME 指向 CDN 分配值后加速才生效；「同步 CNAME 解析」会同时移除同名 A/AAAA 记录，结果见「域名解析 → 解析日志」。
+          </p>
+        </section>
       </template>
-    </a-modal>
+    </UiModal>
 
     <!-- 域名接入结果（保存站点后的同步执行反馈） -->
-    <a-modal v-model:open="arDlg" title="域名接入结果" width="780px" :footer="null">
-      <WmNotice v-if="arCert" :tone="arCert.ok ? 'success' : 'warning'" class="wm-mb-2">{{ arCert.text }}</WmNotice>
-      <WmTable :data="arRows" size="small" empty-title="没有执行任何接入操作">
-        <WmColumn label="域名" min-width="170"><template #default="{ row }"><span class="wm-mono">{{ row.domain }}</span></template></WmColumn>
-        <WmColumn label="DNS 解析" min-width="220"><template #default="{ row }"><span class="wm-mono">{{ row.dns }}</span></template></WmColumn>
-        <WmColumn label="CDN" min-width="200"><template #default="{ row }">{{ row.cdn }}</template></WmColumn>
-        <WmColumn label="状态" width="90">
-          <template #default="{ row }"><WmStatusPill :label="row.ok ? '成功' : '失败'" :tone="row.ok ? 'success' : 'danger'" :dot="false" /></template>
-        </WmColumn>
-      </WmTable>
-      <p class="hint" style="margin-top: 8px">执行顺序：创建站点（nginx -t 校验）→ 开通 CDN 站点（如选）→ 写 DNS 解析。失败项可在站点行「CDN」管理弹窗重试；解析明细见「域名解析 → 解析日志」。</p>
-    </a-modal>
+    <UiModal v-model:open="arDlg" title="域名接入结果" :width="820" :show-footer="false">
+      <UiAlert v-if="arCert" :tone="arCert.ok ? 'ok' : 'warn'">{{ arCert.text }}</UiAlert>
+      <UiTable :data="arRows" row-key="domain" empty-title="没有执行任何接入操作">
+        <UiColumn label="域名" min-width="170">
+          <template #default="{ row }"><span class="ui-mono">{{ row.domain }}</span></template>
+        </UiColumn>
+        <UiColumn label="DNS 解析" min-width="220">
+          <template #default="{ row }"><span class="ui-mono">{{ row.dns }}</span></template>
+        </UiColumn>
+        <UiColumn label="CDN" min-width="200">
+          <template #default="{ row }">{{ row.cdn }}</template>
+        </UiColumn>
+        <UiColumn label="状态" width="90">
+          <template #default="{ row }">
+            <UiStatusPill :label="row.ok ? '成功' : '失败'" :tone="row.ok ? 'ok' : 'danger'" :dot="false" />
+          </template>
+        </UiColumn>
+      </UiTable>
+      <p class="ui-hint">
+        执行顺序：创建站点（nginx -t 校验）→ 开通 CDN 站点（如选）→ 写 DNS 解析。失败项可在站点行「CDN」管理弹窗重试；解析明细见「域名解析 → 解析日志」。
+      </p>
+    </UiModal>
 
     <!-- NGINX 配置文件 -->
-    <a-modal v-model:open="confDlg" title="Nginx 配置文件（conf.d / sites-enabled）" width="680px" :footer="null">
-      <WmTable :data="confList" size="small" empty-title="没有配置文件">
-        <WmColumn label="文件" min-width="220"><template #default="{ row }"><span class="wm-mono">{{ row.file }}</span></template></WmColumn>
-        <WmColumn label="目录" min-width="200"><template #default="{ row }"><span class="wm-mono wm-text-muted">{{ row.dir }}</span></template></WmColumn>
-        <WmColumn label="面板托管" width="100"><template #default="{ row }"><WmStatusPill :label="row.managed ? '是' : '否'" :tone="row.managed ? 'success' : 'neutral'" :dot="false" /></template></WmColumn>
-        <WmColumn label="操作" width="90" fixed="right"><template #default="{ row }"><a-button size="small" @click="editConf(row)">编辑</a-button></template></WmColumn>
-      </WmTable>
-      <p class="hint" style="margin-top:8px">编辑保存前自动执行 nginx -t 校验，失败自动回滚原文件。</p>
-    </a-modal>
+    <UiModal
+      v-model:open="confDlg"
+      title="Nginx 配置文件（conf.d / sites-enabled）"
+      :width="720"
+      :show-footer="false"
+    >
+      <UiTable :data="confList" row-key="file" empty-title="没有配置文件">
+        <UiColumn label="文件" min-width="220">
+          <template #default="{ row }"><span class="ui-mono">{{ row.file }}</span></template>
+        </UiColumn>
+        <UiColumn label="目录" min-width="200">
+          <template #default="{ row }"><span class="ui-mono ui-muted">{{ row.dir }}</span></template>
+        </UiColumn>
+        <UiColumn label="面板托管" width="100">
+          <template #default="{ row }">
+            <UiStatusPill :label="row.managed ? '是' : '否'" :tone="row.managed ? 'ok' : 'neutral'" :dot="false" />
+          </template>
+        </UiColumn>
+        <UiColumn label="操作" width="90" align="right">
+          <template #default="{ row }">
+            <UiButton size="sm" @click="editConf(row)">编辑</UiButton>
+          </template>
+        </UiColumn>
+      </UiTable>
+      <p class="ui-hint">编辑保存前自动执行 nginx -t 校验，失败自动回滚原文件。</p>
+    </UiModal>
 
     <!-- 配置编辑器 -->
-    <a-modal v-model:open="confEditDlg" :title="'编辑 - ' + (confEditFile.file || '')" width="860px">
-      <a-textarea v-model:value="confContent" :rows="22" class="wm-mono" style="font-size:12px" />
+    <UiModal v-model:open="confEditDlg" :title="'编辑 - ' + (confEditFile.file || '')" :width="860">
+      <UiTextarea v-model="confContent" :rows="22" class="ui-mono conf-editor" />
       <template #footer>
-        <a-button @click="confEditDlg = false">取消</a-button>
-        <a-button type="primary" :loading="confSaving" @click="saveConf">保存（nginx -t 校验并重载）</a-button>
+        <UiButton @click="confEditDlg = false">取消</UiButton>
+        <UiButton type="primary" :loading="confSaving" @click="saveConf">保存（nginx -t 校验并重载）</UiButton>
       </template>
-    </a-modal>
+    </UiModal>
 
     <!-- 站点访问流量（跟随站点：单站点视图） -->
-    <a-drawer v-model:open="trafficDlg" :title="'访问流量 - ' + traffic.site" :width="860">
-      <WmSectionCard title="访问总览" description="PV=请求数、UV=独立 IP、流量=响应字节合计；每分钟增量解析站点日志，CDN 接入站点自动按 X-Forwarded-For 识别真实访客 IP">
+    <UiDrawer v-model:open="trafficDlg" :title="'访问流量 - ' + traffic.site" :width="900">
+      <UiPanel
+        title="访问总览"
+        description="PV=请求数、UV=独立 IP、流量=响应字节合计；每分钟增量解析站点日志，CDN 接入站点自动按 X-Forwarded-For 识别真实访客 IP"
+        :icon="TrendFill"
+      >
         <template #actions>
-          <a-select v-model:value="traffic.days" size="small" style="width: 110px" @change="refreshTraffic">
-            <a-select-option :value="7">近 7 天</a-select-option>
-            <a-select-option :value="14">近 14 天</a-select-option>
-            <a-select-option :value="30">近 30 天</a-select-option>
-          </a-select>
-          <a-button size="small" :loading="traffic.refreshing" @click="runRefresh">立即解析</a-button>
-          <a-button size="small" @click="refreshTraffic">刷新</a-button>
+          <UiSelect v-model="traffic.days" size="sm" class="traffic-days" @change="refreshTraffic">
+            <UiOption :value="7" label="近 7 天" />
+            <UiOption :value="14" label="近 14 天" />
+            <UiOption :value="30" label="近 30 天" />
+          </UiSelect>
+          <UiButton size="sm" :loading="traffic.refreshing" @click="runRefresh">立即解析</UiButton>
+          <UiButton size="sm" :icon="Reload" @click="refreshTraffic">刷新</UiButton>
         </template>
-        <div class="traffic-stats">
-          <div class="traffic-stat"><span class="traffic-stat__k">今日请求 PV</span><b class="traffic-stat__v">{{ fmtInt(traffic.today.pv) }}</b></div>
-          <div class="traffic-stat"><span class="traffic-stat__k">今日访客 UV</span><b class="traffic-stat__v">{{ fmtInt(traffic.today.uv) }}</b></div>
-          <div class="traffic-stat"><span class="traffic-stat__k">今日流量</span><b class="traffic-stat__v">{{ fmtBytes(traffic.today.bytes) }}</b></div>
-          <div class="traffic-stat"><span class="traffic-stat__k">累计独立 IP</span><b class="traffic-stat__v">{{ fmtInt(traffic.total.ips) }}</b></div>
-          <div class="traffic-stat"><span class="traffic-stat__k">累计请求</span><b class="traffic-stat__v">{{ fmtInt(traffic.total.pv) }}</b></div>
-          <div class="traffic-stat"><span class="traffic-stat__k">累计流量</span><b class="traffic-stat__v">{{ fmtBytes(traffic.total.bytes) }}</b></div>
+
+        <div class="ui-grid ui-grid--3">
+          <UiStatCard dense label="今日请求 PV" :value="fmtInt(traffic.today.pv)" :icon="TrendFill" />
+          <UiStatCard dense label="今日访客 UV" :value="fmtInt(traffic.today.uv)" :icon="Avatar" />
+          <UiStatCard dense label="今日流量" :value="fmtBytes(traffic.today.bytes)" :icon="CloudServerOutlined" />
+          <UiStatCard dense label="累计独立 IP" :value="fmtInt(traffic.total.ips)" :icon="Aim" />
+          <UiStatCard dense label="累计请求" :value="fmtInt(traffic.total.pv)" :icon="TrendFill" />
+          <UiStatCard dense label="累计流量" :value="fmtBytes(traffic.total.bytes)" :icon="CloudServerOutlined" />
         </div>
-        <div ref="trafficChartEl" class="traffic-chart"></div>
-        <WmNotice v-if="!traffic.enabled" tone="warning" class="wm-mt-4">统计已停用：停用期间不再解析日志，已统计数据保留；重新开启后从上次进度继续。</WmNotice>
+
+        <div ref="trafficChartEl" class="traffic-chart" />
+
+        <UiAlert v-if="!traffic.enabled" tone="warn">
+          统计已停用：停用期间不再解析日志，已统计数据保留；重新开启后从上次进度继续。
+        </UiAlert>
+
         <template #footer>
-          <div class="traffic-footer">
-            <span class="wm-text-muted">最近解析：{{ traffic.last_scan || '尚未解析' }} · IP 归属地由在线接口后台补全（内网 IP 直接标记）</span>
-            <span style="display: inline-flex; align-items: center; gap: 8px">
-              <span class="wm-text-muted">流量统计</span>
-              <a-switch size="small" checked-children="开" un-checked-children="关" :checked="traffic.enabled" :disabled="auth.role !== 'admin'" @change="toggleTraffic" />
+          <div class="ui-row ui-row--between">
+            <span class="ui-hint">
+              最近解析：{{ traffic.last_scan || '尚未解析' }} · IP 归属地由在线接口后台补全（内网 IP 直接标记）
+            </span>
+            <span class="ui-row ui-row--tight">
+              <span class="ui-hint">流量统计</span>
+              <UiSwitch
+                size="sm"
+                :checked="traffic.enabled"
+                :disabled="auth.role !== 'admin'"
+                aria-label="流量统计开关"
+                @change="toggleTraffic"
+              />
             </span>
           </div>
         </template>
-      </WmSectionCard>
-      <WmSectionCard class="wm-mt-4" title="访问 IP" description="按维度排序的来源 IP 列表：访问次数、累计流量与归属地">
-        <template #actions>
-          <a-select v-model:value="traffic.sort" size="small" style="width: 130px" @change="loadTrafficIPs">
-            <a-select-option value="hits">按访问次数</a-select-option>
-            <a-select-option value="bytes">按累计流量</a-select-option>
-            <a-select-option value="last_at">按最近访问</a-select-option>
-          </a-select>
-          <a-input-search v-model:value="traffic.q" placeholder="搜索 IP" size="small" style="width: 200px" allow-clear @search="loadTrafficIPs" />
-        </template>
-        <WmTable :data="traffic.ipItems" size="small" empty-title="暂无访问记录" empty-description="站点收到访问后，来源 IP 会出现在这里">
-          <WmColumn label="IP / 归属地" min-width="230">
-            <template #default="{ row }">
-              <span class="wm-mono">{{ row.ip }}</span>
-              <div v-if="ipLocText(row)" class="wm-text-muted wm-truncate" style="font-size: 12px; line-height: 1.4" :title="ipISPText(row)">{{ ipLocText(row) }}</div>
-              <div v-else class="wm-text-muted" style="font-size: 12px">归属地查询中…</div>
-            </template>
-          </WmColumn>
-          <WmColumn label="访问次数" width="100"><template #default="{ row }"><b>{{ fmtInt(row.hits) }}</b></template></WmColumn>
-          <WmColumn label="累计流量" width="100"><template #default="{ row }"><span class="wm-mono">{{ fmtBytes(row.bytes_sent) }}</span></template></WmColumn>
-          <WmColumn label="首次访问" width="150"><template #default="{ row }"><span class="wm-mono">{{ row.first_at }}</span></template></WmColumn>
-          <WmColumn label="最近访问" width="150"><template #default="{ row }"><span class="wm-mono">{{ row.last_at }}</span></template></WmColumn>
-        </WmTable>
-        <div class="traffic-footer wm-mt-2">
-          <span class="wm-text-muted">共 {{ fmtInt(traffic.ipTotal) }} 个 IP</span>
-          <a-pagination v-model:current="traffic.page" :page-size="traffic.size" :total="traffic.ipTotal" size="small" :show-size-changer="false" @change="loadTrafficIPs" />
-        </div>
-      </WmSectionCard>
-    </a-drawer>
+      </UiPanel>
 
+      <UiPanel title="访问 IP" description="按维度排序的来源 IP 列表：访问次数、累计流量与归属地" :icon="Aim">
+        <template #actions>
+          <UiSelect v-model="traffic.sort" size="sm" class="traffic-sort" @change="loadTrafficIPs">
+            <UiOption value="hits" label="按访问次数" />
+            <UiOption value="bytes" label="按累计流量" />
+            <UiOption value="last_at" label="按最近访问" />
+          </UiSelect>
+          <div class="ui-input-group ip-search">
+            <UiInput
+              v-model="traffic.q"
+              size="sm"
+              clearable
+              placeholder="搜索 IP"
+              @press-enter="loadTrafficIPs"
+            />
+            <UiButton size="sm" type="primary" :icon="Search" @click="loadTrafficIPs">搜索</UiButton>
+          </div>
+        </template>
+
+        <UiTable
+          :data="traffic.ipItems"
+          row-key="ip"
+          empty-title="暂无访问记录"
+          empty-description="站点收到访问后，来源 IP 会出现在这里"
+        >
+          <UiColumn label="IP / 归属地" min-width="230">
+            <template #default="{ row }">
+              <span class="ui-mono">{{ row.ip }}</span>
+              <div v-if="ipLocText(row)" class="ui-muted ui-truncate ip-loc" :title="ipISPText(row)">
+                {{ ipLocText(row) }}
+              </div>
+              <div v-else class="ui-muted ip-loc">归属地查询中…</div>
+            </template>
+          </UiColumn>
+          <UiColumn label="访问次数" width="100" align="right">
+            <template #default="{ row }"><b class="ui-mono">{{ fmtInt(row.hits) }}</b></template>
+          </UiColumn>
+          <UiColumn label="累计流量" width="110" align="right">
+            <template #default="{ row }"><span class="ui-mono">{{ fmtBytes(row.bytes_sent) }}</span></template>
+          </UiColumn>
+          <UiColumn label="首次访问" width="150">
+            <template #default="{ row }"><span class="ui-mono">{{ row.first_at }}</span></template>
+          </UiColumn>
+          <UiColumn label="最近访问" width="150">
+            <template #default="{ row }"><span class="ui-mono">{{ row.last_at }}</span></template>
+          </UiColumn>
+        </UiTable>
+
+        <template #footer>
+          <div class="ui-row ui-row--between">
+            <span class="ui-hint">共 {{ fmtInt(traffic.ipTotal) }} 个 IP</span>
+            <UiPagination
+              v-model:current="traffic.page"
+              v-model:page-size="traffic.size"
+              :total="traffic.ipTotal"
+              :show-size-changer="false"
+              @change="loadTrafficIPs"
+            />
+          </div>
+        </template>
+      </UiPanel>
+    </UiDrawer>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from '../antd-compat'
-import { Delete, ArrowDown, Box } from '../antd-compat'
 import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
@@ -408,6 +732,22 @@ import { useRouter } from 'vue-router'
 import api from '../api'
 import { chartPalette, fmtBytes, ipISPText, ipLocText } from '../utils'
 import { useAuth } from '../stores/auth'
+import { toast, confirmBox } from '../ui/feedback'
+import {
+  ArrowDown,
+  Delete,
+  PlusOutlined,
+  Reload,
+  Search,
+  Connection,
+  Shield,
+  StampFill,
+  TrendFill,
+  CircleCheckFilled,
+  CloudServerOutlined,
+  Aim,
+  Avatar
+} from '../ui/icons'
 
 const router = useRouter()
 const auth = useAuth()
@@ -423,7 +763,7 @@ const nginx = ref<any>({})
 const sites = ref<any[]>([])
 // 筛选：seg = 主分类分段器；subFilter = 后端项目子类（选中时优先）
 const seg = ref('all')
-const subFilter = ref('')
+const subFilter = ref<any>('')
 const typeFilter = computed(() => subFilter.value || seg.value)
 watch(seg, () => { subFilter.value = '' })
 
@@ -457,6 +797,30 @@ const backendTypes = [
   { id: 'dotnet', name: '.Net' },
   { id: 'other', name: '其他' }
 ]
+const subTypeOptions = [
+  { value: '', label: '无（纯反代）' },
+  { value: 'java', label: 'Java 项目' },
+  { value: 'node', label: 'Node 项目' },
+  { value: 'go', label: 'Go 项目' },
+  { value: 'python', label: 'Python 项目' },
+  { value: 'dotnet', label: '.Net 项目' },
+  { value: 'other', label: '其他项目' }
+]
+const siteTypeOptions = [
+  { value: 'static', label: '静态站' },
+  { value: 'php', label: 'PHP 站' },
+  { value: 'proxy', label: '反向代理' }
+]
+const accessModeOptions = [
+  { value: 'direct', label: '直接接入' },
+  { value: 'cdn', label: 'CDN 加速（恒枢云）' },
+  { value: 'none', label: '暂不解析' }
+]
+const originProtocolOptions = [
+  { value: 'follow', label: '跟随源站' },
+  { value: 'http', label: 'HTTP' },
+  { value: 'https', label: 'HTTPS' }
+]
 
 const catCounts = computed(() => {
   const m: Record<string, number> = { all: sites.value.length }
@@ -475,6 +839,10 @@ const totalStats = computed(() => {
     https: list.filter((r: any) => !!r.ssl_cert).length
   }
 })
+
+const cdnTotal = computed(() =>
+  Object.values(cdnMap.value).reduce((n, list) => n + (Array.isArray(list) ? list.length : 0), 0)
+)
 
 const certs = ref<any[]>([])
 const dnsAccounts = ref<any[]>([])
@@ -630,7 +998,7 @@ const dlgTitle = computed(() => {
 // PHP 版本下拉：读取面板（运行时模块）已安装的 PHP，选中即得到对应 FPM socket
 const PHP_CUSTOM = '__custom__'
 const phpRt = ref<any[]>([])
-const phpChoice = ref('')
+const phpChoice = ref<any>('')
 
 // 由 FPM systemd 单元名推导 socket：Debian/Ubuntu php8.2-fpm → /run/php/php8.2-fpm.sock；RHEL/Remi php-fpm → /run/php-fpm/www.sock
 function phpSocketOf(inst: any) {
@@ -655,6 +1023,24 @@ const phpOptions = computed(() => {
 
 watch(phpChoice, (v) => {
   if (v !== PHP_CUSTOM) form.php_socket = v || ''
+})
+
+// UiSelect 清空时给 undefined：这里统一归一化回后端认的空值
+const sslCert = computed<any>({
+  get: () => form.ssl_cert || '',
+  set: (v) => { form.ssl_cert = v || '' }
+})
+const dnsAccountId = computed<any>({
+  get: () => (form.dns_account_id ? form.dns_account_id : undefined),
+  set: (v) => { form.dns_account_id = v || 0 }
+})
+const cdnPackageId = computed<any>({
+  get: () => (cdnCfg.package_id == null ? undefined : cdnCfg.package_id),
+  set: (v) => { cdnCfg.package_id = v == null ? null : v }
+})
+const cdnDnsAccountId = computed<any>({
+  get: () => (cdnCfg.dns_account_id ? cdnCfg.dns_account_id : undefined),
+  set: (v) => { cdnCfg.dns_account_id = v || 0 }
 })
 
 async function load() {
@@ -769,15 +1155,15 @@ async function save() {
   }
   const mode = snapshot.body.access_mode
   if (mode === 'direct' && !snapshot.dnsAccountId) {
-    ElMessage.warning('直接接入需要选择 DNS 账户，或改选其他接入方式')
+    toast.warning('直接接入需要选择 DNS 账户，或改选其他接入方式')
     return
   }
   if (snapshot.autoCert && !snapshot.dnsAccountId) {
-    ElMessage.warning('自动申请证书需要 DNS 账户（DNS-01 验证）：请在「域名接入」处选择')
+    toast.warning('自动申请证书需要 DNS 账户（DNS-01 验证）：请在「域名接入」处选择')
     return
   }
   if (mode === 'cdn' && !cdnStatus.value.valid) {
-    ElMessage.warning('CDN API 密钥未配置或已失效：请到「系统设置 → 接入与扩展」配置后再选择 CDN 加速')
+    toast.warning('CDN API 密钥未配置或已失效：请到「系统设置 → 接入与扩展」配置后再选择 CDN 加速')
     return
   }
   saving.value = true
@@ -785,14 +1171,14 @@ async function save() {
   arRows.value = []
   let accessRows: any[] = []
   let certResult: { ok: boolean; text: string } | null = null
-  const warn = (message: string) => { if (current()) ElMessage.warning(message) }
+  const warn = (message: string) => { if (current()) toast.warning(message) }
   try {
     let siteId = snapshot.id
     if (siteId) await api.put(`/sites/${siteId}`, snapshot.body)
     else siteId = ((await api.post('/sites', snapshot.body)) as any).id
     if (current()) {
       dlg.value = false
-      ElMessage.success('已保存并重载 Nginx')
+      toast.success('已保存并重载 Nginx')
       load()
     }
     // 保存 → 域名接入 → DNS-01 签发 → 绑定，始终使用同一站点的快照。
@@ -875,7 +1261,7 @@ async function del(row: any) {
     ? `确认删除站点「${row.name}」？（将删除网站文件 ${root}、移除 Nginx 配置，并自动清理 DNS 解析记录与恒枢云 CDN 站点，不可恢复）`
     : `确认删除站点「${row.name}」？（移除 Nginx 配置，自动清理 DNS 解析记录与恒枢云 CDN 站点；根目录不在 /www/wwwroot 下，网站文件保持不动）`
   try {
-    await ElMessageBox.confirm(msg, '删除站点', { type: 'warning' })
+    await confirmBox({ title: '删除站点', content: msg, okText: '删除', cancelText: '取消', danger: true })
   } catch {
     return
   }
@@ -883,7 +1269,7 @@ async function del(row: any) {
   const warns: string[] = []
   if (r?.warn) warns.push(r.warn)
   if (r?.cdn_errors?.length) warns.push('恒枢云 CDN 清理：' + (r.cdn_errors as string[]).join('；'))
-  if (warns.length) ElMessage.warning(warns.join('；'))
+  if (warns.length) toast.warning(warns.join('；'))
   load()
   loadCdnMap()
 }
@@ -912,13 +1298,8 @@ function openRoot(row: any) {
   router.push('/files?path=' + encodeURIComponent(String(row.root || '')))
 }
 
-async function reloadNginx() {
-  await api.post('/sites/nginx/reload')
-  ElMessage.success('已重载')
-}
-
 // Nginx 下拉菜单分发
-function onNginxMenu({ key }: any) {
+function onNginxMenu(key: string) {
   if (key === 'configs') openConfigs()
   else if (key === 'import') importScan()
   else nginxDo(key)
@@ -929,17 +1310,26 @@ const nginxLabel = computed(() => {
   if (!nginx.value.installed) return 'Nginx 未安装'
   return nginx.value.running ? 'Nginx 运行中' : 'Nginx 已停止'
 })
+const nginxTone = computed<'ok' | 'warn' | 'danger'>(() =>
+  nginx.value.installed ? (nginx.value.running ? 'ok' : 'warn') : 'danger'
+)
 
 async function nginxDo(action: string) {
   if (action === 'stop') {
     try {
-      await ElMessageBox.confirm('停止 Nginx 后所有网站将无法访问，继续？', '停止确认', { type: 'error' })
+      await confirmBox({
+        title: '停止确认',
+        content: '停止 Nginx 后所有网站将无法访问，继续？',
+        okText: '停止',
+        cancelText: '取消',
+        danger: true
+      })
     } catch { return }
   }
   acting.value = action
   try {
     await api.post('/sites/nginx/action', { action }, { timeout: 120000 })
-    ElMessage.success(action === 'start' ? '已启动' : action === 'stop' ? '已停止' : action === 'restart' ? '已重启' : '已重载')
+    toast.success(action === 'start' ? '已启动' : action === 'stop' ? '已停止' : action === 'restart' ? '已重启' : '已重载')
     load()
   } finally {
     acting.value = ''
@@ -981,7 +1371,7 @@ async function saveConf() {
       file: confEditFile.value.file, dir: confEditFile.value.dir,
       content: confContent.value, reload: true
     }, { timeout: 120000 })
-    ElMessage.success('已保存并重载')
+    toast.success('已保存并重载')
     confEditDlg.value = false
     loadConfigs()
   } finally {
@@ -994,12 +1384,17 @@ const importing = ref(false)
 
 async function importScan() {
   try {
-    await ElMessageBox.confirm('扫描系统 Nginx 配置目录（conf.d / sites-enabled），把已有站点导入面板管理（面板自建配置跳过）。继续？', '同步系统站点', { type: 'warning' })
+    await confirmBox({
+      title: '同步系统站点',
+      content: '扫描系统 Nginx 配置目录（conf.d / sites-enabled），把已有站点导入面板管理（面板自建配置跳过）。继续？',
+      okText: '继续',
+      cancelText: '取消'
+    })
   } catch { return }
   importing.value = true
   try {
     const r: any = await api.post('/sites/import', {}, { timeout: 120000 })
-    ElMessage.success(`导入 ${r?.imported ?? 0} 个站点，已存在 ${r?.exists ?? 0} 个`)
+    toast.success(`导入 ${r?.imported ?? 0} 个站点，已存在 ${r?.exists ?? 0} 个`)
     load()
   } finally {
     importing.value = false
@@ -1010,7 +1405,7 @@ async function installNginx() {
   installing.value = true
   try {
     await api.post('/sites/nginx/install', {}, { timeout: 600000 })
-    ElMessage.success('安装完成')
+    toast.success('安装完成')
     load()
   } finally {
     installing.value = false
@@ -1031,12 +1426,12 @@ onMounted(load)
 const cdnDlg = ref(false)
 const cdnSite = ref<any>(null)
 const cdnBindings = ref<any[]>([])
-const cdnSyncAccount = ref(0 as any)
+const cdnSyncAccount = ref<any>(undefined)
 
 function openCdn(row: any) {
   cdnSite.value = row
   cdnDlg.value = true
-  cdnSyncAccount.value = 0
+  cdnSyncAccount.value = undefined
   loadSiteCdnBindings()
   if (!cdnStatus.value.configured || !cdnStatus.value.valid) loadCdnStatus()
 }
@@ -1060,13 +1455,13 @@ async function applyCdnCfg() {
 }
 
 async function syncCname() {
-  if (!cdnSyncAccount.value) { ElMessage.warning('请先选择 DNS 账户'); return }
+  if (!cdnSyncAccount.value) { toast.warning('请先选择 DNS 账户'); return }
   const r: any = await api.post(`/cdn/sites/${cdnSite.value.id}/cname`, { dns_account_id: cdnSyncAccount.value })
   const failed = r?.failed || 0
   if (failed) {
-    ElMessage.warning(`已同步 ${r?.synced ?? 0} 个域名，其中失败 ${failed} 个（明细见「域名解析 → 解析日志」）`)
+    toast.warning(`已同步 ${r?.synced ?? 0} 个域名，其中失败 ${failed} 个（明细见「域名解析 → 解析日志」）`)
   } else {
-    ElMessage.success(`已同步 ${r?.synced ?? 0} 个域名的 CNAME 解析`)
+    toast.success(`已同步 ${r?.synced ?? 0} 个域名的 CNAME 解析`)
   }
 }
 
@@ -1074,17 +1469,23 @@ async function refreshCdnCache() {
   cdnRefreshing.value = true
   try {
     const r: any = await api.post(`/cdn/sites/${cdnSite.value.id}/refresh`, {})
-    ElMessage.success(`已提交 ${r?.count ?? 0} 条 URL 刷新请求`)
+    toast.success(`已提交 ${r?.count ?? 0} 条 URL 刷新请求`)
   } finally { cdnRefreshing.value = false }
 }
 
 async function destroyCdn() {
   try {
-    await ElMessageBox.confirm('将删除恒枢云侧的 CDN 站点并清除绑定记录（不可撤销）。删除后请自行把域名解析改回 A 记录指向服务器 IP，否则域名无法访问。', '删除 CDN 站点', { type: 'warning' })
+    await confirmBox({
+      title: '删除 CDN 站点',
+      content: '将删除恒枢云侧的 CDN 站点并清除绑定记录（不可撤销）。删除后请自行把域名解析改回 A 记录指向服务器 IP，否则域名无法访问。',
+      okText: '删除',
+      cancelText: '取消',
+      danger: true
+    })
   } catch { return }
   const r: any = await api.delete(`/cdn/sites/${cdnSite.value.id}`)
-  if (r?.errors?.length) ElMessage.warning('部分删除失败：' + r.errors.join('；'))
-  else ElMessage.success('已删除 CDN 站点')
+  if (r?.errors?.length) toast.warning('部分删除失败：' + r.errors.join('；'))
+  else toast.success('已删除 CDN 站点')
   loadSiteCdnBindings()
   loadCdnMap()
 }
@@ -1097,7 +1498,7 @@ const bakLoading = ref(false)
 const bakCreating = ref(false)
 const uploadBakFile = ref<File | null>(null)
 
-// a-upload 手动模式：拦截文件，不走自动上传
+// UiUpload 手动模式：拦截文件，不走自动上传
 function pickBakFile(f: File) {
   uploadBakFile.value = f
   return false
@@ -1131,7 +1532,7 @@ async function createSiteBackup() {
   bakCreating.value = true
   try {
     const r: any = await api.post('/sites/' + bakSite.value.id + '/backup', {}, { timeout: 1800000 })
-    ElMessage.success('备份完成：' + (r?.file || ''))
+    toast.success('备份完成：' + (r?.file || ''))
     loadSiteBackups()
   } finally {
     bakCreating.value = false
@@ -1144,19 +1545,31 @@ function downloadSiteBackup(row: any) {
 
 async function restoreSiteBackup(row: any) {
   try {
-    await ElMessageBox.confirm('将用备份「' + row.file + '」覆盖站点数据并自动留存当前数据，继续？', '恢复确认', { type: 'warning' })
+    await confirmBox({
+      title: '恢复确认',
+      content: '将用备份「' + row.file + '」覆盖站点数据并自动留存当前数据，继续？',
+      okText: '恢复',
+      cancelText: '取消',
+      danger: true
+    })
   } catch { return }
   const fd = new FormData()
   fd.append('id', String(bakSite.value.id))
   fd.append('file', row.file)
   const r: any = await api.post('/sites/backups/restore', fd, { timeout: 1800000, headers: { 'Content-Type': 'multipart/form-data' } })
-  ElMessage.success(r?.message || '恢复完成')
+  toast.success(r?.message || '恢复完成')
   loadSiteBackups()
 }
 
 async function deleteSiteBackup(row: any) {
   try {
-    await ElMessageBox.confirm('删除备份「' + row.file + '」？', '删除', { type: 'warning' })
+    await confirmBox({
+      title: '删除',
+      content: '删除备份「' + row.file + '」？',
+      okText: '删除',
+      cancelText: '取消',
+      danger: true
+    })
   } catch { return }
   await api.delete('/sites/backups', { params: { file: row.file } })
   loadSiteBackups()
@@ -1165,13 +1578,19 @@ async function deleteSiteBackup(row: any) {
 async function uploadRestore() {
   if (!uploadBakFile.value || !bakSite.value?.id) return
   try {
-    await ElMessageBox.confirm('上传的备份将覆盖站点数据并自动留存当前数据，继续？', '上传恢复', { type: 'warning' })
+    await confirmBox({
+      title: '上传恢复',
+      content: '上传的备份将覆盖站点数据并自动留存当前数据，继续？',
+      okText: '恢复',
+      cancelText: '取消',
+      danger: true
+    })
   } catch { return }
   const fd = new FormData()
   fd.append('id', String(bakSite.value.id))
   fd.append('file', uploadBakFile.value)
   const r: any = await api.post('/sites/backups/restore', fd, { timeout: 1800000, headers: { 'Content-Type': 'multipart/form-data' } })
-  ElMessage.success(r?.message || '恢复完成')
+  toast.success(r?.message || '恢复完成')
   uploadBakFile.value = null
   loadSiteBackups()
 }
@@ -1260,7 +1679,7 @@ async function toggleTraffic(v: any) {
   try {
     await api.post('/traffic/enabled', { enabled: !!v })
     traffic.enabled = !!v
-    ElMessage.success(v ? '流量统计已开启' : '流量统计已停用')
+    toast.success(v ? '流量统计已开启' : '流量统计已停用')
   } catch { /* api 层已弹窗 */ }
 }
 
@@ -1316,39 +1735,61 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.sub-filter { width: 168px; }
+/* 列表工具条：分段器 + 后端子类 + 结果计数 */
+.site-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-s2);
+  flex-wrap: wrap;
+  padding: 10px var(--ui-s4);
+  border-bottom: 1px solid var(--ui-line);
+}
+.site-toolbar__sub { width: 176px; }
 
-/* 根目录跳转链接 */
-.root-link { cursor: pointer; color: var(--wm-ink-3, #8a8f99); text-decoration: none; }
-.root-link:hover { color: var(--wm-primary, #1668dc); }
+/* 行内操作：紧凑、不换行 */
+.site-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  flex-wrap: nowrap;
+}
+
+/* 根目录跳转 */
+.site-root { font-size: var(--ui-fs-12); line-height: 1.5; }
+.site-root .ui-link { font-family: var(--ui-mono); word-break: break-all; }
+
+/* 表单分组：发丝线 + 标题，不套卡片 */
+.form-sec { display: flex; flex-direction: column; gap: var(--ui-s3); min-width: 0; }
+.form-sec + .form-sec { padding-top: var(--ui-s4); border-top: 1px solid var(--ui-line); }
+.form-sec__title { font-size: var(--ui-fs-13); font-weight: 600; color: var(--ui-ink); }
+
+/* 附加路径规则 */
+.loc-row {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr) auto;
+  gap: var(--ui-s2);
+  align-items: center;
+}
 
 /* 备份上传 */
-.bak-upload { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
-.bak-upload__name { font-size: 12px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bak-upload { display: flex; align-items: center; gap: var(--ui-s2); flex-wrap: wrap; }
+.bak-upload__name { max-width: 260px; }
 
-/* 站点访问流量 */
-.traffic-stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
-}
-.traffic-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px 14px;
-  border: 1px solid var(--wm-line);
-  border-radius: 10px;
-  background: var(--wm-surface-2);
-}
-.traffic-stat__k { font-size: 11px; color: var(--wm-ink-3); }
-.traffic-stat__v { font-size: 20px; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.traffic-chart { height: 260px; margin-top: var(--wm-s3); }
-.traffic-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+/* CDN 弹窗内的同步账户选择 */
+.cdn-sync-account { width: 200px; }
+
+/* 流量抽屉 */
+.traffic-days { width: 110px; }
+.traffic-sort { width: 130px; }
+.ip-search { width: 220px; }
+.ip-loc { font-size: var(--ui-fs-12); line-height: 1.4; }
+.traffic-chart { height: 260px; }
+
+/* Nginx 配置编辑器：等宽、紧凑 */
+.conf-editor :deep(.ui-textarea) {
+  font-family: var(--ui-mono);
+  font-size: var(--ui-fs-12);
+  line-height: 1.6;
 }
 </style>

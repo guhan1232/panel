@@ -102,21 +102,23 @@ export function component(relative, options = {}) {
   const storage = new Map()
   let exposed = {}
   const noop = () => {}
-  const compat = new Proxy({
-    ElMessage: Object.fromEntries(['success', 'warning', 'error', 'info'].map(level => [level, text => messages.push({ level, text })])),
-    ElMessageBox: { confirm: options.confirm || (() => Promise.resolve()), prompt: () => Promise.resolve({ value: '' }) }
-  }, { get: (target, key) => target[key] || noop })
+  const toast = level => text => messages.push({ level, text })
   const modules = {
     vue: { ...vue, onMounted: fn => mounted.push(fn), onBeforeUnmount: fn => unmount.push(fn), useAttrs: () => attrs, useSlots: () => slots },
     'vue-router': { useRouter: () => ({ push: noop }), useRoute: () => ({ query: {} }) },
     '../api': { default: api },
-    '../antd-compat': compat,
     '../utils': new Proxy({}, { get: () => noop }),
     '../stores/auth': { useAuth: () => ({}) },
+    '../ui/feedback': {
+      toast: { success: toast('success'), warning: toast('warning'), error: toast('error'), info: toast('info') },
+      confirmBox: options.confirm || (() => Promise.resolve('confirm')),
+      promptBox: () => Promise.resolve({ value: '' }),
+      loadingDirective: {}
+    },
+    '../ui/icons': new Proxy({}, { get: () => ({}) }),
     'echarts/core': { use: noop },
     'echarts/charts': {}, 'echarts/components': {}, 'echarts/renderers': {},
     '@ant-design/icons-vue': {},
-    './WmEmptyState.vue': { default: {} },
     '../components/files/FileIcon.vue': { default: {} },
     '../components/files/FileTree.vue': { default: {} },
     '../components/files/RecyclePanel.vue': { default: {} },

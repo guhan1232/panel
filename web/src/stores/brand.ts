@@ -5,27 +5,27 @@ import api from '../api'
 
 export const DEFAULT_PANEL_NAME = '寒语馨面板'
 
-// 默认全局背景（岛屿插画，语雀 CDN 直连）：未配置/清除背景时使用。
-export const DEFAULT_BG_URL =
-  'https://cdn.nlark.com/yuque/0/2026/png/40641646/1788437506091-42ed31de-86a9-4264-be1f-5bd9d5b12004.png'
-
 const name = ref(localStorage.getItem('wm_panel_name') || DEFAULT_PANEL_NAME)
 const loaded = ref(false)
+const hasBg = ref(false)
 
-// 应用全局背景：upload/url/默认岛屿插画写入 CSS 变量（body 与登录页共用）。
+// 应用全局背景：仅 upload/url 且有地址时写入 CSS 变量（body 与登录页共用）；未配置/清除后为纯色底。
 export function applyBg(cfg: any) {
   const root = document.documentElement
   const mode = cfg?.mode || 'none'
   let url = String(cfg?.url || '')
-  if (mode === 'upload') {
-    url = url ? `${url}?v=${encodeURIComponent(cfg?.v || '')}` : DEFAULT_BG_URL
-  } else if (mode === 'url') {
-    if (!url) url = DEFAULT_BG_URL
-  } else {
-    url = DEFAULT_BG_URL
+  if (mode === 'upload' && url) {
+    url = `${url}?v=${encodeURIComponent(cfg?.v || '')}`
   }
-  root.style.setProperty('--wm-app-bg', `url("${url}")`)
-  root.classList.add('wm-has-bg')
+  if ((mode !== 'upload' && mode !== 'url') || !url) {
+    root.style.removeProperty('--ui-app-bg')
+    root.classList.remove('ui-has-bg')
+    hasBg.value = false
+    return
+  }
+  root.style.setProperty('--ui-app-bg', `url("${url}")`)
+  root.classList.add('ui-has-bg')
+  hasBg.value = true
 }
 
 export function useBrand() {
@@ -46,5 +46,5 @@ export function useBrand() {
       /* 背景配置读取失败保持现状 */
     }
   }
-  return { name, loaded, load, applyBg, DEFAULT_PANEL_NAME }
+  return { name, loaded, hasBg, load, applyBg, DEFAULT_PANEL_NAME }
 }

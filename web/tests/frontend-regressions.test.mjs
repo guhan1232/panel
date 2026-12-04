@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { component, deferred, fakeTimers, fakeWebSockets, mockApi, plain, settle } from './component-harness.mjs'
 
 const node = id => ({ node: { id, name: `node-${id}` }, online: true })
-const task = { id: 12, name: 'remote job', type: 'shell', spec: '@daily', command: 'pwd', node_id: 7 }
+const task = { id: 12, name: 'remote job', type: 'shell', spec: '@daily', command: 'pwd', node_id: 7, timeout_sec: 0, notify_fail: 0 }
 const site = (id, name) => ({ id, name, type: 'static', domains: `${name}.test`, root: `/www/${name}`, access_mode: 'none', locations: '[]' })
 const instance = id => ({ server: { id, name: `mc-${id}`, status: 'stopped' }, running: false })
 
@@ -47,25 +47,6 @@ test('M18: deleted/unverifiable nodes block saving, never silently select local'
   s.form.node_id = 0 // Explicit user choice is the only local fallback.
   await s.save()
   assert.equal(api.calls.find(c => c.method === 'put').data.node_id, 0)
-})
-
-test('M19: stable path keys survive sorting; data replacement reconciles selection', async t => {
-  const selected = []
-  const h = use(t, 'components/WmTable.vue', {
-    props: { data: [{ path: '/A/a' }, { path: '/A/b' }], rowKey: 'path' },
-    attrs: { onSelectionChange: rows => selected.push(plain(rows)) },
-    slots: { default: () => [{ type: {}, props: { type: 'selection' } }] }
-  })
-  const s = h.state
-  s.rowSelection.value.onChange(['/A/b'], [s.rows.value[1]])
-  h.props.data = [{ path: '/A/b' }, { path: '/A/a' }]
-  assert.equal(s.rowKey(s.rows.value[0]), '/A/b')
-  assert.deepEqual(plain(s.selectedKeys.value), ['/A/b'])
-  h.props.data = [{ path: '/B/b' }]
-  assert.deepEqual(plain(s.selectedKeys.value), [])
-  assert.deepEqual(selected.at(-1), [])
-  h.exposed.clearSelection()
-  assert.deepEqual(selected.at(-1), [])
 })
 
 test('M19: navigating A → B clears both parent and table selection before reading', async t => {

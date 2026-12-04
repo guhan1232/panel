@@ -1,13 +1,14 @@
 <template>
-  <div class="wm-page">
-    <a-tabs v-model:activeKey="tab" @change="syncTab">
-      <a-tab-pane key="firewall" tab="防火墙">
+  <div class="ui-page">
+    <!-- 合并页：防火墙 + 安全盘点（懒加载原视图，?tab= 支持直达） -->
+    <UiTabs v-model:active-key="tab" @change="syncTab">
+      <UiTabPane key="firewall" tab="防火墙">
         <FirewallView />
-      </a-tab-pane>
-      <a-tab-pane key="scan" tab="安全盘点">
+      </UiTabPane>
+      <UiTabPane key="scan" tab="安全盘点">
         <SecurityView />
-      </a-tab-pane>
-    </a-tabs>
+      </UiTabPane>
+    </UiTabs>
   </div>
 </template>
 

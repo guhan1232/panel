@@ -48,19 +48,19 @@ export function chartPalette() {
   const s = getComputedStyle(document.documentElement)
   const read = (name: string, fallback: string) => s.getPropertyValue(name).trim() || fallback
   return {
-    accent: read('--wm-primary', '#18181b'),
-    success: read('--wm-success', '#059669'),
-    warning: read('--wm-warning', '#d97706'),
-    muted: read('--wm-ink-3', '#a1a1aa'),
-    line: read('--wm-line', '#e4e4e7'),
-    surface: read('--wm-surface', '#ffffff'),
-    ink: read('--wm-ink', '#18181b')
+    accent: read('--ui-primary', '#2f6bff'),
+    success: read('--ui-ok', '#0f9d68'),
+    warning: read('--ui-warn', '#c97a06'),
+    muted: read('--ui-ink-3', '#727d8d'),
+    line: read('--ui-line', '#dde3eb'),
+    surface: read('--ui-panel', '#ffffff'),
+    ink: read('--ui-ink', '#11151c')
   }
 }
 
 // 终端/代码块深色底（CSS 变量运行时读取，供 xterm theme 使用）
 export function codeBg(): string {
-  return getComputedStyle(document.documentElement).getPropertyValue('--wm-code-bg').trim() || '#10162b'
+  return getComputedStyle(document.documentElement).getPropertyValue('--ui-code-bg').trim() || '#141a22'
 }
 
 export function fmtTime(t?: string | number | null): string {

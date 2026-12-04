@@ -1,141 +1,229 @@
 <template>
-  <div class="wm-page">
-    <WmSectionCard title="证书列表" description="ACME 证书剩余 30 天内自动续期，到期前推送告警" flush>
+  <div class="ui-page">
+    <UiPanel
+      title="证书列表"
+      description="ACME 证书剩余 30 天内自动续期，到期前推送告警"
+      :icon="Stamp"
+      flush
+    >
       <template #actions>
-        <span class="wm-text-muted wm-row-stats">{{ certs.length }} 张证书 · {{ expiringCount }} 张即将到期</span>
+        <UiStatusPill :label="`${certs.length} 张证书`" tone="neutral" :dot="false" mono />
+        <UiStatusPill
+          :label="`${expiringCount} 张即将到期`"
+          :tone="expiringCount ? 'warn' : 'ok'"
+          :dot="false"
+          mono
+        />
+        <UiButton size="sm" @click="upDlg = true">上传证书</UiButton>
+        <UiButton size="sm" type="primary" @click="openIssue">申请证书</UiButton>
+        <UiButton size="sm" @click="load">刷新</UiButton>
       </template>
-      <WmToolbar>
-        <template #end>
-          <a-button size="small" @click="upDlg = true">上传证书</a-button>
-          <a-button type="primary" size="small" @click="openIssue">申请证书</a-button>
-          <a-button size="small" @click="load">刷新</a-button>
-        </template>
-        <template #note>签发使用 HTTP-01 校验，需 80 端口可达本服务器。</template>
-      </WmToolbar>
-      <WmTable :data="certs" v-loading="loading" empty-title="还没有托管证书" empty-description="上传已有证书，或通过 Let's Encrypt 自动签发。">
-        <template #empty>
-          <WmEmptyState compact title="还没有托管证书" description="上传已有证书，或通过 Let's Encrypt 自动签发；ACME 证书剩余 30 天内自动续期。">
-            <template #action>
-              <a-button type="primary" @click="openIssue">申请证书</a-button>
+
+      <div v-loading="loading">
+        <UiTable
+          :data="certs"
+          empty-title="还没有托管证书"
+          empty-description="上传已有证书，或通过 Let's Encrypt 自动签发。"
+        >
+          <template #empty>
+            <UiEmpty
+              compact
+              title="还没有托管证书"
+              description="上传已有证书，或通过 Let's Encrypt 自动签发；ACME 证书剩余 30 天内自动续期。"
+            >
+              <template #action>
+                <UiButton type="primary" @click="openIssue">申请证书</UiButton>
+              </template>
+            </UiEmpty>
+          </template>
+
+          <UiColumn prop="domain" label="主域名" min-width="170">
+            <template #default="{ row }"><b class="ui-mono">{{ row.domain }}</b></template>
+          </UiColumn>
+          <UiColumn label="包含域名" min-width="250">
+            <template #default="{ row }">
+              <div class="ui-mono ui-truncate" :title="(row.domains || []).join(', ')">
+                {{ (row.domains || []).join(', ') }}
+              </div>
             </template>
-          </WmEmptyState>
-        </template>
-        <WmColumn prop="domain" label="主域名" min-width="170"><template #default="{ row }"><b class="wm-mono">{{ row.domain }}</b></template></WmColumn>
-        <WmColumn label="包含域名" min-width="250"><template #default="{ row }"><span class="wm-mono">{{ (row.domains || []).join(', ') }}</span></template></WmColumn>
-        <WmColumn label="到期时间" width="130"><template #default="{ row }"><span class="wm-mono">{{ row.not_after?.slice(0, 10) }}</span></template></WmColumn>
-        <WmColumn label="剩余" width="110">
-          <template #default="{ row }">
-            <WmStatusPill :label="`${row.days_left} 天`" :tone="row.days_left < 15 ? 'danger' : row.days_left < 30 ? 'warning' : 'success'" />
-          </template>
-        </WmColumn>
-        <WmColumn label="来源" width="100">
-          <template #default="{ row }"><WmStatusPill :label="sourceLabel(row.source)" :tone="row.source === 'upload' ? 'neutral' : 'info'" :dot="false" mono /></template>
-        </WmColumn>
-        <WmColumn label="操作" width="130" fixed="right">
-          <template #default="{ row }">
-            <a-button type="link" size="small" @click="openDeploy(row)">部署</a-button>
-            <a-button type="link" size="small" danger @click="del(row)">删除</a-button>
-          </template>
-        </WmColumn>
-      </WmTable>
-    </WmSectionCard>
+          </UiColumn>
+          <UiColumn label="到期时间" width="130">
+            <template #default="{ row }"><span class="ui-mono">{{ row.not_after?.slice(0, 10) }}</span></template>
+          </UiColumn>
+          <UiColumn label="剩余" width="110">
+            <template #default="{ row }">
+              <UiStatusPill
+                :label="`${row.days_left} 天`"
+                :tone="row.days_left < 15 ? 'danger' : row.days_left < 30 ? 'warn' : 'ok'"
+              />
+            </template>
+          </UiColumn>
+          <UiColumn label="来源" width="100">
+            <template #default="{ row }">
+              <UiStatusPill
+                :label="sourceLabel(row.source)"
+                :tone="row.source === 'upload' ? 'neutral' : 'info'"
+                :dot="false"
+                mono
+              />
+            </template>
+          </UiColumn>
+          <UiColumn label="操作" width="150" align="right">
+            <template #default="{ row }">
+              <div class="ui-row ui-row--tight ui-row--end">
+                <UiButton type="text" size="sm" @click="openDeploy(row)">部署</UiButton>
+                <UiButton type="text" size="sm" class="ui-danger-text" @click="del(row)">删除</UiButton>
+              </div>
+            </template>
+          </UiColumn>
+        </UiTable>
+      </div>
+    </UiPanel>
 
     <!-- 付费证书（XinSSL 商业 SSL）：账户配置 / 产品下单 / 验证 / 导入 -->
     <PaidCertPanel />
 
-    <a-drawer v-model:open="issueDlg" title="申请免费证书（ACME）" :width="680">
-      <a-form layout="vertical">
-        <div class="wm-form-sec">
-          <div class="wm-form-sec__title">基本信息</div>
-          <a-form-item label="证书 CA">
-            <a-select v-model:value="issue.ca" style="width: 100%" option-label-prop="label">
-              <a-select-option v-for="ca in cas" :key="ca.id" :value="ca.id" :label="ca.name">{{ ca.name }}</a-select-option>
-            </a-select>
-            <div v-if="curCA && curCA.doc" class="hint">{{ curCA.doc }}</div>
-          </a-form-item>
-          <a-form-item label="域名 / IP"><a-input v-model:value="issue.domains" placeholder="example.com, www.example.com 或公网 IP（如 1.2.3.4）" /></a-form-item>
-          <WmNotice v-if="isIPCert" tone="warning" class="wm-mt-2">
-            检测到 IP 地址：IP 证书仅 Let's Encrypt 支持，强制使用 shortlived 短有效期（约 6 天，自动续期）；仅支持 HTTP-01（占用 80 端口）或 TLS-ALPN-01（占用 443 端口）验证，不支持 DNS 验证；签发期间对应端口必须可达且未被占用（如 nginx 正占用请临时停用）。
-          </WmNotice>
-          <a-form-item label="邮箱" style="margin-bottom: 0"><a-input v-model:value="issue.email" placeholder="用于 ACME 账户注册" /></a-form-item>
-        </div>
-        <div class="wm-form-sec" v-if="curCA && curCA.eab">
-          <div class="wm-form-sec__title">EAB 外部账户绑定{{ curCA.eab === 'required' ? '（必填）' : '（可选）' }}</div>
-          <a-form-item label="EAB KeyID">
-            <a-input v-model:value="issue.eab_kid" class="wm-mono" :placeholder="curCA.eab === 'required' ? '必填' : '可选'" />
-          </a-form-item>
-          <a-form-item label="EAB HMAC Key" style="margin-bottom: 0">
-            <a-input-password v-model:value="issue.eab_hmac" class="wm-mono" :placeholder="curCA.eab === 'required' ? '必填（base64url 字符串）' : '可选'" />
-          </a-form-item>
-        </div>
-        <div class="wm-form-sec">
-          <div class="wm-form-sec__title">校验方式</div>
-          <a-form-item label="挑战类型">
-            <a-radio-group v-model:value="issue.challenge" option-type="button" button-style="solid">
-              <a-radio-button value="http01">HTTP-01</a-radio-button>
-              <a-radio-button value="tlsalpn01">TLS-ALPN-01</a-radio-button>
-              <a-radio-button value="dns01" :disabled="isIPCert">DNS-01</a-radio-button>
-            </a-radio-group>
-            <div class="hint">
-              HTTP-01 需 80 端口可达；TLS-ALPN-01 需 443 端口可达（临时占用）；泛域名（*.example.com）必须使用 DNS-01
-            </div>
-          </a-form-item>
+    <!-- 申请免费证书（ACME） -->
+    <UiDrawer v-model:open="issueDlg" title="申请免费证书（ACME）" wide>
+      <UiForm layout="vertical" @submit.prevent>
+        <UiPanel title="基本信息" dense>
+          <UiFormItem label="证书 CA" :help="curCA?.doc || ''">
+            <UiSelect v-model="issue.ca" :options="caOptions" />
+          </UiFormItem>
+          <UiFormItem label="域名 / IP">
+            <UiInput
+              v-model="issue.domains"
+              placeholder="example.com, www.example.com 或公网 IP（如 1.2.3.4）"
+              class="mono-input"
+            />
+          </UiFormItem>
+          <UiAlert v-if="isIPCert" tone="warn">
+            检测到 IP 地址：IP 证书仅 Let's Encrypt 支持，强制使用 shortlived 短有效期（约 6 天，自动续期）；仅支持
+            HTTP-01（占用 80 端口）或 TLS-ALPN-01（占用 443 端口）验证，不支持 DNS
+            验证；签发期间对应端口必须可达且未被占用（如 nginx 正占用请临时停用）。
+          </UiAlert>
+          <UiFormItem label="邮箱">
+            <UiInput v-model="issue.email" placeholder="用于 ACME 账户注册" />
+          </UiFormItem>
+        </UiPanel>
+
+        <UiPanel
+          v-if="curCA && curCA.eab"
+          :title="`EAB 外部账户绑定${curCA.eab === 'required' ? '（必填）' : '（可选）'}`"
+          dense
+        >
+          <UiFormItem label="EAB KeyID">
+            <UiInput
+              v-model="issue.eab_kid"
+              class="mono-input"
+              :placeholder="curCA.eab === 'required' ? '必填' : '可选'"
+            />
+          </UiFormItem>
+          <UiFormItem label="EAB HMAC Key">
+            <UiInputPassword
+              v-model="issue.eab_hmac"
+              class="mono-input"
+              :placeholder="curCA.eab === 'required' ? '必填（base64url 字符串）' : '可选'"
+            />
+          </UiFormItem>
+        </UiPanel>
+
+        <UiPanel title="校验方式" dense>
+          <UiFormItem
+            label="挑战类型"
+            help="HTTP-01 需 80 端口可达；TLS-ALPN-01 需 443 端口可达（临时占用）；泛域名（*.example.com）必须使用 DNS-01"
+          >
+            <UiRadioGroup v-model:value="issue.challenge" button :options="challengeOptions" />
+          </UiFormItem>
+
           <template v-if="issue.challenge === 'dns01'">
-            <a-form-item label="DNS 服务商">
-              <a-select v-model:value="issue.dns_provider" style="width: 100%" show-search>
-                <a-select-option v-for="sp in dnsProviders" :key="sp.id" :value="sp.id">{{ sp.name }}</a-select-option>
-              </a-select>
-            </a-form-item>
-            <a-form-item v-for="f in curDnsFields" :key="f.key" :label="f.required ? f.label : (f.label.includes('可选') ? f.label : f.label + '（可选）')">
-              <a-textarea v-if="f.textarea" v-model:value="issue.dns_fields[f.key]" :rows="4" class="wm-mono" :placeholder="f.placeholder" />
-              <a-input-password v-else-if="f.secret" v-model:value="issue.dns_fields[f.key]" :placeholder="f.placeholder" />
-              <a-input v-else v-model:value="issue.dns_fields[f.key]" :placeholder="f.placeholder" />
-            </a-form-item>
+            <UiFormItem label="DNS 服务商">
+              <UiSelect v-model="issue.dns_provider" :options="dnsOptions" filterable />
+            </UiFormItem>
+            <UiFormItem
+              v-for="f in curDnsFields"
+              :key="f.key"
+              :label="f.required ? f.label : (f.label.includes('可选') ? f.label : f.label + '（可选）')"
+            >
+              <UiTextarea
+                v-if="f.textarea"
+                v-model="issue.dns_fields[f.key]"
+                :rows="4"
+                class="mono-input"
+                :placeholder="f.placeholder"
+              />
+              <UiInputPassword
+                v-else-if="f.secret"
+                v-model="issue.dns_fields[f.key]"
+                :placeholder="f.placeholder"
+              />
+              <UiInput v-else v-model="issue.dns_fields[f.key]" :placeholder="f.placeholder" />
+            </UiFormItem>
           </template>
-          <a-form-item label="测试环境" style="margin-bottom: 0">
-            <div><a-switch v-model:checked="issue.staging" :disabled="!curCA || !curCA.has_staging" /></div>
-            <div class="hint">{{ curCA && curCA.has_staging ? 'staging 速率限制宽松，验证流程可用后再切正式' : '该 CA 无公开测试环境' }}</div>
-          </a-form-item>
-        </div>
-      </a-form>
-      <template #footer>
-        <a-button @click="issueDlg = false">取消</a-button>
-        <a-button type="primary" :loading="issuing" @click="doIssue">开始签发（最长 3 分钟）</a-button>
-      </template>
-    </a-drawer>
 
-    <a-modal v-model:open="deployDlg" :title="`部署 ${deployRow?.domain || ''} 到网站`" width="520px">
-      <a-form :label-col="{ style: { width: '110px' } }">
-        <a-form-item label="目标网站">
-          <a-select v-model:value="deploySite" style="width: 100%">
-            <a-select-option v-for="st in sites" :key="st.id" :value="st.id">{{ st.name }}（{{ st.domains }}）</a-select-option>
-          </a-select>
-          <span class="hint">部署后站点将启用 HTTPS 并强制跳转；证书域名需与站点域名匹配。</span>
-        </a-form-item>
-      </a-form>
-      <template #footer>
-        <a-button @click="deployDlg = false">取消</a-button>
-        <a-button type="primary" :loading="deploying" @click="doDeploy">部署并启用 HTTPS</a-button>
-      </template>
-    </a-modal>
+          <UiFormItem
+            label="测试环境"
+            :help="curCA && curCA.has_staging ? 'staging 速率限制宽松，验证流程可用后再切正式' : '该 CA 无公开测试环境'"
+          >
+            <UiSwitch
+              v-model:checked="issue.staging"
+              :disabled="!curCA || !curCA.has_staging"
+              aria-label="测试环境"
+            />
+          </UiFormItem>
+        </UiPanel>
+      </UiForm>
 
-    <a-modal v-model:open="upDlg" title="上传证书" width="680px">
-      <WmNotice tone="neutral" class="wm-mb-4">上传后将校验证书与私钥是否配对；fullchain 与私钥需同时提供。</WmNotice>
-      <a-form :label-col="{ style: { width: '90px' } }">
-        <a-form-item label="证书 PEM"><a-textarea v-model:value="up.cert"  :rows="7" placeholder="-----BEGIN CERTIFICATE-----（fullchain）" /></a-form-item>
-        <a-form-item label="私钥 PEM"><a-textarea v-model:value="up.key"  :rows="5" placeholder="-----BEGIN PRIVATE KEY-----" /></a-form-item>
-      </a-form>
       <template #footer>
-        <a-button @click="upDlg = false">取消</a-button>
-        <a-button type="primary" @click="doUpload">上传</a-button>
+        <UiButton @click="issueDlg = false">取消</UiButton>
+        <UiButton type="primary" :loading="issuing" @click="doIssue">开始签发（最长 3 分钟）</UiButton>
       </template>
-    </a-modal>
+    </UiDrawer>
+
+    <!-- 部署到网站 -->
+    <UiModal v-model:open="deployDlg" :title="`部署 ${deployRow?.domain || ''} 到网站`">
+      <UiForm layout="vertical" @submit.prevent>
+        <UiFormItem
+          label="目标网站"
+          help="部署后站点将启用 HTTPS 并强制跳转；证书域名需与站点域名匹配。"
+        >
+          <UiSelect v-model="deploySite" :options="siteOptions" placeholder="选择目标网站" />
+        </UiFormItem>
+      </UiForm>
+      <template #footer>
+        <UiButton @click="deployDlg = false">取消</UiButton>
+        <UiButton type="primary" :loading="deploying" @click="doDeploy">部署并启用 HTTPS</UiButton>
+      </template>
+    </UiModal>
+
+    <!-- 上传证书 -->
+    <UiModal v-model:open="upDlg" title="上传证书" wide>
+      <UiAlert tone="neutral">上传后将校验证书与私钥是否配对；fullchain 与私钥需同时提供。</UiAlert>
+      <UiForm layout="vertical" @submit.prevent>
+        <UiFormItem label="证书 PEM">
+          <UiTextarea
+            v-model="up.cert"
+            :rows="7"
+            class="mono-input"
+            placeholder="-----BEGIN CERTIFICATE-----（fullchain）"
+          />
+        </UiFormItem>
+        <UiFormItem label="私钥 PEM">
+          <UiTextarea v-model="up.key" :rows="5" class="mono-input" placeholder="-----BEGIN PRIVATE KEY-----" />
+        </UiFormItem>
+      </UiForm>
+      <template #footer>
+        <UiButton @click="upDlg = false">取消</UiButton>
+        <UiButton type="primary" @click="doUpload">上传</UiButton>
+      </template>
+    </UiModal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, watch, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox, Stamp } from '../antd-compat'
+import { toast, confirmBox } from '../ui/feedback'
+import { Stamp } from '../ui/icons'
 import api from '../api'
 import PaidCertPanel from '../components/PaidCertPanel.vue'
 
@@ -158,6 +246,8 @@ const curDnsFields = computed(() => dnsProviders.value.find((sp: any) => sp.id =
 // ACME CA 列表（/certs/cas）
 const cas = ref<any[]>([])
 const curCA = computed(() => cas.value.find((c: any) => c.id === issue.ca))
+const caOptions = computed(() => cas.value.map((c: any) => ({ value: c.id, label: c.name })))
+const dnsOptions = computed(() => dnsProviders.value.map((sp: any) => ({ value: sp.id, label: sp.name })))
 // IP 检测：IPv4（每段 ≤255）或 IPv6（含冒号的十六进制串）
 const isIPStr = (s: string) => {
   const t = s.trim()
@@ -168,6 +258,13 @@ const isIPStr = (s: string) => {
 }
 // 标识中包含 IP（IP 证书：仅 LE、短有效期、仅 http01/tlsalpn01）
 const isIPCert = computed(() => issue.domains.split(/[,;\s]+/).filter(Boolean).some(isIPStr))
+
+// IP 证书禁用 DNS-01
+const challengeOptions = computed(() => [
+  { label: 'HTTP-01', value: 'http01' },
+  { label: 'TLS-ALPN-01', value: 'tlsalpn01' },
+  { label: 'DNS-01', value: 'dns01', disabled: isIPCert.value }
+])
 
 // 域名/IP 输入含 IP 时：强制 LE，禁用 DNS 验证
 watch(isIPCert, (v) => {
@@ -212,6 +309,9 @@ const deployRow = ref<any>(null)
 const deploySite = ref<number | null>(null)
 const sites = ref<any[]>([])
 const deploying = ref(false)
+const siteOptions = computed(() =>
+  sites.value.map((st: any) => ({ value: st.id, label: `${st.name}（${st.domains}）` }))
+)
 
 async function openDeploy(row: any) {
   deployRow.value = row
@@ -226,13 +326,13 @@ async function openDeploy(row: any) {
 
 async function doDeploy() {
   if (!deploySite.value) {
-    ElMessage.warning('请选择目标网站')
+    toast.warning('请选择目标网站')
     return
   }
   deploying.value = true
   try {
     const d: any = await api.post('/sites/apply-cert', { site_id: deploySite.value, cert_domain: deployRow.value.domain })
-    ElMessage.success('已部署到站点 ' + (d.site || '') + ' 并启用 HTTPS')
+    toast.success('已部署到站点 ' + (d.site || '') + ' 并启用 HTTPS')
     deployDlg.value = false
   } finally {
     deploying.value = false
@@ -251,7 +351,7 @@ async function load() {
 
 async function doIssue() {
   if (!issue.domains || !issue.email) {
-    ElMessage.warning('请填写域名与邮箱')
+    toast.warning('请填写域名与邮箱')
     return
   }
   issuing.value = true
@@ -261,7 +361,7 @@ async function doIssue() {
       ca: issue.ca, eab_kid: issue.eab_kid || '', eab_hmac: issue.eab_hmac || '',
       challenge: isIPCert.value && issue.challenge === 'dns01' ? 'http01' : issue.challenge
     }, { timeout: 200000 })
-    ElMessage.success('签发成功')
+    toast.success('签发成功')
     issueDlg.value = false
     load()
   } finally {
@@ -271,11 +371,11 @@ async function doIssue() {
 
 async function doUpload() {
   if (!up.cert || !up.key) {
-    ElMessage.warning('请填写证书与私钥')
+    toast.warning('请填写证书与私钥')
     return
   }
   await api.post('/certs/upload', { cert_pem: up.cert, key_pem: up.key })
-  ElMessage.success('已上传')
+  toast.success('已上传')
   upDlg.value = false
   up.cert = up.key = ''
   load()
@@ -283,7 +383,13 @@ async function doUpload() {
 
 async function del(row: any) {
   try {
-    await ElMessageBox.confirm(`确认删除证书「${row.domain}」？引用它的站点需手动更换证书`, '删除证书', { type: 'warning' })
+    await confirmBox({
+      title: '删除证书',
+      content: `确认删除证书「${row.domain}」？引用它的站点需手动更换证书`,
+      okText: '删除',
+      cancelText: '取消',
+      danger: true
+    })
   } catch {
     return
   }
@@ -293,3 +399,13 @@ async function del(row: any) {
 
 onMounted(load)
 </script>
+
+<style scoped>
+.mono-input :deep(.ui-input) {
+  font-family: var(--ui-mono);
+  font-size: var(--ui-fs-12);
+}
+/* 表格行内动作：破坏性操作仍用文本按钮，只换状态色 */
+.ui-btn--text.ui-danger-text { color: var(--ui-danger); }
+.ui-btn--text.ui-danger-text:hover { background: var(--ui-danger-soft); }
+</style>

@@ -1,13 +1,13 @@
 <template>
-  <div class="wm-page">
-    <a-tabs v-model:activeKey="tab" @change="syncTab">
-      <a-tab-pane key="cron" tab="计划任务">
+  <div class="ui-page">
+    <UiTabs v-model:activeKey="tab" @change="syncTab">
+      <UiTabPane key="cron" tab="计划任务">
         <CronView />
-      </a-tab-pane>
-      <a-tab-pane key="alerts" tab="告警策略">
+      </UiTabPane>
+      <UiTabPane key="alerts" tab="告警策略">
         <AlertsView />
-      </a-tab-pane>
-    </a-tabs>
+      </UiTabPane>
+    </UiTabs>
   </div>
 </template>
 

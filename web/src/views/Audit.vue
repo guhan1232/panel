@@ -1,113 +1,158 @@
 <template>
-  <div class="wm-page">
-    <WmSectionCard
-      title="审计日志"
-      description="全局写操作与登录事件留痕，可按方法、路径与用户筛选"
-      flush
-      :icon="DocumentFill"
-      :palette="C.indigo"
-    >
-      <template #actions>
-        <a-button size="small" @click="reload"><Reload />&nbsp;刷新</a-button>
-        <a-button v-if="auth.role === 'admin'" size="small" @click="exportCSV"><Download />&nbsp;导出 CSV</a-button>
-      </template>
+  <div class="ui-page">
+    <header class="ui-page__head">
+      <div>
+        <h1 class="ui-page__title">审计日志</h1>
+        <p class="ui-page__desc">全局写操作与登录事件留痕，可按方法、路径与用户筛选</p>
+      </div>
+      <div class="ui-page__actions">
+        <UiButton size="sm" :icon="Reload" @click="reload">刷新</UiButton>
+        <UiButton v-if="auth.role === 'admin'" size="sm" :icon="Download" @click="exportCSV">导出 CSV</UiButton>
+      </div>
+    </header>
 
-      <WmToolbar>
-        <a-select v-model:value="filters.method" size="small" style="width: 118px" placeholder="全部方法" allow-clear>
-          <a-select-option value="GET">GET</a-select-option>
-          <a-select-option value="POST">POST</a-select-option>
-          <a-select-option value="PUT">PUT</a-select-option>
-          <a-select-option value="DELETE">DELETE</a-select-option>
-        </a-select>
-        <a-input v-model:value="filters.q" size="small" style="width: 200px" allow-clear placeholder="路径关键字，如 /api/apps" @press-enter="search" />
-        <a-input v-model:value="filters.username" size="small" style="width: 130px" allow-clear placeholder="用户名" @press-enter="search" />
-        <a-button size="small" type="primary" @click="search"><Search />&nbsp;查询</a-button>
-        <a-button size="small" @click="reset">重置</a-button>
-        <template #end><span class="wm-row-stats">共 {{ total }} 条记录</span></template>
-      </WmToolbar>
+    <UiPanel dense>
+      <UiToolbar>
+        <UiSelect
+          v-model="filters.method"
+          size="sm"
+          style="width: 124px"
+          placeholder="全部方法"
+          clearable
+          :options="METHOD_OPTIONS"
+        />
+        <UiInput
+          v-model="filters.q"
+          size="sm"
+          style="width: 220px"
+          clearable
+          placeholder="路径关键字，如 /api/apps"
+          @press-enter="search"
+        />
+        <UiInput
+          v-model="filters.username"
+          size="sm"
+          style="width: 150px"
+          clearable
+          placeholder="用户名"
+          @press-enter="search"
+        />
+        <UiButton size="sm" type="primary" :icon="Search" @click="search">查询</UiButton>
+        <UiButton size="sm" @click="reset">重置</UiButton>
+        <template #note>共 {{ total }} 条记录</template>
+      </UiToolbar>
+    </UiPanel>
 
-      <WmTable :data="items" :loading="loading" size="small" empty-title="暂无审计记录" empty-description="执行写操作或登录后会在全部保留期内留痕">
-        <WmColumn prop="time" label="时间" width="160">
-          <template #default="{ row }"><span class="wm-mono">{{ row.time || row.created_at || '-' }}</span></template>
-        </WmColumn>
-        <WmColumn label="用户" width="130">
+    <UiPanel flush>
+      <UiTable
+        :data="items"
+        :loading="loading"
+        empty-title="暂无审计记录"
+        empty-description="执行写操作或登录后会在全部保留期内留痕"
+      >
+        <UiColumn prop="time" label="时间" :width="165">
           <template #default="{ row }">
-            <div class="wm-truncate" style="font-weight: 550">{{ row.username || '-' }}</div>
-            <WmStatusPill v-if="row.role" :label="roleLabel(row.role)" :dot="false" />
+            <span class="ui-mono">{{ row.time || row.created_at || '-' }}</span>
           </template>
-        </WmColumn>
-        <WmColumn prop="action" label="动作" min-width="150" ellipsis />
-        <WmColumn label="方法 / 路径" min-width="230">
+        </UiColumn>
+        <UiColumn label="用户" :width="140">
           <template #default="{ row }">
-            <WmStatusPill :label="row.method" :tone="METHOD_TONE[row.method] || 'neutral'" :dot="false" mono />
-            <div class="wm-mono wm-truncate" style="margin-top: 2px" :title="row.path">{{ row.path }}</div>
+            <div class="ui-truncate" style="font-weight: 600">{{ row.username || '-' }}</div>
+            <UiStatusPill
+              v-if="row.role"
+              :label="roleLabel(row.role)"
+              :tone="ROLE_TONE[row.role] || 'neutral'"
+              :dot="false"
+            />
           </template>
-        </WmColumn>
-        <WmColumn label="来源 IP" width="180">
+        </UiColumn>
+        <UiColumn prop="action" label="动作" :width="200" show-overflow-tooltip />
+        <UiColumn label="方法 / 路径" :min-width="230">
           <template #default="{ row }">
-            <span class="wm-mono">{{ row.ip || '-' }}</span>
-            <div v-if="ipLocText(row)" class="wm-text-muted wm-truncate" style="font-size: 12px; line-height: 1.4" :title="ipISPText(row)">{{ ipLocText(row) }}</div>
+            <UiStatusPill :label="row.method" :tone="METHOD_TONE[row.method] || 'neutral'" :dot="false" mono />
+            <div class="ui-mono ui-truncate" style="margin-top: 2px" :title="row.path">{{ row.path }}</div>
           </template>
-        </WmColumn>
-        <WmColumn label="状态" width="84">
+        </UiColumn>
+        <UiColumn label="来源 IP" :width="190">
           <template #default="{ row }">
-            <WmStatusPill :label="String(row.status || '-')" :tone="(row.status || 0) >= 400 ? 'danger' : 'success'" :dot="false" mono />
+            <span class="ui-mono">{{ row.ip || '-' }}</span>
+            <div
+              v-if="ipLocText(row)"
+              class="ui-muted ui-truncate"
+              style="font-size: var(--ui-fs-12); line-height: 1.4"
+              :title="ipISPText(row)"
+            >
+              {{ ipLocText(row) }}
+            </div>
           </template>
-        </WmColumn>
-        <WmColumn label="耗时" width="84">
-          <template #default="{ row }"><span class="wm-mono">{{ fmtCost(row.cost_ms) }}</span></template>
-        </WmColumn>
-        <WmColumn label="详情" width="72">
+        </UiColumn>
+        <UiColumn label="状态" :width="90">
           <template #default="{ row }">
-            <a-popover v-if="row.body" trigger="click" placement="left">
+            <UiStatusPill
+              :label="String(row.status || '-')"
+              :tone="(row.status || 0) >= 400 ? 'danger' : 'ok'"
+              :dot="false"
+              mono
+            />
+          </template>
+        </UiColumn>
+        <UiColumn label="耗时" :width="90">
+          <template #default="{ row }"><span class="ui-mono">{{ fmtCost(row.cost_ms) }}</span></template>
+        </UiColumn>
+        <UiColumn label="详情" :width="72" align="center">
+          <template #default="{ row }">
+            <UiPopover v-if="row.body" placement="left" title="请求体">
               <template #content>
-                <pre style="max-width: 520px; max-height: 300px; overflow: auto; margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-all">{{ row.body }}</pre>
+                <pre class="ui-mono" style="max-width: 520px; max-height: 300px; overflow: auto; margin: 0; font-size: var(--ui-fs-12); line-height: 1.6; white-space: pre-wrap; word-break: break-all">{{ row.body }}</pre>
               </template>
-              <a-button size="small" aria-label="查看请求体"><View /></a-button>
-            </a-popover>
-            <span v-else class="wm-text-muted">-</span>
+              <UiButton size="sm" :icon="View" aria-label="查看请求体" />
+            </UiPopover>
+            <span v-else class="ui-muted">-</span>
           </template>
-        </WmColumn>
-      </WmTable>
+        </UiColumn>
+      </UiTable>
 
-      <div class="wm-pagination-pad" style="display: flex; justify-content: flex-end">
-        <a-pagination
+      <template #footer>
+        <UiPagination
           v-model:current="page"
           v-model:page-size="size"
-          size="small"
           :total="total"
-          :page-size-options="['20', '50', '100']"
+          :page-size-options="[20, 50, 100]"
           show-size-changer
-          show-less-items
           @change="load"
-          @showSizeChange="onSizeChange"
         />
-      </div>
-    </WmSectionCard>
+      </template>
+    </UiPanel>
   </div>
 </template>
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { DocumentFill, Reload, Download, Search, View } from '../antd-compat'
+import { Reload, Download, Search, View } from '../ui/icons'
 import api from '../api'
 import { useAuth } from '../stores/auth'
 import { fmtCost, ipISPText, ipLocText } from '../utils'
 
 const auth = useAuth()
 
-const C = {
-  indigo: { color: 'var(--wm-p-indigo)', soft: 'var(--wm-p-indigo-soft)' }
-}
+type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'neutral'
 
-const METHOD_TONE: Record<string, 'success' | 'info' | 'warning' | 'danger' | 'neutral'> = {
+const METHOD_OPTIONS = [
+  { label: 'GET', value: 'GET' },
+  { label: 'POST', value: 'POST' },
+  { label: 'PUT', value: 'PUT' },
+  { label: 'DELETE', value: 'DELETE' }
+]
+
+const METHOD_TONE: Record<string, Tone> = {
   GET: 'neutral',
   POST: 'info',
-  PUT: 'warning',
+  PUT: 'warn',
   DELETE: 'danger'
 }
 
 const ROLE_LABEL: Record<string, string> = { admin: '管理员', operator: '操作员', viewer: '只读' }
+const ROLE_TONE: Record<string, Tone> = { admin: 'danger', operator: 'info', viewer: 'neutral' }
 function roleLabel(r: string) { return ROLE_LABEL[r] || r }
 
 const items = ref<any[]>([])
@@ -149,12 +194,6 @@ function reset() {
   filters.q = ''
   filters.username = ''
   search()
-}
-
-function onSizeChange(_cur: number, ps: number) {
-  size.value = ps
-  page.value = 1
-  load()
 }
 
 function reload() {

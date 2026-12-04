@@ -1142,7 +1142,7 @@ func (m *Module) navHiddenSet(c *gin.Context) {
 	core.OK(c, gin.H{"hidden": list})
 }
 
-// ---- 背景设置：mode=none(默认奶油底)|url(外链)|upload(面板上传)，登录页与内页共用 ----
+// ---- 背景设置：mode=none(纯色底)|url(外链)|upload(面板上传)，登录页与内页共用 ----
 
 // bgCfg 背景配置（settings 表 ui_bg_json）；v=变更标记用于缓存穿透。
 type bgCfg struct {
@@ -1171,18 +1171,11 @@ func (m *Module) bgSave(c2 bgCfg) (bgCfg, error) {
 	return c2, nil
 }
 
-// DefaultBgURL 默认全局背景（岛屿插画，语雀 CDN 直连）。
-const DefaultBgURL = "https://cdn.nlark.com/yuque/0/2026/png/40641646/1788437506091-42ed31de-86a9-4264-be1f-5bd9d5b12004.png"
-
 // BgPublic 匿名读取背景配置（登录页 / 布局壳应用；仍受安全入口防护）。
-// mode=none 时也回传默认插画 URL，前端统一按背景图渲染。
+// mode=none 时不返回地址，前端按纯色底渲染。
 func (m *Module) BgPublic(c *gin.Context) {
 	c2 := m.bgLoad()
-	url := c2.URL
-	if c2.Mode == "none" {
-		url = DefaultBgURL
-	}
-	core.OK(c, gin.H{"mode": c2.Mode, "url": url, "v": c2.V})
+	core.OK(c, gin.H{"mode": c2.Mode, "url": c2.URL, "v": c2.V})
 }
 
 // bgSet 配置外链背景图（仅 admin）。
@@ -1270,7 +1263,7 @@ func (m *Module) bgUpload(c *gin.Context) {
 	core.OK(c, gin.H{"mode": c2.Mode, "url": c2.URL})
 }
 
-// bgClear 清除背景（恢复默认奶油底；仅 admin）。
+// bgClear 清除背景（恢复纯色底；仅 admin）。
 func (m *Module) bgClear(c *gin.Context) {
 	if c.GetString("role") != "admin" {
 		core.Err(c, 403, "仅管理员可修改背景")

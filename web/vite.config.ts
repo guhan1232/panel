@@ -21,7 +21,6 @@ export default defineConfig({
       output: {
         manualChunks: {
           'vendor-vue': ['vue', 'vue-router', 'pinia'],
-          'vendor-antd': ['ant-design-vue'],
           'vendor-echarts': ['echarts'],
           'vendor-xterm': ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-clipboard']
         }

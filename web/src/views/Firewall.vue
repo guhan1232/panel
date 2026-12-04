@@ -1,124 +1,217 @@
 <template>
-  <div class="wm-page">
-    <WmSectionCard title="防火墙状态" description="统一抽象 ufw 与 firewalld，规则由面板托管（导入/导出/同步）" marker>
+  <div class="ui-page">
+    <UiPanel
+      title="防火墙状态"
+      description="统一抽象 ufw 与 firewalld，规则由面板托管（导入/导出/同步）"
+      :icon="Shield"
+    >
       <template #actions>
-        <span v-if="fw.tool !== 'none'" class="wm-text-muted wm-row-stats">{{ rules.length }} 条规则 · 防扫描{{ fw.anti_scan ? '已开启' : '已关闭' }}</span>
-      </template>
-      <WmToolbar>
-        <WmStatusPill :label="toolLabel" :tone="fw.tool === 'none' ? 'danger' : fw.enabled ? 'success' : 'warning'" :pulse="fw.enabled" />
-        <a-switch v-if="fw.tool !== 'none'" v-model:checked="fw.enabled" @change="switchFw" />
-        <template #end>
-          <template v-if="fw.tool !== 'none'">
-            <a-dropdown>
-              <a-button size="small">更多<span class="wm-icon wm-dd-icon"><ArrowDown /></span></a-button>
-              <template #overlay>
-                <a-menu>
-                  <a-menu-item key="import" @click="importDlg = true">导入规则</a-menu-item>
-                  <a-menu-item key="export" @click="exportRules">导出规则</a-menu-item>
-                  <a-menu-item key="sync" :disabled="syncing" @click="syncRules">同步规则</a-menu-item>
-                  <a-menu-divider />
-                  <a-menu-item key="antiscan" @click="toggleAntiScan">{{ fw.anti_scan ? '关闭端口防扫描' : '开启端口防扫描' }}</a-menu-item>
-                </a-menu>
-              </template>
-            </a-dropdown>
-            <a-button type="primary" size="small" @click="openAdd">添加端口规则</a-button>
-          </template>
-          <a-button size="small" @click="load">刷新</a-button>
+        <template v-if="fw.tool !== 'none'">
+          <UiStatusPill :label="`${rules.length} 条规则`" tone="neutral" :dot="false" mono />
+          <UiStatusPill
+            :label="fw.anti_scan ? '防扫描已开启' : '防扫描已关闭'"
+            :tone="fw.anti_scan ? 'ok' : 'neutral'"
+          />
         </template>
-        <template #note>{{ fw.tool === 'ufw' ? 'ufw（Debian/Ubuntu）' : fw.tool === 'firewalld' ? 'firewalld（RHEL）' : fw.message || '' }}</template>
-      </WmToolbar>
+      </template>
+
+      <!-- 控制条：状态 + 启用开关 + 更多操作 -->
+      <div class="ui-row ui-row--between">
+        <div class="ui-row">
+          <UiStatusPill
+            :label="toolLabel"
+            :tone="fw.tool === 'none' ? 'danger' : fw.enabled ? 'ok' : 'warn'"
+            :pulse="!!fw.enabled"
+          />
+          <UiSwitch
+            v-if="fw.tool !== 'none'"
+            v-model:checked="fw.enabled"
+            aria-label="启用防火墙"
+            @change="switchFw"
+          />
+          <span v-if="backendNote" class="ui-hint">{{ backendNote }}</span>
+        </div>
+
+        <div class="ui-row ui-row--tight">
+          <template v-if="fw.tool !== 'none'">
+            <UiDropdown placement="bottomRight">
+              <UiButton size="sm">
+                更多<ArrowDown />
+              </UiButton>
+              <template #overlay>
+                <UiMenu>
+                  <UiMenuItem @click="importDlg = true">导入规则</UiMenuItem>
+                  <UiMenuItem @click="exportRules">导出规则</UiMenuItem>
+                  <UiMenuItem :disabled="syncing" @click="syncRules">同步规则</UiMenuItem>
+                  <UiMenuDivider />
+                  <UiMenuItem @click="toggleAntiScan">
+                    {{ fw.anti_scan ? '关闭端口防扫描' : '开启端口防扫描' }}
+                  </UiMenuItem>
+                </UiMenu>
+              </template>
+            </UiDropdown>
+            <UiButton type="primary" size="sm" @click="openAdd">添加端口规则</UiButton>
+          </template>
+          <UiButton size="sm" :icon="Reload" @click="load">刷新</UiButton>
+        </div>
+      </div>
 
       <!-- 未安装引导 -->
-      <WmNotice v-if="fw.tool === 'none'" tone="warning" title="未检测到受支持的防火墙">
+      <UiAlert v-if="fw.tool === 'none'" tone="warn" title="未检测到受支持的防火墙">
         {{ fw.message || '当前系统未检测到 ufw 或 firewalld。' }}
-        <div class="wm-mt-4">
-          <a-button type="primary" :loading="installing" @click="installFw">一键安装防火墙（默认安装）</a-button>
-          <p class="wm-text-muted" style="margin-top:8px">自动识别发行版：Debian/Ubuntu 安装 ufw，RHEL 系安装 firewalld。启用前会自动放行 SSH(22/tcp) 与面板端口，防止锁死远程访问。</p>
+        <div class="ui-row ui-mt-4">
+          <UiButton type="primary" :loading="installing" @click="installFw">
+            一键安装防火墙（默认安装）
+          </UiButton>
         </div>
-      </WmNotice>
+        <p class="ui-hint ui-mt-2">
+          自动识别发行版：Debian/Ubuntu 安装 ufw，RHEL 系安装 firewalld。启用前会自动放行 SSH(22/tcp) 与面板端口，防止锁死远程访问。
+        </p>
+      </UiAlert>
 
       <!-- 规则管理 -->
       <template v-else>
-        <WmNotice tone="warning" class="wm-mb-4">移除 SSH 或面板端口的放行规则可能导致失去远程访问，请谨慎操作。</WmNotice>
+        <UiAlert tone="warn">
+          移除 SSH 或面板端口的放行规则可能导致失去远程访问，请谨慎操作。
+        </UiAlert>
 
-        <WmTable :data="rules" v-loading="loading" size="small" empty-title="暂无端口规则" empty-description="点击「添加端口规则」创建第一条规则。">
+        <UiTable
+          :data="rules"
+          v-loading="loading"
+          empty-title="暂无端口规则"
+          empty-description="点击「添加端口规则」创建第一条规则。"
+        >
           <template #empty>
-            <WmEmptyState compact title="暂无端口规则" description="点击「添加端口规则」创建第一条规则；启用前会自动放行 SSH 与面板端口，防止锁死远程访问。">
+            <UiEmpty
+              compact
+              title="暂无端口规则"
+              description="点击「添加端口规则」创建第一条规则；启用前会自动放行 SSH 与面板端口，防止锁死远程访问。"
+            >
               <template #action>
-                <a-button type="primary" @click="openAdd">添加端口规则</a-button>
+                <UiButton type="primary" size="sm" @click="openAdd">添加端口规则</UiButton>
               </template>
-            </WmEmptyState>
+            </UiEmpty>
           </template>
-          <WmColumn label="协议" width="90"><template #default="{ row }"><span class="wm-mono">{{ row.protocol.toUpperCase() }}</span></template></WmColumn>
-          <WmColumn label="端口" min-width="150"><template #default="{ row }"><b class="wm-mono">{{ row.ports }}</b></template></WmColumn>
-          <WmColumn label="来源" min-width="150"><template #default="{ row }"><span class="wm-mono">{{ row.source || '所有IP' }}</span></template></WmColumn>
-          <WmColumn label="策略" width="100"><template #default="{ row }"><WmStatusPill :label="row.action === 'accept' ? '放行' : '阻止'" :tone="row.action === 'accept' ? 'success' : 'danger'" :dot="false" /></template></WmColumn>
-          <WmColumn label="方向" width="90"><template #default="{ row }">{{ row.direction === 'out' ? '出站' : '入站' }}</template></WmColumn>
-          <WmColumn label="备注" min-width="180"><template #default="{ row }"><span class="wm-text-muted">{{ row.remark || '-' }}<a-tag v-if="row.auto" style="margin-left:6px">系统</a-tag></span></template></WmColumn>
-          <WmColumn label="操作" width="72" fixed="right">
-            <template #default="{ row }"><a-button type="link" size="small" danger @click="delRule(row)">删除</a-button></template>
-          </WmColumn>
-        </WmTable>
+
+          <UiColumn label="协议" width="90">
+            <template #default="{ row }">
+              <span class="ui-mono">{{ row.protocol.toUpperCase() }}</span>
+            </template>
+          </UiColumn>
+          <UiColumn label="端口" min-width="150">
+            <template #default="{ row }"><b class="ui-mono">{{ row.ports }}</b></template>
+          </UiColumn>
+          <UiColumn label="来源" min-width="150">
+            <template #default="{ row }">
+              <span class="ui-mono">{{ row.source || '所有IP' }}</span>
+            </template>
+          </UiColumn>
+          <UiColumn label="策略" width="100">
+            <template #default="{ row }">
+              <UiStatusPill
+                :label="row.action === 'accept' ? '放行' : '阻止'"
+                :tone="row.action === 'accept' ? 'ok' : 'danger'"
+                :dot="false"
+              />
+            </template>
+          </UiColumn>
+          <UiColumn label="方向" width="90">
+            <template #default="{ row }">{{ row.direction === 'out' ? '出站' : '入站' }}</template>
+          </UiColumn>
+          <UiColumn label="备注" min-width="180">
+            <template #default="{ row }">
+              <span class="ui-muted">{{ row.remark || '-' }}</span>
+              <UiChip v-if="row.auto" class="rule-auto">系统</UiChip>
+            </template>
+          </UiColumn>
+          <UiColumn label="操作" width="72" align="right" fixed="right">
+            <template #default="{ row }">
+              <UiButton type="text" size="sm" class="ui-danger-text" @click="delRule(row)">删除</UiButton>
+            </template>
+          </UiColumn>
+        </UiTable>
       </template>
-    </WmSectionCard>
+    </UiPanel>
 
     <!-- 添加端口规则 -->
-    <a-drawer v-model:open="addDlg" title="添加端口规则" :width="680">
-      <a-form layout="vertical">
-        <a-form-item label="协议">
-          <a-radio-group v-model:value="form.protocol" option-type="button" button-style="solid">
-            <a-radio-button value="tcp">TCP</a-radio-button>
-            <a-radio-button value="udp">UDP</a-radio-button>
-          </a-radio-group>
-        </a-form-item>
-        <a-form-item label="端口" required>
-          <a-input v-model:value="form.ports" placeholder="请输入端口，如 80 或 80,88,90-99" />
-        </a-form-item>
-        <a-form-item label="来源">
-          <a-select v-model:value="form.sourceMode">
-            <a-select-option value="all">所有IP</a-select-option>
-            <a-select-option value="custom">指定IP/网段</a-select-option>
-          </a-select>
-          <a-input v-if="form.sourceMode === 'custom'" v-model:value="form.source" placeholder="如 10.0.0.1 或 192.168.1.0/24" class="wm-mt-2" />
-        </a-form-item>
-        <a-form-item label="策略">
-          <a-radio-group v-model:value="form.action" option-type="button" button-style="solid">
-            <a-radio-button value="accept">放行</a-radio-button>
-            <a-radio-button value="deny">阻止</a-radio-button>
-          </a-radio-group>
-        </a-form-item>
-        <a-form-item label="方向">
-          <a-select v-model:value="form.direction">
-            <a-select-option value="in">入站(默认)</a-select-option>
-            <a-select-option value="out">出站</a-select-option>
-          </a-select>
-        </a-form-item>
-        <a-form-item label="备注" style="margin-bottom: 0"><a-input v-model:value="form.remark" placeholder="请填写备注，可为空" /></a-form-item>
-      </a-form>
-      <ul class="rule-hints">
-        <li>支持添加多个端口，如：<code>80,88</code></li>
-        <li>支持添加多个端口范围，如：<code>80,88,90-99,110-120</code></li>
-        <li>默认配置下防火墙无法管理 Docker 容器端口</li>
-        <li>此操作将重载防火墙，未持久化的 iptables 规则会清空，请先备份保存</li>
-      </ul>
+    <UiDrawer v-model:open="addDlg" title="添加端口规则" :width="680">
+      <UiForm layout="vertical">
+        <UiFormItem label="协议">
+          <UiRadioGroup v-model:value="form.protocol" button :options="protocolOptions" />
+        </UiFormItem>
+
+        <UiFormItem label="端口" required :error="errors.ports">
+          <UiInput
+            v-model="form.ports"
+            placeholder="请输入端口，如 80 或 80,88,90-99"
+            :error="!!errors.ports"
+          />
+        </UiFormItem>
+
+        <UiFormItem label="来源" :error="errors.source">
+          <UiSelect v-model="form.sourceMode" :options="sourceModeOptions" />
+          <UiInput
+            v-if="form.sourceMode === 'custom'"
+            v-model="form.source"
+            class="ui-mt-2"
+            placeholder="如 10.0.0.1 或 192.168.1.0/24"
+            :error="!!errors.source"
+          />
+        </UiFormItem>
+
+        <UiFormItem label="策略">
+          <UiRadioGroup v-model:value="form.action" button :options="actionOptions" />
+        </UiFormItem>
+
+        <UiFormItem label="方向">
+          <UiSelect v-model="form.direction" :options="directionOptions" />
+        </UiFormItem>
+
+        <UiFormItem label="备注">
+          <UiInput v-model="form.remark" placeholder="请填写备注，可为空" />
+        </UiFormItem>
+      </UiForm>
+
+      <div class="ui-col ui-col--tight">
+        <p class="ui-hint">支持添加多个端口，如 <code class="ui-kbd">80,88</code></p>
+        <p class="ui-hint">支持添加多个端口范围，如 <code class="ui-kbd">80,88,90-99,110-120</code></p>
+        <p class="ui-hint">默认配置下防火墙无法管理 Docker 容器端口</p>
+        <p class="ui-hint">此操作将重载防火墙，未持久化的 iptables 规则会清空，请先备份保存</p>
+      </div>
+
       <template #footer>
-        <a-button @click="addDlg = false">取消</a-button>
-        <a-button type="primary" @click="submitAdd">确定</a-button>
+        <UiButton @click="addDlg = false">取消</UiButton>
+        <UiButton type="primary" @click="submitAdd">确定</UiButton>
       </template>
-    </a-drawer>
+    </UiDrawer>
 
     <!-- 导入规则 -->
-    <a-modal v-model:open="importDlg" title="导入规则（JSON）" width="680px" ok-text="导入" cancel-text="取消" @ok="doImport">
-      <p class="wm-text-muted">粘贴「导出规则」生成的 JSON 数组，或自行按字段构造：protocol / ports / source / action(accept|deny) / direction(in|out) / remark。</p>
-      <a-textarea v-model:value="importText" :rows="10" class="wm-mono" placeholder='[{"protocol":"tcp","ports":"80,443","source":"","action":"accept","direction":"in","remark":"web"}]' />
-    </a-modal>
+    <UiModal
+      v-model:open="importDlg"
+      title="导入规则（JSON）"
+      :width="680"
+      ok-text="导入"
+      cancel-text="取消"
+      @ok="doImport"
+    >
+      <p class="ui-hint">
+        粘贴「导出规则」生成的 JSON 数组，或自行按字段构造：protocol / ports / source / action(accept|deny) / direction(in|out) / remark。
+      </p>
+      <UiTextarea
+        v-model="importText"
+        :rows="10"
+        class="ui-mono"
+        placeholder='[{"protocol":"tcp","ports":"80,443","source":"","action":"accept","direction":"in","remark":"web"}]'
+      />
+    </UiModal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox, ArrowDown, Lock } from '../antd-compat'
 import api from '../api'
+import { toast, confirmBox } from '../ui/feedback'
+import { ArrowDown, Reload, Shield } from '../ui/icons'
 
 const fw = ref<any>({ tool: 'none', enabled: false, anti_scan: false, ports: [], message: '' })
 const rules = ref<any[]>([])
@@ -128,8 +221,26 @@ const syncing = ref(false)
 
 const addDlg = ref(false)
 const form = reactive({ protocol: 'tcp', ports: '', sourceMode: 'all', source: '', action: 'accept', direction: 'in', remark: '' })
+const errors = reactive({ ports: '', source: '' })
 const importDlg = ref(false)
 const importText = ref('')
+
+const protocolOptions = [
+  { label: 'TCP', value: 'tcp' },
+  { label: 'UDP', value: 'udp' }
+]
+const actionOptions = [
+  { label: '放行', value: 'accept' },
+  { label: '阻止', value: 'deny' }
+]
+const sourceModeOptions = [
+  { label: '所有IP', value: 'all' },
+  { label: '指定IP/网段', value: 'custom' }
+]
+const directionOptions = [
+  { label: '入站(默认)', value: 'in' },
+  { label: '出站', value: 'out' }
+]
 
 const toolLabel = computed(() => {
   if (fw.value.tool === 'none') return '未检测到防火墙'
@@ -137,25 +248,44 @@ const toolLabel = computed(() => {
   return fw.value.enabled ? 'ufw 已启用' : 'ufw 未启用'
 })
 
+const backendNote = computed(() =>
+  fw.value.tool === 'ufw'
+    ? 'ufw（Debian/Ubuntu）'
+    : fw.value.tool === 'firewalld'
+      ? 'firewalld（RHEL）'
+      : fw.value.message || ''
+)
+
 async function load() {
-  fw.value = { ...fw.value, ...(await api.get('/firewall/status')) }
-  if (fw.value.tool !== 'none') {
-    rules.value = (await api.get('/firewall/rules')) as any
+  loading.value = true
+  try {
+    fw.value = { ...fw.value, ...(await api.get('/firewall/status')) }
+    if (fw.value.tool !== 'none') {
+      rules.value = (await api.get('/firewall/rules')) as any
+    }
+  } finally {
+    loading.value = false
   }
 }
 
 function openAdd() {
   Object.assign(form, { protocol: 'tcp', ports: '', sourceMode: 'all', source: '', action: 'accept', direction: 'in', remark: '' })
+  errors.ports = ''
+  errors.source = ''
   addDlg.value = true
 }
 
 async function submitAdd() {
+  errors.ports = ''
+  errors.source = ''
   if (!form.ports.trim()) {
-    ElMessage.warning('请输入端口')
+    errors.ports = '请输入端口'
+    toast.warning('请输入端口')
     return
   }
   if (form.sourceMode === 'custom' && !form.source.trim()) {
-    ElMessage.warning('请填写来源 IP/网段')
+    errors.source = '请填写来源 IP/网段'
+    toast.warning('请填写来源 IP/网段')
     return
   }
   await api.post('/firewall/rule', {
@@ -166,19 +296,25 @@ async function submitAdd() {
     direction: form.direction,
     remark: form.remark.trim()
   })
-  ElMessage.success('规则已添加并生效')
+  toast.success('规则已添加并生效')
   addDlg.value = false
   load()
 }
 
 async function delRule(row: any) {
   try {
-    await ElMessageBox.confirm(`确认删除规则「${row.protocol.toUpperCase()} ${row.ports}」？`, '删除规则', { type: 'warning' })
+    await confirmBox({
+      title: '删除规则',
+      content: `确认删除规则「${row.protocol.toUpperCase()} ${row.ports}」？`,
+      okText: '删除',
+      cancelText: '取消',
+      danger: true
+    })
   } catch {
     return
   }
   await api.delete('/firewall/rule/' + row.id)
-  ElMessage.success('已删除')
+  toast.success('已删除')
   load()
 }
 
@@ -187,15 +323,15 @@ async function doImport() {
   try {
     list = JSON.parse(importText.value)
   } catch {
-    ElMessage.warning('JSON 格式不正确')
+    toast.warning('JSON 格式不正确')
     return
   }
   if (!Array.isArray(list) || !list.length) {
-    ElMessage.warning('内容应为非空 JSON 数组')
+    toast.warning('内容应为非空 JSON 数组')
     return
   }
   const r: any = await api.post('/firewall/rules/import', { rules: list }, { timeout: 300000 })
-  ElMessage.success(r?.message || '导入完成')
+  toast.success(r?.message || '导入完成')
   importDlg.value = false
   importText.value = ''
   load()
@@ -214,14 +350,19 @@ function exportRules() {
 
 async function syncRules() {
   try {
-    await ElMessageBox.confirm('将面板托管的全部规则重新下发到防火墙（防自锁端口自动保留），继续？', '同步规则', { type: 'warning' })
+    await confirmBox({
+      title: '同步规则',
+      content: '将面板托管的全部规则重新下发到防火墙（防自锁端口自动保留），继续？',
+      okText: '同步',
+      cancelText: '取消'
+    })
   } catch {
     return
   }
   syncing.value = true
   try {
     const r: any = await api.post('/firewall/sync', {}, { timeout: 600000 })
-    ElMessage.success(r?.message || '同步完成')
+    toast.success(r?.message || '同步完成')
     load()
   } finally {
     syncing.value = false
@@ -231,20 +372,20 @@ async function syncRules() {
 async function toggleAntiScan() {
   const enable = !fw.value.anti_scan
   const r: any = await api.post('/firewall/anti-scan', { enabled: enable }, { timeout: 300000 })
-  ElMessage.success(r?.message || (enable ? '防扫描已开启' : '防扫描已关闭'))
+  toast.success(r?.message || (enable ? '防扫描已开启' : '防扫描已关闭'))
   load()
 }
 
 async function switchFw() {
   await api.post('/firewall/switch', { enabled: fw.value.enabled })
-  ElMessage.success(fw.value.enabled ? '防火墙已启用' : '防火墙已关闭')
+  toast.success(fw.value.enabled ? '防火墙已启用' : '防火墙已关闭')
 }
 
 async function installFw() {
   installing.value = true
   try {
     const r: any = await api.post('/firewall/install', {}, { timeout: 620000 })
-    ElMessage.success(r?.message || '安装完成')
+    toast.success(r?.message || '安装完成')
     await load()
   } finally {
     installing.value = false
@@ -255,19 +396,7 @@ onMounted(load)
 </script>
 
 <style scoped>
-/* 规则表单提示 */
-.rule-hints {
-  margin: 16px 0 0;
-  padding-left: 18px;
-  color: var(--wm-ink-3);
-  font-size: 12px;
-  line-height: 1.9;
-}
-.rule-hints code {
-  background: var(--wm-surface-3);
-  color: var(--wm-ink-2);
-  padding: 1px 6px;
-  border-radius: var(--wm-r-sm);
-  font-family: var(--wm-font-mono);
+.rule-auto {
+  margin-left: 6px;
 }
 </style>
