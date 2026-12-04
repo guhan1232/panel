@@ -98,76 +98,74 @@
 
       <!-- ================= 总览 ================= -->
       <UiTabPane key="overview" tab="总览">
-        <UiPanel title="Docker 总览" description="引擎版本、资源统计与容器拓扑" :icon="Odometer">
-          <template #actions>
-            <UiButton size="sm" :icon="Reload" @click="loadOverview">刷新</UiButton>
-          </template>
+        <UiEmpty
+          v-if="overview && overview.installed === false"
+          compact
+          title="Docker 未安装"
+          description="到「应用商店」一键安装 Docker 后使用全部功能。"
+        />
+        <div v-else class="ui-col">
+          <div class="ui-grid ui-grid--3">
+            <UiStatCard dense label="运行中容器" :value="overview?.running ?? '-'" tone="ok" :icon="BoxFill" />
+            <UiStatCard dense label="已停止容器" :value="overview?.stopped ?? '-'" tone="neutral" :icon="Box" />
+            <UiStatCard dense label="本地镜像" :value="overview?.images ?? '-'" tone="primary" :icon="CoinFill" />
+            <UiStatCard dense label="服务器版本" text :value="srvVersion" tone="neutral" :icon="CloudServerOutlined" />
+            <UiStatCard dense label="存储驱动" text :value="overview?.info?.Driver || '-'" tone="neutral" :icon="Memo" />
+            <UiStatCard
+              dense
+              label="容器根目录"
+              text
+              :value="overview?.info?.DockerRootDir || '-'"
+              tone="neutral"
+              :icon="Folder"
+            />
+          </div>
 
-          <UiEmpty
-            v-if="overview && overview.installed === false"
-            compact
-            title="Docker 未安装"
-            description="到「应用商店」一键安装 Docker 后使用全部功能。"
-          />
-          <template v-else>
-            <div class="ui-grid ui-grid--3">
-              <UiStatCard dense label="运行中容器" :value="overview?.running ?? '-'" tone="ok" :icon="BoxFill" />
-              <UiStatCard dense label="已停止容器" :value="overview?.stopped ?? '-'" tone="neutral" :icon="Box" />
-              <UiStatCard dense label="本地镜像" :value="overview?.images ?? '-'" tone="primary" :icon="CoinFill" />
-              <UiStatCard dense label="服务器版本" text :value="srvVersion" tone="neutral" :icon="CloudServerOutlined" />
-              <UiStatCard dense label="存储驱动" text :value="overview?.info?.Driver || '-'" tone="neutral" :icon="Memo" />
-              <UiStatCard
-                dense
-                label="容器根目录"
-                text
-                :value="overview?.info?.DockerRootDir || '-'"
-                tone="neutral"
-                :icon="Folder"
-              />
-            </div>
+          <UiPanel title="容器资源快照" description="docker stats 实时采样" :icon="Odometer" flush>
+            <template #actions>
+              <UiButton size="sm" :icon="Reload" :loading="ovLoading" @click="loadOverview">刷新</UiButton>
+            </template>
+            <UiTable
+              :data="statsRows"
+              :loading="ovLoading"
+              :row-key="statKey"
+              empty-title="暂无采样数据"
+              empty-description="容器全部停止时没有实时资源占用。"
+            >
+              <UiColumn label="容器" min-width="180">
+                <template #default="{ row }"><b>{{ row.Name }}</b></template>
+              </UiColumn>
+              <UiColumn label="CPU" width="100" align="right">
+                <template #default="{ row }"><span class="ui-mono">{{ row.CPUPerc }}</span></template>
+              </UiColumn>
+              <UiColumn label="内存" width="170">
+                <template #default="{ row }">
+                  <span class="ui-mono">{{ row.MemUsage }} / {{ row.MemPerc }}</span>
+                </template>
+              </UiColumn>
+              <UiColumn label="网络 I/O" min-width="160">
+                <template #default="{ row }"><span class="ui-mono">{{ row.NetIO }}</span></template>
+              </UiColumn>
+              <UiColumn label="磁盘 I/O" min-width="160">
+                <template #default="{ row }"><span class="ui-mono">{{ row.BlockIO }}</span></template>
+              </UiColumn>
+            </UiTable>
+          </UiPanel>
 
-            <UiPanel v-if="statsRows.length" title="容器资源快照" description="docker stats 实时采样" flush>
-              <UiTable :data="statsRows" :row-key="statKey" empty-title="">
-                <UiColumn label="容器" min-width="180">
-                  <template #default="{ row }"><b>{{ row.Name }}</b></template>
-                </UiColumn>
-                <UiColumn label="CPU" width="100" align="right">
-                  <template #default="{ row }"><span class="ui-mono">{{ row.CPUPerc }}</span></template>
-                </UiColumn>
-                <UiColumn label="内存" width="170">
-                  <template #default="{ row }">
-                    <span class="ui-mono">{{ row.MemUsage }} / {{ row.MemPerc }}</span>
-                  </template>
-                </UiColumn>
-                <UiColumn label="网络 I/O" min-width="160">
-                  <template #default="{ row }"><span class="ui-mono">{{ row.NetIO }}</span></template>
-                </UiColumn>
-                <UiColumn label="磁盘 I/O" min-width="160">
-                  <template #default="{ row }"><span class="ui-mono">{{ row.BlockIO }}</span></template>
-                </UiColumn>
-              </UiTable>
-            </UiPanel>
-
-            <div v-if="topology.length" class="ui-col">
-              <div class="ui-row ui-row--between">
-                <b>容器拓扑（compose 依赖关系）</b>
-                <span class="ui-hint">共 {{ topology.length }} 个编排项目</span>
-              </div>
-              <div v-for="g in topology" :key="g.app" class="ui-panel">
-                <div class="ui-panel__head">
-                  <div class="ui-panel__title-wrap">
-                    <span class="ui-panel__icon"><Shop /></span>
-                    <div>
-                      <div class="ui-panel__title">{{ g.app }}</div>
-                      <div class="ui-panel__desc ui-mono">{{ g.app_key }}</div>
-                    </div>
-                  </div>
-                  <div class="ui-panel__actions">
-                    <UiStatusPill :label="`${g.containers.length} 个容器`" tone="neutral" :dot="false" />
-                  </div>
+          <UiPanel title="容器拓扑" description="compose 依赖关系" :icon="Shop">
+            <template #actions>
+              <span class="ui-hint">共 {{ topology.length }} 个编排项目</span>
+            </template>
+            <div v-if="topology.length" class="dk-topo">
+              <div v-for="g in topology" :key="g.app" class="dk-topo__group">
+                <div class="dk-topo__head">
+                  <b class="ui-truncate">{{ g.app }}</b>
+                  <span class="ui-hint ui-mono ui-truncate">{{ g.app_key }}</span>
+                  <span class="ui-grow"></span>
+                  <UiStatusPill :label="`${g.containers.length} 个容器`" tone="neutral" :dot="false" />
                 </div>
-                <div class="ui-panel__body ui-panel__body--dense">
-                  <div v-for="c in g.containers" :key="c.name" class="ui-row">
+                <div class="dk-topo__rows">
+                  <div v-for="c in g.containers" :key="c.name" class="dk-topo__row">
                     <UiStatusPill
                       :label="stateLabel(c.state)"
                       :tone="topoTone(c.state)"
@@ -182,8 +180,9 @@
                 </div>
               </div>
             </div>
-          </template>
-        </UiPanel>
+            <UiEmpty v-else compact title="没有编排项目" description="在「应用商店」部署模板后这里会出现依赖关系。" />
+          </UiPanel>
+        </div>
       </UiTabPane>
 
       <!-- ================= 容器 ================= -->
@@ -506,7 +505,7 @@
           description="docker login 私有仓库；凭据由本机 credential store 保存，面板不落库"
           :icon="CloudServerOutlined"
         >
-          <UiForm>
+          <UiForm class="dk-form">
             <UiFormItem label="仓库地址">
               <UiInput v-model="regForm.registry" placeholder="如 registry.cn-hangzhou.aliyuncs.com" />
             </UiFormItem>
@@ -517,7 +516,7 @@
               <UiInputPassword v-model="regForm.password" autocomplete="current-password" />
             </UiFormItem>
           </UiForm>
-          <UiAlert tone="neutral">
+          <UiAlert tone="neutral" class="dk-form">
             登录成功后即可从该仓库拉取私有镜像（配合「镜像」页直接输入完整镜像地址拉取）。
           </UiAlert>
           <template #footer>
@@ -533,7 +532,7 @@
           description="加速镜像源与私有仓库白名单"
           :icon="Setting"
         >
-          <UiForm>
+          <UiForm class="dk-form">
             <UiFormItem label="加速镜像源" help="每行一个，保存后重启 Docker 生效">
               <UiTextarea
                 v-model="mirrorForm.registry_mirrors"
@@ -541,18 +540,20 @@
                 class="ui-mono"
                 placeholder="每行一个，如 https://docker.m.daocloud.io"
               />
-              <div class="ui-row ui-row--tight ui-mt-2">
-                <span class="ui-hint">常用源（时效性强，按可用性自行取舍）：</span>
-                <UiButton
-                  v-for="m in mirrorPresets"
-                  :key="m"
-                  size="sm"
-                  type="ghost"
-                  class="ui-mono"
-                  @click="addPreset(m)"
-                >
-                  {{ m }}
-                </UiButton>
+              <div class="ui-col ui-col--tight ui-mt-2">
+                <span class="ui-hint">常用源（时效性强，按可用性自行取舍）</span>
+                <div class="ui-row ui-row--tight">
+                  <UiButton
+                    v-for="m in mirrorPresets"
+                    :key="m"
+                    size="sm"
+                    type="ghost"
+                    class="ui-mono"
+                    @click="addPreset(m)"
+                  >
+                    {{ m }}
+                  </UiButton>
+                </div>
               </div>
             </UiFormItem>
             <UiFormItem label="私有仓库白名单">
@@ -1260,8 +1261,10 @@ async function loadImages() {
 
 const topology = ref<any[]>([])
 const statsRows = ref<any[]>([])
+const ovLoading = ref(false)
 
 async function loadOverview() {
+  ovLoading.value = true
   overview.value = null
   try {
     overview.value = await api.get('/apps/docker/overview')
@@ -1274,6 +1277,8 @@ async function loadOverview() {
     statsRows.value = (await api.get('/apps/docker/stats')) as any
   } catch {
     statsRows.value = []
+  } finally {
+    ovLoading.value = false
   }
 }
 
@@ -1970,6 +1975,9 @@ watch(activeTab, switchTab)
 </script>
 
 <style scoped>
+/* 表单收一档到可读行宽，textarea 不随宽屏拉到上千像素 */
+.dk-form { max-width: 760px; }
+
 /* 应用商店卡片：仅补齐描述行等高与名称链接的排版，其余全部走 ui.css */
 .dk-store {
   padding: var(--ui-s4);
@@ -1985,4 +1993,15 @@ watch(activeTab, switchTab)
   font-weight: 600;
   text-align: left;
 }
+
+/* 拓扑分组：扁平块，避免面板套面板 */
+.dk-topo { display: grid; gap: var(--ui-s3); }
+.dk-topo__group { border: 1px solid var(--ui-line); border-radius: var(--ui-r-sm); overflow: hidden; }
+.dk-topo__head {
+  display: flex; align-items: center; gap: var(--ui-s2);
+  padding: 8px var(--ui-s3); background: var(--ui-sunken); border-bottom: 1px solid var(--ui-line);
+}
+.dk-topo__rows { padding: 2px var(--ui-s3); }
+.dk-topo__row { display: flex; align-items: center; gap: var(--ui-s2); padding: 7px 0; min-width: 0; }
+.dk-topo__row + .dk-topo__row { border-top: 1px dashed var(--ui-line); }
 </style>
