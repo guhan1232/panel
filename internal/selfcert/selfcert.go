@@ -1,4 +1,4 @@
-// Package selfcert 面板 HTTPS 证书：自签生成（含公网 IP SAN，10 年）与中间 CA 交叉签发。
+// Package selfcert 面板 HTTPS 证书：内置中间 CA 签发与旧自签证书迁移。
 package selfcert
 
 import (
@@ -20,9 +20,6 @@ import (
 	"strings"
 	"time"
 )
-
-// DefaultYears 自签兜底证书的固定有效期（年）。正常路径用 CA 签发（有效期跟随 CA），仅 CA 不可用时才自签。
-const DefaultYears = 10
 
 // outboundIP 探测默认路由的出口 IP（UDP 连接不实际发包）。云服务器 NAT 环境下是内网 IP。
 func outboundIP() net.IP {
@@ -129,20 +126,6 @@ func PublicIPs() []net.IP {
 	return out
 }
 
-func selfTmpl(dns []string, ips []net.IP, years int) x509.Certificate {
-	return x509.Certificate{
-		SerialNumber:          bigSerial(),
-		Subject:               pkix.Name{CommonName: "hanyuxin"},
-		NotBefore:             time.Now().Add(-24 * time.Hour),
-		NotAfter:              time.Now().AddDate(years, 0, 0),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		IPAddresses:           ips,
-		DNSNames:              dns,
-	}
-}
-
 func bigSerial() *big.Int {
 	s, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
@@ -151,55 +134,39 @@ func bigSerial() *big.Int {
 	return s
 }
 
-// Ensure 确保目录内存在自签证书（10 年，SAN 含全部本机 IP）；force=true 时重签。
+// Ensure 确保证书存在；旧自签证书自动迁移到内置面板中间 CA。
 func Ensure(dir string) (string, string, error) { return ensure(dir, false, nil, nil) }
 
-// EnsureForce 强制重签自签证书（比如旧证书只有 localhost SAN）。
+// EnsureForce 强制使用内置面板中间 CA 重签。
 func EnsureForce(dir string) (string, string, error) { return ensure(dir, true, nil, nil) }
-
-// IssueSelfSigned 生成自签证书 PEM（10 年，SAN 由调用方给定，落盘由调用方负责）。
-func IssueSelfSigned(dns []string, ips []net.IP) (certPEM, keyPEM []byte, err error) {
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, nil, err
-	}
-	tmpl := selfTmpl(dns, ips, DefaultYears)
-	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
-	if err != nil {
-		return nil, nil, err
-	}
-	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyDER, err := x509.MarshalECPrivateKey(priv)
-	if err != nil {
-		return nil, nil, err
-	}
-	key := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	return cert, key, nil
-}
 
 func ensure(dir string, force bool, extraDNS []string, extraIPs []net.IP) (string, string, error) {
 	certPath := filepath.Join(dir, "panel.crt")
 	keyPath := filepath.Join(dir, "panel.key")
 	if !force {
-		if _, err := os.Stat(certPath); err == nil {
-			if _, err2 := os.Stat(keyPath); err2 == nil {
-				return certPath, keyPath, nil
+		changed, err := ReplaceSelfSigned(certPath, keyPath)
+		if err != nil {
+			return "", "", err
+		}
+		if !changed {
+			if _, err := os.Stat(certPath); err == nil {
+				if _, err2 := os.Stat(keyPath); err2 == nil {
+					return certPath, keyPath, nil
+				}
 			}
 		}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", err
 	}
-	dns := append([]string{}, extraDNS...)
-	ips := append(PublicIPs(), extraIPs...)
-	certPEM, keyPEM, err := IssueSelfSigned(dns, ips)
+	dns := append([]string{"localhost"}, extraDNS...)
+	ips := append([]net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}, PublicIPs()...)
+	ips = append(ips, extraIPs...)
+	certPEM, keyPEM, err := IssueFromBuiltinCA(BuiltinPanelCA, "hanyuxin-panel", ips, dns, x509.ExtKeyUsageServerAuth)
 	if err != nil {
 		return "", "", err
 	}
-	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
-		return "", "", err
-	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+	if err := writeCertPair(certPath, keyPath, certPEM, keyPEM); err != nil {
 		return "", "", err
 	}
 	return certPath, keyPath, nil
@@ -235,8 +202,7 @@ func parseKeyPair(caCertPEM, caKeyPEM []byte) (*x509.Certificate, crypto.Private
 	return ca, key, nil
 }
 
-// IssueFromCA 用中间 CA 给指定 IP/域名签发叶子证书。
-// 有效期策略：CA 能签多久就签多久（取 CA 剩余有效期 - 24h）；仅当 CA 不可用时才回退自签 10 年。
+// IssueFromCA 用经典中间 CA 给指定 IP/域名签发叶子证书，有效期跟随 CA。
 // 返回值 certPEM 已拼好证书链（叶子 + CA）。
 func IssueFromCA(caCertPEM, caKeyPEM []byte, ips []net.IP, dns []string) (certPEM, keyPEM []byte, err error) {
 	ca, caKey, err := parseKeyPair(caCertPEM, caKeyPEM)

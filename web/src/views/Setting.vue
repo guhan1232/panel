@@ -430,7 +430,7 @@
           <div><span class="setting-group__kicker">NETWORK</span><h3>网络与证书</h3><p>加密访问、证书签发和域名反向代理。</p></div>
           <WmStatusPill :label="tls.tls ? 'HTTPS 已启用' : 'HTTP 明文'" :tone="tls.tls ? 'success' : 'warning'" :dot="false" outline />
         </div>
-      <WmSectionCard class="setting-card" title="HTTPS 加密连接" description="中间 CA 签发（推荐）/ Let's Encrypt 公共免费 CA（域名）/ 纯自签 10 年兜底">
+      <WmSectionCard class="setting-card" title="HTTPS 加密连接" description="内置中间 CA / 自定义中间 CA / Let's Encrypt 公共免费 CA">
         <template #actions>
           <a-button size="small" @click="loadTls">刷新</a-button>
         </template>
@@ -441,18 +441,18 @@
           <a-descriptions-item label="证书主体"><span class="wm-mono">{{ tls.cert_subject || '—' }}</span></a-descriptions-item>
           <a-descriptions-item label="有效期至"><span class="wm-mono">{{ tls.cert_not_after || '—' }}</span></a-descriptions-item>
           <a-descriptions-item label="中间 CA">
-            <WmStatusPill :label="tls.has_ca ? '已保存（可复用续签）' : '未上传'" :tone="tls.has_ca ? 'success' : 'neutral'" :dot="false" />
+            <WmStatusPill :label="tls.ca_source === 'custom' ? '自定义 CA 已保存' : '内置面板 CA 可用'" :tone="tls.has_ca ? 'success' : 'neutral'" :dot="false" />
           </a-descriptions-item>
         </a-descriptions>
         <a-form layout="vertical" style="max-width: 560px" class="wm-mt-4">
           <a-form-item label="访问 IP/域名（写入证书 SAN，逗号分隔）" style="margin-bottom: 0"><a-input v-model:value="extraIps" placeholder="如 203.0.113.10, panel.example.com" /></a-form-item>
         </a-form>
-        <p class="wm-text-muted" style="margin-top:8px">CA 上传一次后保存于服务器（data/certs/ca），续签无需重复上传。云服务器 NAT 下公网 IP 不在网卡上，请在上方显式填写访问 IP 以保证证书 SAN 匹配。应用后面板自动重启为 HTTPS。</p>
-        <WmNotice tone="info" class="wm-mt-4">仓库一键安装脚本 scripts/install.sh 同样支持：--ca-cert/--ca-key 用中间 CA 签发（有效期跟随 CA）；不给 CA 自动自签 10 年。</WmNotice>
+        <p class="wm-text-muted" style="margin-top:8px">默认使用内置面板中间 CA，证书有效期跟随 CA；旧自签证书会在升级后自动迁移并保留备份。云服务器 NAT 下公网 IP 不在网卡上，请在上方显式填写访问 IP 以保证证书 SAN 匹配。应用后面板自动重启为 HTTPS。</p>
+        <WmNotice tone="info" class="wm-mt-4">内置 CA 使用 ML-DSA-65 后量子签名。Go 标准客户端暂不能验证该证书链；Agent/APP 指纹连接不受影响，桌面端与普通 API 客户端需使用支持 ML-DSA 的客户端或导入信任根。</WmNotice>
         <template #footer>
-          <a-button type="primary" :loading="tlsBusy === 'ca'" @click="openCaDlg">用中间 CA 签发（推荐 · 跟随 CA 有效期）</a-button>
+          <a-button type="primary" :loading="tlsBusy === 'builtin'" @click="applyTls('builtin')">用内置面板 CA 签发</a-button>
+          <a-button :loading="tlsBusy === 'ca'" @click="openCaDlg">上传自定义中间 CA</a-button>
           <a-button :loading="tlsBusy === 'acme'" @click="openAcmeDlg">Let's Encrypt 免费签发</a-button>
-          <a-button :loading="tlsBusy === 'self'" @click="applyTls('self')">纯自签兜底（10 年）</a-button>
         </template>
       </WmSectionCard>
       <WmSectionCard class="setting-card" title="域名反代访问（可选）" description="安装 NGINX 后可用自有域名反代面板并挂证书，域名 HTTPS 访问">
@@ -600,7 +600,7 @@
     </a-modal>
 
     <!-- 中间 CA 上传 -->
-    <a-modal v-model:open="caDlg" title="上传中间 CA（签发叶子证书，有效期跟随 CA）" ok-text="签发并启用 HTTPS" cancel-text="取消" @ok="applyTls('ca')">
+    <a-modal v-model:open="caDlg" title="上传自定义中间 CA（签发叶子证书，有效期跟随 CA）" ok-text="签发并启用 HTTPS" cancel-text="取消" @ok="applyTls('ca')">
       <a-form layout="vertical">
         <a-form-item label="CA 证书（PEM，如 mianban.crt）">
           <input type="file" accept=".crt,.pem,.cer" @change="e => readPem(e, 'cert')" />
@@ -1280,8 +1280,8 @@ async function loadTls() {
   }
 }
 
-async function applyTls(mode: 'self' | 'ca' | 'acme') {
-  if (mode === 'ca' && (!caForm.cert || !caForm.key) && !tls.value.has_ca) {
+async function applyTls(mode: 'builtin' | 'ca' | 'acme') {
+  if (mode === 'ca' && (!caForm.cert || !caForm.key) && tls.value.ca_source !== 'custom') {
     caDlg.value = true
     return
   }

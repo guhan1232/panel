@@ -37,7 +37,7 @@ func randomFreePort() (int, error) {
 	return 0, fmt.Errorf("%d-%d 范围内未找到空闲端口", PortMin, PortMax)
 }
 
-// TLSConfig TLS 配置；cert/key 为空时自动生成自签证书。
+// TLSConfig TLS 配置；cert/key 为空时自动使用内置中间 CA 签发。
 type TLSConfig struct {
 	Enabled bool   `yaml:"enabled"`
 	Cert    string `yaml:"cert"`
@@ -105,8 +105,8 @@ func defaultConfig() *Config {
 	return &Config{
 		Server: ServerConfig{
 			Listen:   fmt.Sprintf(":%d", port),
-			Entrance: randomToken(4), // 8 位随机安全入口
-			TLS:      TLSConfig{Enabled: true}, // 新装默认 HTTPS（首次启动自动生成自签证书，含公网 IP SAN）
+			Entrance: randomToken(4),           // 8 位随机安全入口
+			TLS:      TLSConfig{Enabled: true}, // 新装默认 HTTPS（首次启动使用内置中间 CA 签发，含公网 IP SAN）
 		},
 		DataDir:  "data",
 		LogDir:   "logs",

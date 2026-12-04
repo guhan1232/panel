@@ -2,7 +2,7 @@
 # 寒语馨面板一键安装/升级脚本（仓库直连，安装即 HTTPS）
 #
 # 用法：
-#   1) 全新安装（自动下载最新二进制，默认自签 10 年 HTTPS 证书）：
+#   1) 全新安装（自动下载最新二进制，默认内置中间 CA 签发 HTTPS 证书）：
 #      curl -fsSL https://cnb.cool/hanyuxin/panel/-/raw/main/scripts/install.sh | bash
 #   2) 带中间 CA（叶子证书有效期跟随 CA，多久是多久）：
 #      bash install.sh --ca-cert /path/ca.crt --ca-key /path/ca.key
@@ -16,7 +16,7 @@
 #   --no-firewall     跳过防火墙端口自动放行
 #   --force           非升级模式下忽略「已安装」检查强制重装
 #
-# 说明：正常路径用 CA 签发（有效期跟随 CA）；仅当未提供 CA 时才自签兜底（10 年，含公网 IP SAN）。
+# 说明：默认使用内置面板中间 CA（ML-DSA-65，需 OpenSSL 3.5+）；也可用 --ca-cert/--ca-key 指定自定义经典 CA。
 set -euo pipefail
 
 REPO="https://cnb.cool/hanyuxin/panel"
@@ -42,6 +42,9 @@ log() { echo -e "\033[36m==> \033[0m$*"; }
 ok()  { echo -e "\033[32m ✓  \033[0m$*"; }
 die() { echo -e "\033[31m安装失败: \033[0m$*" >&2; exit 1; }
 
+[[ -n "$CA_CERT_ARG" && -z "$CA_KEY_ARG" ]] && die "--ca-cert 与 --ca-key 必须同时提供"
+[[ -z "$CA_CERT_ARG" && -n "$CA_KEY_ARG" ]] && die "--ca-cert 与 --ca-key 必须同时提供"
+
 [[ "$(uname -s)" == "Linux" ]] || die "面板仅支持 Linux"
 [[ $EUID -eq 0 ]] || die "请使用 root 运行"
 
@@ -52,12 +55,10 @@ case "$ARCH" in
   *) die "暂不支持架构: $ARCH" ;;
 esac
 
-# 依赖预检：CA 签发与配置改写依赖 python3/openssl，提前报错避免装到一半失败
+# 依赖预检：默认内置 ML-DSA CA 签发与配置改写依赖 python3/openssl，提前报错避免装到一半失败
 command -v curl >/dev/null || die "需要 curl"
-if [[ -n "$CA_CERT_ARG" ]]; then
-  command -v python3 >/dev/null || die "CA 签发模式需要 python3（用于写配置）"
-  command -v openssl >/dev/null || die "CA 签发模式需要 openssl"
-fi
+command -v python3 >/dev/null || die "需要 python3（用于写配置）"
+command -v openssl >/dev/null || die "需要 openssl（内置 ML-DSA CA 需 OpenSSL 3.5+）"
 
 # 升级语义：已安装且未显式 --upgrade 时提示用 --upgrade（--force 覆盖此检查）
 if [[ -x "$INSTALL_DIR/hanyuxin" && "$UPGRADE" == "0" && "$FORCE" == "0" && -z "$BIN_ARG" ]]; then
@@ -124,6 +125,8 @@ mv -f "$INSTALL_DIR/hanyuxin.tmp" "$INSTALL_DIR/hanyuxin"
 chmod +x "$INSTALL_DIR/hanyuxin"
 
 # ---- 2. 生成基础配置（首装才生成；已有配置尊重现状） ----
+CONFIG_EXISTED=0
+[[ -f "$INSTALL_DIR/config.yaml" ]] && CONFIG_EXISTED=1
 if [[ ! -f "$INSTALL_DIR/config.yaml" ]]; then
   log "生成配置（默认启用 HTTPS）..."
   ENT=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)
@@ -139,21 +142,38 @@ log_level: info
 EOF
 fi
 
-# ---- 3. 证书：CA 签发（跟随 CA 有效期）优先，缺省面板自启自签 10 年兜底 ----
+# ---- 3. 证书：内置面板中间 CA 优先；已有自定义证书保留，由面板迁移旧自签 ----
+CERT_MODE=existing
 if [[ -n "$CA_CERT_ARG" && -n "$CA_KEY_ARG" ]]; then
-  log "使用中间 CA 签发面板证书（有效期跟随 CA，多久是多久）..."
-  openssl x509 -in "$CA_CERT_ARG" -noout >/dev/null 2>&1 || die "CA 证书无效"
+  CERT_MODE=custom
+elif [[ "$CONFIG_EXISTED" == "0" ]] || ! grep -qE '^\s+cert:\s*\S+' "$INSTALL_DIR/config.yaml"; then
+  CERT_MODE=builtin
+fi
+
+if [[ "$CERT_MODE" != "existing" ]]; then
+  CA_DIR="$INSTALL_DIR/certs/ca"
+  mkdir -p "$CA_DIR"
+  if [[ "$CERT_MODE" == "custom" ]]; then
+    log "使用自定义中间 CA 签发面板证书（有效期跟随 CA）..."
+    openssl x509 -in "$CA_CERT_ARG" -noout >/dev/null 2>&1 || die "CA 证书无效"
+    cp -f "$CA_CERT_ARG" "$CA_DIR/ca.crt"
+    cp -f "$CA_KEY_ARG" "$CA_DIR/ca.key"
+  else
+    log "使用内置面板中间 CA 签发证书（ML-DSA-65，有效期跟随 CA）..."
+    CA_RAW_BASE="$REPO/-/git/raw/main/internal/selfcert/pki"
+    curl -fsSL "$CA_RAW_BASE/mianbanzjg.crt" -o "$CA_DIR/ca.crt" || die "下载内置面板 CA 证书失败"
+    curl -fsSL "$CA_RAW_BASE/mianbanzjg.key" -o "$CA_DIR/ca.key" || die "下载内置面板 CA 私钥失败"
+    curl -fsSL "$CA_RAW_BASE/rootcag.crt" -o "$CA_DIR/rootcag.crt" || die "下载面板根证书失败"
+  fi
+  chmod 600 "$CA_DIR/ca.key"
+  openssl x509 -in "$CA_DIR/ca.crt" -noout >/dev/null 2>&1 || die "CA 证书无效"
   mkdir -p "$INSTALL_DIR/certs"
   PANEL_IP=$(curl -fss --max-time 5 ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')
   PANEL_IP=${PANEL_IP:-127.0.0.1}
-  # CA 剩余可签天数（多久是多久）
-  END_STR=$(openssl x509 -in "$CA_CERT_ARG" -noout -enddate | cut -d= -f2)
-  if date -d "$END_STR" +%s >/dev/null 2>&1; then
-    CA_DAYS=$(( ($(date -d "$END_STR" +%s) - $(date +%s)) / 86400 ))
-  else
-    CA_DAYS=3650
-  fi
-  [[ "$CA_DAYS" -gt 1 ]] || CA_DAYS=3650
+  END_STR=$(openssl x509 -in "$CA_DIR/ca.crt" -noout -enddate | cut -d= -f2)
+  date -d "$END_STR" +%s >/dev/null 2>&1 || die "无法解析 CA 有效期"
+  CA_DAYS=$(( ($(date -d "$END_STR" +%s) - $(date +%s)) / 86400 ))
+  [[ "$CA_DAYS" -gt 1 ]] || die "CA 剩余有效期不足 2 天，请更换 CA 后续签"
   cat > "$INSTALL_DIR/certs/panel.ext" <<EOF
 basicConstraints=CA:FALSE
 keyUsage=digitalSignature,keyEncipherment
@@ -162,20 +182,13 @@ subjectAltName=IP:${PANEL_IP},IP:127.0.0.1,IP:::1,DNS:localhost
 EOF
   openssl ecparam -genkey -name prime256v1 -out "$INSTALL_DIR/certs/panel.key" 2>/dev/null
   openssl req -new -key "$INSTALL_DIR/certs/panel.key" -subj "/CN=${PANEL_IP}/O=mianban" -out "$INSTALL_DIR/certs/panel.csr"
-  openssl x509 -req -in "$INSTALL_DIR/certs/panel.csr" -CA "$CA_CERT_ARG" -CAkey "$CA_KEY_ARG" \
-    -CAcreateserial -days "$CA_DAYS" -extfile "$INSTALL_DIR/certs/panel.ext" \
-    -out "$INSTALL_DIR/certs/panel.crt" 2>/dev/null || die "CA 签发失败（检查 CA 证书与私钥是否匹配）"
+  openssl x509 -req -in "$INSTALL_DIR/certs/panel.csr" -CA "$CA_DIR/ca.crt" -CAkey "$CA_DIR/ca.key" \
+    -CAserial "$CA_DIR/ca.srl" -CAcreateserial -days "$CA_DAYS" -extfile "$INSTALL_DIR/certs/panel.ext" \
+    -out "$INSTALL_DIR/certs/panel.crt" 2>/dev/null || die "CA 签发失败（内置 ML-DSA CA 需 OpenSSL 3.5+，或检查自定义 CA 证书与私钥是否匹配）"
   rm -f "$INSTALL_DIR/certs/panel.csr"
-  cat "$INSTALL_DIR/certs/panel.crt" "$CA_CERT_ARG" > "$INSTALL_DIR/certs/panel.chain.crt"
+  cat "$INSTALL_DIR/certs/panel.crt" "$CA_DIR/ca.crt" > "$INSTALL_DIR/certs/panel.chain.crt"
+  chmod 600 "$INSTALL_DIR/certs/panel.key"
   log "CA 签发完成（剩余 $CA_DAYS 天），证书链已拼接"
-  HAVE_CA_CERT=1
-else
-  HAVE_CA_CERT=0
-  log "未提供 CA —— 面板首次启动将自动自签证书（10 年，含公网 IP SAN）"
-fi
-
-# ---- 4. 写入证书路径到 config（CA 签发时；自签则留空由面板 Ensure 生成） ----
-if [[ "$HAVE_CA_CERT" == "1" ]]; then
   python3 - "$INSTALL_DIR/config.yaml" "$INSTALL_DIR" <<'PY'
 import sys, re
 p, d = sys.argv[1], sys.argv[2]
@@ -186,6 +199,8 @@ else:
     s = s.replace('server:\n', f'server:\n  tls:\n    enabled: true\n    cert: {d}/certs/panel.chain.crt\n    key: {d}/certs/panel.key\n', 1)
 open(p, 'w').write(s)
 PY
+else
+  log "保留现有证书配置；旧自签证书将在面板启动时自动迁移并备份"
 fi
 
 # ---- 4.5 系统轻量化（幂等；仅小内存机生效；失败不阻断安装）----
@@ -272,7 +287,14 @@ echo ""
 echo "=============================================="
 echo " 寒语馨面板${UPGRADE:+升级}完成"
 echo " 访问地址: $URL"
-[[ "$SCHEME" == "https" ]] && echo " 证书说明: $([[ $HAVE_CA_CERT == 1 ]] && echo '中间 CA 签发（有效期跟随 CA）' || echo '自签 10 年（浏览器提示不受信任属正常，可导入 CA 后消除）')"
+if [[ "$SCHEME" == "https" ]]; then
+  case "$CERT_MODE" in
+    builtin) echo " 证书说明: 内置面板中间 CA 签发（ML-DSA-65，有效期跟随 CA）" ;;
+    custom) echo " 证书说明: 自定义中间 CA 签发（有效期跟随 CA）" ;;
+    *) echo " 证书说明: 保留现有证书；旧自签证书由面板自动迁移并备份" ;;
+  esac
+  [[ "$CERT_MODE" == "builtin" ]] && echo " 根证书: $INSTALL_DIR/certs/ca/rootcag.crt（客户端需导入信任）"
+fi
 if [[ "$UPGRADE" == "1" ]]; then
   echo " 升级模式: 配置与数据未变动；异常回滚: cp $INSTALL_DIR/hanyuxin.bak-* $INSTALL_DIR/hanyuxin"
 else

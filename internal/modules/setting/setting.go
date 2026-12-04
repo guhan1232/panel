@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -59,7 +60,7 @@ func (m *Module) Register(api gin.IRouter) {
 	// 移动 APP（docs/APP.md §7 F3）：对外地址 / APK 分发 / 自更新元数据
 	g.GET("/app-config", m.appConfigGet)
 	g.POST("/app-config", m.appConfigSet)
-	// HTTPS 证书（自签兜底 10 年 / 中间 CA 交叉签发跟随 CA 有效期）
+	// HTTPS 证书（内置中间 CA / 自定义中间 CA / Let's Encrypt）
 	g.GET("/tls/status", m.tlsStatus)
 	g.POST("/tls/apply", m.tlsApply)
 	// 自定义面板名称（admin 可改；brand 为匿名可读的公开端点，见 main.go）
@@ -165,17 +166,22 @@ func (m *Module) apiTokenClear(c *gin.Context) {
 // tlsStatus 当前 TLS 配置与证书有效期。
 func (m *Module) tlsStatus(c *gin.Context) {
 	out := gin.H{
-		"tls":      m.cfg.Server.TLS.Enabled,
-		"listen":   m.cfg.Server.Listen,
-		"has_cert": m.cfg.Server.TLS.Cert != "",
-		"has_ca":   false,
-		"acme_ip":  gin.H{"supported": false, "reason": "Let's Encrypt 的 IP 证书目前仅提供 6 天短期证书且需占用 443 端口自动续期，与长期证书诉求冲突；建议使用中间 CA 交叉签发（有效期跟随 CA）或自签 10 年"},
+		"tls":       m.cfg.Server.TLS.Enabled,
+		"listen":    m.cfg.Server.Listen,
+		"has_cert":  m.cfg.Server.TLS.Cert != "",
+		"has_ca":    true,
+		"ca_source": "builtin",
+		"acme_ip":   gin.H{"supported": false, "reason": "Let's Encrypt 的 IP 证书目前仅提供 6 天短期证书且需占用 443 端口自动续期，与长期证书诉求冲突；建议使用内置中间 CA 或 Let's Encrypt 域名证书"},
 	}
 	// CA 是否已就位
 	caDir := filepath.Join(m.cfg.DataDir, "certs", "ca")
-	if _, err := os.Stat(filepath.Join(caDir, "ca.crt")); err == nil {
+	if data, err := os.ReadFile(filepath.Join(caDir, "ca.crt")); err == nil {
 		if _, err2 := os.Stat(filepath.Join(caDir, "ca.key")); err2 == nil {
 			out["has_ca"] = true
+			builtinCert, _, certErr := selfcert.BuiltinCA(selfcert.BuiltinPanelCA)
+			if certErr != nil || !bytes.Equal(data, builtinCert) {
+				out["ca_source"] = "custom"
+			}
 		}
 	}
 	// 当前证书有效期
@@ -189,7 +195,7 @@ func (m *Module) tlsStatus(c *gin.Context) {
 			}
 		}
 	} else {
-		// 未配置路径时检查默认自签位置
+		// 未配置路径时检查默认证书位置
 		def := filepath.Join(m.cfg.DataDir, "certs", "panel.crt")
 		if data, err := os.ReadFile(def); err == nil {
 			if subject, notAfter, err := selfcert.Inspect(data); err == nil {
@@ -202,14 +208,14 @@ func (m *Module) tlsStatus(c *gin.Context) {
 }
 
 // tlsApply 签发证书并启用 HTTPS。三种模式：
-//   - ca（默认推荐）：用户中间 CA 交叉签发，有效期跟随 CA；无已存 CA 时回退自签 10 年。
-//   - self：纯自签 10 年兜底（无 CA 时）。
+//   - builtin：使用内置面板中间 CA，有效期跟随 CA。
+//   - ca：使用自定义中间 CA，有效期跟随 CA。
 //   - acme：公共免费 CA（Let's Encrypt）签发域名证书（HTTP-01，需 80 端口与域名解析）。
 //
 // extra_ips/extra_dns：显式指定的访问地址写入 SAN。成功后写 config.yaml 并自动重启面板。
 func (m *Module) tlsApply(c *gin.Context) {
 	var req struct {
-		Mode     string   `binding:"required,oneof=self ca acme"`
+		Mode     string   `binding:"required,oneof=builtin ca acme"`
 		CACert   string   `json:"ca_cert"` // PEM 文本（mode=ca 时必填，除非已保存过 CA）
 		CAKey    string   `json:"ca_key"`
 		ExtraIPs []string `json:"extra_ips"`
@@ -264,7 +270,14 @@ func (m *Module) tlsApply(c *gin.Context) {
 		}
 	}
 
-	if req.Mode == "ca" {
+	var err error
+	if req.Mode == "builtin" {
+		certPEM, keyPEM, err = selfcert.IssueFromBuiltinCA(selfcert.BuiltinPanelCA, "hanyuxin-panel", ips, hostnames, x509.ExtKeyUsageServerAuth)
+		if err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
+	} else if req.Mode == "ca" {
 		caDir := filepath.Join(m.cfg.DataDir, "certs", "ca")
 		caCertPath, caKeyPath := filepath.Join(caDir, "ca.crt"), filepath.Join(caDir, "ca.key")
 		// 优先使用本次上传的 CA；否则复用已保存的
@@ -295,14 +308,6 @@ func (m *Module) tlsApply(c *gin.Context) {
 		certPEM, keyPEM, err = selfcert.IssueFromCA(caCertPEM, caKeyPEM, ips, hostnames)
 		if err != nil {
 			core.Err(c, 400, err.Error())
-			return
-		}
-	} else {
-		// 自签兜底：10 年，SAN 含公网 IP + 显式指定的访问地址
-		var serr error
-		certPEM, keyPEM, serr = selfcert.IssueSelfSigned(hostnames, ips)
-		if serr != nil {
-			core.Err(c, 500, serr.Error())
 			return
 		}
 	}

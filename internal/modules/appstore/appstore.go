@@ -85,14 +85,15 @@ type Param struct {
 
 // NativeSpec 原生二进制应用的安装描述。
 type NativeSpec struct {
-	URLs      map[string]string                  // arch(amd64/arm64) → 下载地址（tar.gz 或裸二进制）
-	Archive   bool                               // 是否为 tar.gz 压缩包
-	InArchive string                             // 压缩包内二进制相对路径，{arch}=goarch，{vendor_arch}=厂商命名
-	Binary    string                             // 目标二进制文件名
-	Args      func(p map[string]string) []string // ExecStart 参数
-	Env       func(p map[string]string) map[string]string
-	Files     func(name string, p map[string]string) map[string]string // 附加配置文件（相对安装目录）
-	Dirs      []string                                                 // 需预创建的子目录（如 www/data）
+	URLs       map[string]string                  // arch(amd64/arm64) → 下载地址（tar.gz 或裸二进制）
+	Archive    bool                               // 是否为 tar.gz 压缩包
+	InArchive  string                             // 压缩包内二进制相对路径，{arch}=goarch，{vendor_arch}=厂商命名
+	Binary     string                             // 目标二进制文件名
+	Args       func(p map[string]string) []string // ExecStart 参数
+	Env        func(p map[string]string) map[string]string
+	Files      func(name string, p map[string]string) map[string]string // 附加配置文件（相对安装目录）
+	AfterFiles func(dir string, p map[string]string) error              // 配置文件落盘后的证书等准备步骤
+	Dirs       []string                                                 // 需预创建的子目录（如 www/data）
 
 	// Tool=true 表示工具类（如 Node.js/Go 工具链）：解压后软链到 /usr/local/bin，
 	// 不创建 systemd 服务；false 为服务类，systemd 托管。
@@ -1437,6 +1438,7 @@ level = "info"
 		},
 		Params: []Param{
 			{Key: "port", Label: "绑定端口", Def: "7000", Required: true},
+			{Key: "domain", Label: "访问域名（可选，写入证书 SAN）", Def: "", Required: false},
 			{Key: "token", Label: "认证 Token", Required: true},
 		},
 		Native: &NativeSpec{
@@ -1449,9 +1451,11 @@ level = "info"
 			Files: func(name string, p map[string]string) map[string]string {
 				port, _ := portOf(p, "port", "7000")
 				return map[string]string{
-					"frps.toml": fmt.Sprintf("bindAddr = \"0.0.0.0\"\nbindPort = %s\nauth.token = %s\n", port, yamlStr(p["token"])),
+					"frps.toml": fmt.Sprintf("bindAddr = \"0.0.0.0\"\nbindPort = %s\nauth.token = %s\ntransport.tls.enable = true\ntransport.tls.force = true\ntransport.tls.certFile = \"tls/frps.crt\"\ntransport.tls.keyFile = \"tls/frps.key\"\ntransport.tls.trustedCaFile = \"tls/ca.crt\"\n", port, yamlStr(p["token"])),
 				}
 			},
+			AfterFiles: prepareFRPSFiles,
+			Dirs:       []string{"tls"},
 		},
 	},
 	{
@@ -1481,9 +1485,11 @@ level = "info"
 				}
 				port, _ := portOf(p, "server_port", "7000")
 				return map[string]string{
-					"frpc.toml": fmt.Sprintf("serverAddr = %s\nserverPort = %s\nauth.token = %s\n", yamlStr(addr), port, yamlStr(p["token"])),
+					"frpc.toml": fmt.Sprintf("serverAddr = %s\nserverPort = %s\nauth.token = %s\ntransport.tls.enable = true\ntransport.tls.certFile = \"tls/frpc.crt\"\ntransport.tls.keyFile = \"tls/frpc.key\"\ntransport.tls.trustedCaFile = \"tls/ca.crt\"\n", yamlStr(addr), port, yamlStr(p["token"])),
 				}
 			},
+			AfterFiles: prepareFRPCFiles,
+			Dirs:       []string{"tls"},
 		},
 	},
 }
@@ -2574,6 +2580,11 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 			if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
 				return "", fail(err)
 			}
+		}
+	}
+	if spec.AfterFiles != nil {
+		if err := spec.AfterFiles(dir, p); err != nil {
+			return "", fail(err)
 		}
 	}
 

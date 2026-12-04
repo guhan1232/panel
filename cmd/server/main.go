@@ -23,11 +23,11 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/modules/alert"
 	"cnb.cool/hanyuxin/panel/internal/modules/appstore"
+	"cnb.cool/hanyuxin/panel/internal/modules/cdn"
 	"cnb.cool/hanyuxin/panel/internal/modules/cert"
 	"cnb.cool/hanyuxin/panel/internal/modules/cron"
 	"cnb.cool/hanyuxin/panel/internal/modules/dashboard"
 	"cnb.cool/hanyuxin/panel/internal/modules/dbmgr"
-	"cnb.cool/hanyuxin/panel/internal/modules/cdn"
 	"cnb.cool/hanyuxin/panel/internal/modules/dns"
 	"cnb.cool/hanyuxin/panel/internal/modules/filem"
 	"cnb.cool/hanyuxin/panel/internal/modules/firewall"
@@ -95,7 +95,7 @@ func main() {
 	api := r.Group("/api", authSvc.EntranceRequired(), audit.Middleware(auditMod))
 	authSvc.Register(api)
 	protected := api.Group("", authSvc.Middleware())
-	authSvc.RegisterAdmin(protected) // 用户管理（仅 admin）
+	authSvc.RegisterAdmin(protected)      // 用户管理（仅 admin）
 	authSvc.RegisterOAuthAdmin(protected) // 第三方 OAuth 登录配置（仅 admin）
 
 	// 多节点（Agent 反连走独立端点，token 鉴权；管理面走会话权限）
@@ -329,16 +329,22 @@ func securityHeaders(tlsEnabled bool) gin.HandlerFunc {
 	}
 }
 
-func serve(srv *http.Server, cfg *config.Config, dataDir string) {	var err error
+func serve(srv *http.Server, cfg *config.Config, dataDir string) {
+	var err error
 	if cfg.Server.TLS.Enabled {
 		cert, key := cfg.Server.TLS.Cert, cfg.Server.TLS.Key
 		if cert == "" || key == "" {
 			cert, key, err = selfcert.Ensure(filepath.Join(dataDir, "certs"))
 			if err != nil {
-				slog.Error("生成自签证书失败", "err", err)
+				slog.Error("生成中间 CA 证书失败", "err", err)
 				os.Exit(1)
 			}
-			slog.Info("已生成自签证书", "cert", cert)
+			slog.Info("已生成中间 CA 证书", "cert", cert)
+		} else if changed, migrateErr := selfcert.ReplaceSelfSigned(cert, key); migrateErr != nil {
+			slog.Error("迁移旧自签证书失败", "err", migrateErr)
+			os.Exit(1)
+		} else if changed {
+			slog.Info("旧自签证书已迁移到内置面板中间 CA", "cert", cert)
 		}
 		slog.Info("HTTPS 服务已启动", "addr", cfg.Server.Listen)
 		err = srv.ListenAndServeTLS(cert, key)
