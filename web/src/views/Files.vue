@@ -7,20 +7,18 @@
         <span class="wm-text-muted wm-row-stats">共 {{ items.length }} 项</span>
       </template>
 
-      <!-- 面包屑路径条：点击任意空白处即可直接输入路径，回车跳转 -->
-      <div class="files-crumb" title="点击输入路径，回车跳转" @click="startEdit">
-        <template v-if="!pathEditing">
-          <button
-            v-for="(c, i) in crumbs"
-            :key="c.p"
-            type="button"
-            class="files-crumb__seg"
-            @click.stop="goPath(c.p)"
-          >{{ c.name }}<span v-if="i < crumbs.length - 1" class="files-crumb__sep">/</span></button>
-          <button class="wm-icon-btn" type="button" title="编辑路径" @click.stop="startEdit"><Edit /></button>
-        </template>
-        <template v-else>
+      <div class="files-pathbar">
+        <div class="files-pathbar__address" title="点击输入路径，回车跳转" @click="startEdit">
+          <button type="button" class="files-pathbar__root" title="根目录" @click.stop="goPath('/')"><FolderFill /></button>
+          <template v-if="!pathEditing">
+            <template v-for="(c, i) in crumbs" :key="c.p">
+              <span v-if="i > 0" class="files-pathbar__sep">/</span>
+              <button type="button" class="files-pathbar__seg" @click.stop="goPath(c.p)">{{ c.name }}</button>
+            </template>
+            <button type="button" class="files-pathbar__edit" title="编辑路径" @click.stop="startEdit"><Edit /></button>
+          </template>
           <a-input
+            v-else
             ref="pathEl"
             v-model:value="pathInput"
             size="small"
@@ -28,9 +26,11 @@
             @keyup.enter="applyPath"
             @keydown.esc.stop="pathEditing = false"
             @blur="onPathBlur"
-            style="max-width: 420px"
           />
-        </template>
+        </div>
+        <a-button size="small" class="files-pathbar__parent" :disabled="isRoot" title="返回上级目录" @click="goPath(parentPath(path))">
+          <span class="files-pathbar__parent-icon">↰</span>上级目录
+        </a-button>
       </div>
 
       <WmToolbar>
@@ -117,16 +117,6 @@ const C = {
   amber: { color: 'var(--wm-p-amber)', soft: 'var(--wm-p-amber-soft)' }
 }
 
-const quickSpots = [
-  { label: '根目录', path: '/' },
-  { label: 'root', path: '/root' },
-  { label: 'opt', path: '/opt' },
-  { label: 'www 站点', path: '/www' },
-  { label: 'etc 配置', path: '/etc' },
-  { label: 'var 日志', path: '/var/log' },
-  { label: 'home', path: '/home' }
-]
-
 const path = ref('/')
 const pathInput = ref('/')
 const items = ref<any[]>([])
@@ -137,6 +127,7 @@ let loadSequence = 0
 onBeforeUnmount(() => { loadSequence++ })
 const pathEditing = ref(false)
 const pathEl = ref()
+const isRoot = computed(() => path.value === '/' || /^[A-Za-z]:[\\/]?$/.test(path.value))
 
 const crumbs = computed(() => {
   const parts = path.value.split('/').filter(Boolean)
@@ -353,17 +344,83 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.files-crumb {
-  display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
-  padding: 0 var(--wm-s5) var(--wm-s3);
+.files-pathbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 var(--wm-s5) var(--wm-s3);
+}
+.files-pathbar__address {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  overflow-x: auto;
+  border: 1px solid var(--wm-line);
+  border-radius: 8px;
+  background: var(--wm-surface-2);
   cursor: text;
+  transition: border-color var(--wm-dur-fast), box-shadow var(--wm-dur-fast);
 }
-.files-crumb__seg {
-  border: 0; background: transparent; cursor: pointer;
-  font-size: 13px; color: var(--wm-ink-2); padding: 2px 4px; border-radius: 6px;
+.files-pathbar__address:hover { border-color: var(--wm-line-strong); }
+.files-pathbar__address:focus-within {
+  border-color: var(--wm-primary);
+  box-shadow: 0 0 0 3px var(--wm-primary-ring);
+}
+.files-pathbar__root,
+.files-pathbar__edit {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+.files-pathbar__root { color: #d69a00; font-size: 15px; }
+.files-pathbar__edit { color: var(--wm-ink-3); font-size: 13px; }
+.files-pathbar__root:hover,
+.files-pathbar__edit:hover { background: var(--wm-surface-3); }
+.files-pathbar__sep { margin: 0 1px; color: var(--wm-ink-3); font-family: var(--wm-font-mono); }
+.files-pathbar__seg {
+  flex: 0 0 auto;
+  max-width: 220px;
+  padding: 3px 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  border-radius: 5px;
+  color: var(--wm-ink-2);
+  background: transparent;
   font-family: var(--wm-font-mono);
+  font-size: 12px;
+  cursor: pointer;
 }
-.files-crumb__seg:hover { color: var(--wm-primary); background: var(--wm-surface-3); }
-.files-crumb__seg:last-child { color: var(--wm-ink); font-weight: 600; }
-.files-crumb__sep { margin-left: 4px; color: var(--wm-ink-3); }
+.files-pathbar__seg:hover { color: var(--wm-primary); background: var(--wm-primary-soft); }
+.files-pathbar__seg:last-of-type { color: var(--wm-ink); font-weight: 600; }
+.files-pathbar__address .ant-input {
+  min-width: 180px;
+  flex: 1;
+  border-color: transparent;
+  background: var(--wm-surface);
+  font-family: var(--wm-font-mono);
+  font-size: 12px;
+}
+.files-pathbar__parent {
+  flex: 0 0 auto;
+  color: var(--wm-ink-2);
+  font-size: 12px;
+}
+.files-pathbar__parent-icon { margin-right: 4px; font-size: 16px; vertical-align: -1px; }
+
+@media (max-width: 620px) {
+  .files-pathbar { align-items: stretch; flex-direction: column; }
+  .files-pathbar__parent { align-self: flex-end; }
+  .files-pathbar__address .ant-input { min-width: 120px; }
+}
 </style>
