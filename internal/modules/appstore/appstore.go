@@ -1546,6 +1546,7 @@ func (m *Module) Register(api gin.IRouter, rw gin.IRouter, admin gin.IRouter) {
 	g.GET("/github-accel", m.getGithubAccel)
 	g.GET("/docker/status", dockerStatus)
 	g.POST("/docker/install", installDocker)
+	g.POST("/docker/uninstall", uninstallDocker)
 	g.GET("/docker/containers", m.dockerContainers)
 	g.POST("/docker/containers/:name/:action", m.dockerContainerAction)
 	g.GET("/docker/containers/:name/logs", m.dockerContainerLogs)
@@ -1844,6 +1845,58 @@ func installDocker(c *gin.Context) {
 		core.Err(c, 500, fmt.Sprintf("Docker 安装失败(exit %d): %s", code, tailOut(out)))
 		return
 	}
+	core.OK(c, nil)
+}
+
+func uninstallDocker(c *gin.Context) {
+	var req struct {
+		RemoveData bool `json:"remove_data"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	if _, _, err := execx.Run("appstore", 20*time.Second, "docker", "--version"); err != nil {
+		core.Err(c, 400, "Docker 未安装")
+		return
+	}
+	// 保护：仍有运行中的容器时拒绝，避免业务静默中断
+	if rows, err := dockerJSONList("ps"); err == nil && len(rows) > 0 {
+		names := []string{}
+		for i, r := range rows {
+			if i >= 5 {
+				names = append(names, fmt.Sprintf("等 %d 个", len(rows)))
+				break
+			}
+			if n, _ := r["Names"].(string); n != "" {
+				names = append(names, n)
+			}
+		}
+		core.Err(c, 400, "仍有运行中的容器（"+strings.Join(names, ", ")+"），请先停止或卸载相关应用再卸载 Docker")
+		return
+	}
+	if detectPkgManager() == "" {
+		core.Err(c, 400, "未找到 apt-get/dnf/yum 包管理器，无法自动卸载（静态二进制/snap 安装请手动处理）")
+		return
+	}
+	pkgs := "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras"
+	var purge string
+	if detectPkgManager() == "apt" {
+		purge = "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y " + pkgs
+	} else {
+		purge = "dnf remove -y " + pkgs
+	}
+	script := `set -eo pipefail; ` +
+		`systemctl stop docker.service docker.socket containerd.service 2>/dev/null || true; ` +
+		`systemctl disable docker.service docker.socket containerd.service 2>/dev/null || true; ` +
+		purge
+	if req.RemoveData {
+		script += `; rm -rf /var/lib/docker /var/lib/containerd`
+	}
+	out, code, err := execx.RunShell("appstore:uninstall-docker", 15*time.Minute, script)
+	if err != nil {
+		core.Err(c, 500, fmt.Sprintf("Docker 卸载失败(exit %d): %s", code, tailOut(out)))
+		return
+	}
+	slog.Info("Docker 已卸载", "remove_data", req.RemoveData)
 	core.OK(c, nil)
 }
 

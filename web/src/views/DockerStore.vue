@@ -30,6 +30,15 @@
             >
               安装 Docker
             </UiButton>
+            <UiButton
+              v-if="docker.installed"
+              type="danger-ghost"
+              size="sm"
+              :loading="uninstalling"
+              @click="uninstallDocker"
+            >
+              卸载 Docker
+            </UiButton>
             <UiButton size="sm" :icon="Reload" :loading="loading" @click="refreshCurrent">刷新</UiButton>
           </div>
         </div>
@@ -1964,6 +1973,42 @@ async function installDocker() {
     load()
   } finally {
     installing.value = false
+  }
+}
+
+const uninstalling = ref(false)
+
+async function uninstallDocker() {
+  try {
+    await confirmBox({
+      title: '卸载 Docker',
+      content: '将停止 Docker 服务并卸载引擎软件包，全部容器应用（编排实例）将不可用，继续？',
+      okText: '卸载',
+      danger: true
+    })
+  } catch {
+    return
+  }
+  let removeData = false
+  try {
+    await confirmBox({
+      title: '删除 Docker 数据',
+      content: '是否同时删除数据目录 /var/lib/docker（全部镜像、容器、存储卷，不可恢复）？',
+      okText: '删除数据',
+      cancelText: '保留数据',
+      danger: true
+    })
+    removeData = true
+  } catch {
+    removeData = false
+  }
+  uninstalling.value = true
+  try {
+    await api.post('/apps/docker/uninstall', { remove_data: removeData }, { timeout: 920000 })
+    toast.success(removeData ? 'Docker 与数据已卸载' : 'Docker 已卸载（数据已保留）')
+    load()
+  } finally {
+    uninstalling.value = false
   }
 }
 
