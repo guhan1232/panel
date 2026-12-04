@@ -23,6 +23,8 @@ export interface UseFloatOptions {
   offset?: () => number
   /** 点击浮层内部后是否关闭（例如下拉菜单项） */
   closeOnInsideClick?: () => boolean
+  /** 纵向空间不足时自动在 top/bottom 间翻转；纯提示类浮层（Tooltip）用，避免被夹回视口后盖住触发器 */
+  autoFlip?: () => boolean
   onOpenChange?: (open: boolean) => void
 }
 
@@ -57,7 +59,18 @@ export function useFloat(options: UseFloatOptions): FloatApi {
     const vw = document.documentElement.clientWidth || window.innerWidth
     const vh = document.documentElement.clientHeight || window.innerHeight
     const off = options.offset ? options.offset() : 8
-    const p = options.placement()
+    let p = options.placement()
+
+    // 触发器贴近视口上/下边缘时翻转方位，防止浮层被夹回视口后正好压在触发器上
+    if (options.autoFlip?.()) {
+      const fitsAbove = t.top - f.height - off >= EDGE
+      const fitsBelow = vh - t.bottom - f.height - off >= EDGE
+      if (p.startsWith('top') && !fitsAbove && fitsBelow) {
+        p = p.replace('top', 'bottom') as FloatPlacement
+      } else if (p.startsWith('bottom') && !fitsBelow && fitsAbove) {
+        p = p.replace('bottom', 'top') as FloatPlacement
+      }
+    }
 
     let left = 0
     let top = 0

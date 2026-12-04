@@ -27,7 +27,8 @@ const enabled = computed(() => !!props.title && !props.disabled)
 
 const { visible, triggerRef, floatRef, floatStyle, open, close } = useFloat({
   placement: () => props.placement,
-  offset: () => 8
+  offset: () => 8,
+  autoFlip: () => true
 })
 
 let timer: ReturnType<typeof setTimeout> | null = null
@@ -80,7 +81,7 @@ onBeforeUnmount(clearTimer)
 
   <Teleport v-if="enabled" to="body">
     <Transition name="ui-pop">
-      <div v-if="visible" ref="floatRef" class="ui-float" :style="floatStyle">
+      <div v-if="visible" ref="floatRef" class="ui-float ui-float--passive" :style="floatStyle">
         <div class="ui-tip" role="tooltip">{{ title }}</div>
       </div>
     </Transition>

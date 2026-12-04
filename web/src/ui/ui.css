@@ -432,6 +432,8 @@
 
 /* ---------- 浮层：Tooltip / Popover / Modal / Drawer / Toast ------------- */
 .ui-float { position: fixed; z-index: 1000; }
+/* 纯提示浮层（Tooltip）：不接收鼠标事件，即使被夹回视口盖住触发器也不吞 hover/点击 */
+.ui-float--passive { pointer-events: none; }
 .ui-tip {
   max-width: 280px; padding: 5px 8px; border-radius: var(--ui-r-xs);
   background: #1b2330; color: #e8ecf2; font-size: var(--ui-fs-12); line-height: 1.5;
