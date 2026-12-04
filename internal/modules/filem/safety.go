@@ -117,6 +117,10 @@ func (m *Module) parent(p string) (*os.Root, string, error) {
 		r.Close()
 		return nil, "", fmt.Errorf("路径在访问期间发生变化")
 	}
+	// os.Root 只接受相对路径，根目录需用 . 访问。
+	if filepath.Dir(abs) == abs {
+		return r, ".", nil
+	}
 	return r, filepath.Base(abs), nil
 }
 

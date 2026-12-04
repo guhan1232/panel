@@ -78,6 +78,27 @@ func putFile(t *testing.T, path string, data []byte) {
 }
 func digest(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
 
+func TestListRootDirectory(t *testing.T) {
+	r, _, base := fileRouter(t, false)
+	root := filepath.VolumeName(base) + string(filepath.Separator)
+	w := fileRequest(r, "GET", "list?path="+url.QueryEscape(root), nil)
+	if fileCode(w) != 200 {
+		t.Fatalf("根目录列表失败: %d %s", fileCode(w), w.Body.String())
+	}
+	var response struct {
+		Data struct {
+			Path  string  `json:"path"`
+			Items []Entry `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Data.Path != root {
+		t.Fatalf("根目录路径被改写: got %q want %q", response.Data.Path, root)
+	}
+}
+
 func TestChunkRoutesThroughAudit(t *testing.T) {
 	r, m, base := fileRouter(t, false)
 	target := filepath.Join(base, "result.bin")
