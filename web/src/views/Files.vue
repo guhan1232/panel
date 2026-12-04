@@ -82,6 +82,7 @@
           <button type="button" class="fx-btn" :disabled="!clipboard" @click="paste">
             <SnippetsOutlined /> 粘贴<template v-if="clipboard">（{{ clipboard.items.length }}）</template>
           </button>
+          <button type="button" class="fx-btn" @click="openSearch"><SearchOutlined /> 全盘搜索</button>
         </div>
         <div class="fx-tools__group">
           <a-dropdown :disabled="!selection.length">
@@ -245,19 +246,21 @@
 
     <input ref="fileEl" type="file" multiple hidden @change="onPick" />
 
-    <!-- 文本编辑：VS Code 风格全屏编辑器 -->
-    <div v-if="editDlg" class="fx-editor">
-      <CodeEditor
-        v-if="!editLoading"
-        v-model="editContent"
-        :path="editPath"
+    <!-- 文本编辑：自研 VS Code 风格全屏编辑器 -->
+    <div v-if="tabs.length" class="fx-editor">
+      <VscEditor
+        :tabs="tabs"
+        :active-path="activePath"
         :saving="editSaving"
-        :saved-seq="editSavedSeq"
-        @save="saveEdit"
-        @close="closeEdit"
-        @update:dirty="editDirty = $event"
+        :entries="dirEntries"
+        @change="onEditorChange"
+        @save="saveTab"
+        @save-all="saveAll"
+        @close="closeTab"
+        @close-all="closeAll"
+        @activate="activePath = $event"
+        @open="openTab"
       />
-      <div v-else class="fx-editor__boot"><span class="fx-editor__spin" /> 正在读取文件…</div>
     </div>
 
     <!-- 预览 -->
@@ -303,6 +306,51 @@
       </div>
     </a-modal>
 
+    <!-- 全盘搜索（按文件名遍历所有磁盘/卷） -->
+    <a-modal v-model:open="searchDlg" title="全盘搜索文件" width="860px" :footer="null">
+      <div class="fx-gs">
+        <div class="fx-gs__bar">
+          <a-input
+            v-model:value="searchQ"
+            allow-clear
+            placeholder="输入文件名（支持 * ? 通配符），回车开始搜索"
+            @keyup.enter="runSearch"
+          >
+            <template #prefix><SearchOutlined /></template>
+          </a-input>
+          <a-checkbox v-model:checked="searchDirs">包含目录</a-checkbox>
+          <button
+            type="button"
+            class="fx-btn fx-btn--primary"
+            :disabled="searchLoading || !searchQ.trim()"
+            @click="runSearch"
+          >{{ searchLoading ? '搜索中…' : '搜索' }}</button>
+        </div>
+
+        <div v-if="searchInfo" class="fx-gs__info">
+          扫描 {{ searchInfo.scanned }} 项 · 命中 {{ searchItems.length }} 项 · 耗时 {{ searchInfo.elapsed_ms }} ms
+          <span v-if="searchInfo.truncated">· 已提前停止（达到结果或扫描上限）</span>
+        </div>
+
+        <div v-if="searchLoading" class="fx-gs__hint">正在遍历所有磁盘…</div>
+        <div v-else-if="!searchRan" class="fx-gs__hint">只匹配文件名，不读取文件内容。</div>
+        <div v-else-if="!searchItems.length" class="fx-gs__hint">没有匹配的文件</div>
+        <div v-else class="fx-gs__list">
+          <div v-for="it in searchItems" :key="it.path" class="fx-gs__item">
+            <FileIcon :name="it.name" :is-dir="it.is_dir" :link="it.link" />
+            <div class="fx-gs__meta">
+              <div class="fx-gs__name" :title="it.name">{{ it.name }}</div>
+              <div class="fx-gs__path wm-mono" :title="it.path">{{ it.path }}</div>
+            </div>
+            <span class="fx-gs__num wm-mono">{{ it.is_dir ? '目录' : fmtBytes(it.size) }}</span>
+            <span class="fx-gs__num wm-mono">{{ fmtTime(it.mtime) }}</span>
+            <button type="button" class="fx-link" @click="locateResult(it)">定位</button>
+            <button v-if="!it.is_dir" type="button" class="fx-link" @click="editResult(it)">编辑</button>
+          </div>
+        </div>
+      </div>
+    </a-modal>
+
     <RecyclePanel v-model:open="binOpen" @changed="reload" />
   </div>
 </template>
@@ -323,7 +371,8 @@ import { fmtBytes, fmtTime } from '../utils'
 import FileIcon from '../components/files/FileIcon.vue'
 import FileTree from '../components/files/FileTree.vue'
 import RecyclePanel from '../components/files/RecyclePanel.vue'
-import CodeEditor from '../components/files/CodeEditor.vue'
+import VscEditor from '../components/files/editor/VscEditor.vue'
+import type { DirEntry, EditorTab } from '../components/files/editor/types'
 
 const hasDom = typeof document !== 'undefined'
 const CHUNK = 5 * 1024 * 1024
@@ -352,7 +401,6 @@ const navIndex = ref(0)
 const menu = reactive({ open: false, x: 0, y: 0, row: null as any })
 
 let loadSequence = 0
-let editSequence = 0
 
 const isRoot = computed(() => path.value === '/' || /^[A-Za-z]:[\\/]?$/.test(path.value))
 
@@ -642,42 +690,110 @@ function download(row: any) {
   a.click()
 }
 
-/* ---------- 编辑 ---------- */
-const editDlg = ref(false)
-const editPath = ref('')
-const editContent = ref('')
-const editLoading = ref(false)
-const editSaving = ref(false)
-const editDirty = ref(false)
-const editSavedSeq = ref(0)
+/* ---------- 全盘搜索 ---------- */
+const searchDlg = ref(false)
+const searchQ = ref('')
+const searchDirs = ref(false)
+const searchLoading = ref(false)
+const searchRan = ref(false)
+const searchItems = ref<any[]>([])
+const searchInfo = ref<{ scanned: number; elapsed_ms: number; truncated: boolean } | null>(null)
 
-async function edit(row: any) {
-  const sequence = ++editSequence
-  editPath.value = row.path
-  editContent.value = ''
-  editDirty.value = false
-  editLoading.value = true
-  editDlg.value = true
+function openSearch() {
+  searchDlg.value = true
+}
+
+async function runSearch() {
+  const q = searchQ.value.trim()
+  if (!q || searchLoading.value) return
+  searchLoading.value = true
+  searchRan.value = true
   try {
-    const d: any = await api.get('/files/read', { params: { path: row.path } })
-    if (sequence !== editSequence) return
-    editContent.value = d?.content ?? ''
-  } catch (e: any) {
-    if (sequence !== editSequence) return
-    editDlg.value = false
-    ElMessage.error(e?.message || '读取失败')
+    const d: any = await api.get('/files/search', {
+      params: { q, type: searchDirs.value ? 'all' : 'file', limit: 200 }
+    })
+    searchItems.value = d?.items || []
+    searchInfo.value = {
+      scanned: d?.scanned ?? 0,
+      elapsed_ms: d?.elapsed_ms ?? 0,
+      truncated: !!d?.truncated
+    }
+  } catch {
+    searchItems.value = []
+    searchInfo.value = null
   } finally {
-    if (sequence === editSequence) editLoading.value = false
+    searchLoading.value = false
   }
 }
 
-async function saveEdit() {
-  if (editLoading.value || editSaving.value) return
+async function locateResult(it: any) {
+  searchDlg.value = false
+  await goPath(parentPath(it.path))
+  const hit = items.value.find((r: any) => r.path === it.path)
+  selection.value = hit ? [hit] : []
+}
+
+function editResult(it: any) {
+  searchDlg.value = false
+  openTab(it.path)
+}
+
+/* ---------- 编辑 ---------- */
+const tabs = ref<EditorTab[]>([])
+const activePath = ref('')
+const editSaving = ref(false)
+
+const dirEntries = computed<DirEntry[]>(() =>
+  items.value.map((i: any) => ({ name: i.name, path: i.path, is_dir: !!i.is_dir }))
+)
+
+function baseName(p: string): string {
+  return p.split(/[\\/]/).filter(Boolean).pop() || p
+}
+
+async function openTab(p: string) {
+  const existing = tabs.value.find(t => t.path === p)
+  if (existing) {
+    activePath.value = p
+    return
+  }
+  tabs.value.push({ path: p, name: baseName(p), content: '', savedContent: '', eol: 'LF', loading: true })
+  activePath.value = p
+  try {
+    const d: any = await api.get('/files/read', { params: { path: p } })
+    const t = tabs.value.find(x => x.path === p)
+    if (!t) return
+    const raw: string = d?.content ?? ''
+    const content = raw.replace(/\r\n/g, '\n')
+    t.content = content
+    t.savedContent = content
+    t.eol = raw.includes('\r\n') ? 'CRLF' : 'LF'
+  } catch (e: any) {
+    await closeTab(p, true)
+    ElMessage.error(e?.message || '读取失败')
+  } finally {
+    const t = tabs.value.find(x => x.path === p)
+    if (t) t.loading = false
+  }
+}
+
+function edit(row: any) {
+  openTab(row.path)
+}
+
+function onEditorChange(p: string, content: string) {
+  const t = tabs.value.find(x => x.path === p)
+  if (t) t.content = content
+}
+
+async function saveTab(p: string) {
+  const t = tabs.value.find(x => x.path === p)
+  if (!t || t.loading || editSaving.value) return
+  const snapshot = t.content
   editSaving.value = true
   try {
-    await api.post('/files/save', { path: editPath.value, content: editContent.value })
-    editSavedSeq.value++
-    editDirty.value = false
+    await api.post('/files/save', { path: p, content: t.eol === 'CRLF' ? snapshot.replace(/\n/g, '\r\n') : snapshot })
+    t.savedContent = snapshot
     ElMessage.success('已保存')
     await load()
   } catch (e: any) {
@@ -687,10 +803,29 @@ async function saveEdit() {
   }
 }
 
-async function closeEdit() {
-  if (editDirty.value && !(await ok('当前文件有未保存的修改，确定关闭编辑器吗？', '关闭编辑器'))) return
-  editDlg.value = false
-  editDirty.value = false
+async function saveAll() {
+  for (const t of tabs.value.slice()) {
+    if (t.content !== t.savedContent) await saveTab(t.path)
+  }
+}
+
+async function closeTab(p: string, force = false) {
+  const t = tabs.value.find(x => x.path === p)
+  if (!t) return
+  if (!force && t.content !== t.savedContent && !(await ok(`「${t.name}」有未保存的修改，确定关闭吗？`, '关闭标签'))) return
+  const i = tabs.value.findIndex(x => x.path === p)
+  tabs.value.splice(i, 1)
+  if (activePath.value === p) {
+    const next = tabs.value[i] ?? tabs.value[i - 1]
+    activePath.value = next ? next.path : ''
+  }
+}
+
+async function closeAll() {
+  const dirty = tabs.value.filter(t => t.content !== t.savedContent).length
+  if (dirty && !(await ok(`有 ${dirty} 个文件存在未保存的修改，确定全部关闭吗？`, '关闭编辑器'))) return
+  tabs.value = []
+  activePath.value = ''
 }
 
 /* ---------- 预览 ---------- */
@@ -937,7 +1072,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   loadSequence++
-  editSequence++
   revokePreview()
   if (hasDom) {
     document.removeEventListener('click', closeMenu)
@@ -1240,19 +1374,29 @@ onBeforeUnmount(() => {
 .fx-props__raw { font-size: 11px; color: var(--wm-ink-3); }
 .fx-props__foot { display: flex; justify-content: flex-end; padding-top: 14px; }
 
+/* ---------- 全盘搜索 ---------- */
+.fx-gs { display: flex; flex-direction: column; gap: 10px; }
+.fx-gs__bar { display: flex; align-items: center; gap: 10px; }
+.fx-gs__bar :deep(.ant-input-affix-wrapper) { flex: 1 1 auto; }
+.fx-gs__bar :deep(.ant-checkbox-wrapper) { flex: 0 0 auto; white-space: nowrap; }
+.fx-gs__info { font-size: 12px; color: var(--wm-ink-3); }
+.fx-gs__hint { padding: 22px 0; text-align: center; font-size: 13px; color: var(--wm-ink-3); }
+.fx-gs__list { max-height: 52vh; overflow: auto; border: 1px solid var(--wm-line); border-radius: 6px; }
+.fx-gs__item {
+  display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+  border-bottom: 1px solid var(--wm-line); font-size: 13px;
+}
+.fx-gs__item:last-child { border-bottom: 0; }
+.fx-gs__item:hover { background: var(--wm-surface-3); }
+.fx-gs__item .fx-link { flex: 0 0 auto; white-space: nowrap; }
+.fx-gs__meta { flex: 1 1 auto; min-width: 0; }
+.fx-gs__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-gs__path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--wm-ink-3); }
+.fx-gs__num { flex: 0 0 auto; font-size: 12px; color: var(--wm-ink-3); }
+
 /* ---------- 全屏编辑器 ---------- */
 .fx-editor { position: fixed; inset: 0; z-index: 1200; display: flex; flex-direction: column; }
 .fx-editor > * { flex: 1 1 auto; min-height: 0; }
-.fx-editor__boot {
-  display: flex; align-items: center; justify-content: center; gap: 10px;
-  background: #1e1e1e; color: #8b949e; font-size: 13px;
-}
-.fx-editor__spin {
-  width: 14px; height: 14px; border-radius: 50%;
-  border: 2px solid rgba(128, 128, 128, 0.35); border-top-color: #007acc;
-  animation: fx-editor-spin 0.7s linear infinite;
-}
-@keyframes fx-editor-spin { to { transform: rotate(360deg); } }
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 980px) {

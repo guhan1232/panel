@@ -120,7 +120,7 @@ export function component(relative, options = {}) {
     '../components/files/FileIcon.vue': { default: {} },
     '../components/files/FileTree.vue': { default: {} },
     '../components/files/RecyclePanel.vue': { default: {} },
-    '../components/files/CodeEditor.vue': { default: {} }
+    '../components/files/editor/VscEditor.vue': { default: {} }
   }
   const sandbox = {
     exports: {}, require: name => {

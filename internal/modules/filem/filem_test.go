@@ -571,3 +571,61 @@ func TestDeniedMcserversException(t *testing.T) {
 		t.Fatalf("extraDenied 不应影响 mcservers 放行: %v", err)
 	}
 }
+
+func TestSearchByName(t *testing.T) {
+	r, _, base := fileRouter(t, false)
+	data := filepath.Join(base, "data")
+	putFile(t, filepath.Join(base, "docs", "needle-report.txt"), []byte("x"))
+	putFile(t, filepath.Join(base, "docs", "other.txt"), []byte("x"))
+	putFile(t, filepath.Join(data, "needle-secret.txt"), []byte("PRIVATE_TEST_SECRET"))
+	putFile(t, filepath.Join(data, "mcservers", "needle.log"), []byte("mc"))
+
+	search := func(query string) *httptest.ResponseRecorder {
+		return fileRequest(r, "GET", "search?"+query, nil)
+	}
+	decode := func(w *httptest.ResponseRecorder) struct {
+		Items     []Entry `json:"items"`
+		Truncated bool    `json:"truncated"`
+	} {
+		var response struct {
+			Data struct {
+				Items     []Entry `json:"items"`
+				Truncated bool    `json:"truncated"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Data
+	}
+
+	w := search("q=needle&root=" + url.QueryEscape(base))
+	if fileCode(w) != 200 {
+		t.Fatalf("搜索失败: %d %s", fileCode(w), w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "PRIVATE_TEST_SECRET") {
+		t.Fatal("搜索结果泄露面板数据目录内容")
+	}
+	got := decode(w)
+	if len(got.Items) != 2 {
+		t.Fatalf("命中数不符: got %d want 2 (%s)", len(got.Items), w.Body.String())
+	}
+	for _, it := range got.Items {
+		if strings.Contains(it.Path, "needle-secret") {
+			t.Fatalf("数据目录内的文件不应出现在结果里: %s", it.Path)
+		}
+	}
+
+	if w := search("q=docs&type=dir&root=" + url.QueryEscape(base)); len(decode(w).Items) != 1 {
+		t.Fatalf("目录搜索应命中 1 项: %s", w.Body.String())
+	}
+	if w := search("q=needle&limit=1&root=" + url.QueryEscape(base)); len(decode(w).Items) != 1 || !decode(w).Truncated {
+		t.Fatalf("limit 未生效: %s", w.Body.String())
+	}
+	if w := search("q=needle&root=" + url.QueryEscape(data)); fileCode(w) != 403 {
+		t.Fatalf("搜索根目录落在拒止区应 403: %d %s", fileCode(w), w.Body.String())
+	}
+	if w := search("q="); fileCode(w) != 400 {
+		t.Fatalf("空关键字应 400: %d %s", fileCode(w), w.Body.String())
+	}
+}

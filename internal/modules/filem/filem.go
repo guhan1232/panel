@@ -89,6 +89,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g := api.Group("/files")
 	g.GET("/list", m.list)
 	g.GET("/tree", m.tree)
+	g.GET("/search", m.search)
 	g.GET("/recycle", m.recycleList)
 	g.POST("/restore", m.restore)
 	g.POST("/recycle-clear", m.recycleClear)

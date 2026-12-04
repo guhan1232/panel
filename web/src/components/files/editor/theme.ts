@@ -1,0 +1,173 @@
+// 主题：VS Code Dark+ / Light+ 配色，单一数据源同时驱动 CSS 变量与 canvas（minimap / 缩进参考线）。
+import type { TokKind } from './languages'
+
+export interface Theme {
+  name: 'dark' | 'light'
+  vars: Record<string, string>
+  token: Record<TokKind, string>
+  base: string
+  guide: string
+  guideActive: string
+}
+
+const darkTokens: Record<TokKind, string> = {
+  comment: '#6a9955',
+  string: '#ce9178',
+  number: '#b5cea8',
+  keyword: '#569cd6',
+  builtin: '#4ec9b0',
+  type: '#4ec9b0',
+  function: '#dcdcaa',
+  property: '#9cdcfe',
+  variable: '#9cdcfe',
+  constant: '#4fc1ff',
+  meta: '#808080',
+  punctuation: '#d4d4d4',
+  tag: '#569cd6',
+  attr: '#9cdcfe',
+  heading: '#569cd6',
+  strong: '#569cd6',
+  emphasis: '#569cd6',
+  link: '#3794ff',
+  inserted: '#b5cea8',
+  deleted: '#ce9178',
+  invalid: '#f44747'
+}
+
+const lightTokens: Record<TokKind, string> = {
+  comment: '#008000',
+  string: '#a31515',
+  number: '#098658',
+  keyword: '#0000ff',
+  builtin: '#267f99',
+  type: '#267f99',
+  function: '#795e26',
+  property: '#001080',
+  variable: '#001080',
+  constant: '#0070c1',
+  meta: '#808080',
+  punctuation: '#3b3b3b',
+  tag: '#800000',
+  attr: '#e50000',
+  heading: '#800000',
+  strong: '#800000',
+  emphasis: '#800000',
+  link: '#0000ff',
+  inserted: '#098658',
+  deleted: '#a31515',
+  invalid: '#cd3131'
+}
+
+function build(name: 'dark' | 'light', token: Record<TokKind, string>, v: Record<string, string>): Theme {
+  const vars: Record<string, string> = { ...v }
+  for (const k of Object.keys(token) as TokKind[]) vars[`--t-${k}`] = token[k]
+  return { name, vars, token, base: v['--vsc-fg'], guide: v['--vsc-guide'], guideActive: v['--vsc-guide-active'] }
+}
+
+export const DARK: Theme = build('dark', darkTokens, {
+  '--vsc-bg': '#1e1e1e',
+  '--vsc-fg': '#d4d4d4',
+  '--vsc-caret': '#aeafad',
+  '--vsc-sel': 'rgba(38, 79, 120, 0.72)',
+  '--vsc-sel-inactive': 'rgba(58, 61, 65, 0.72)',
+  '--vsc-gutter-bg': '#1e1e1e',
+  '--vsc-gutter-fg': '#6e7681',
+  '--vsc-gutter-active-fg': '#d4d4d4',
+  '--vsc-active-line': 'rgba(255, 255, 255, 0.055)',
+  '--vsc-guide': 'rgba(255, 255, 255, 0.11)',
+  '--vsc-guide-active': 'rgba(255, 255, 255, 0.3)',
+  '--vsc-tabbar-bg': '#252526',
+  '--vsc-tab-active-bg': '#1e1e1e',
+  '--vsc-tab-inactive-bg': '#2d2d2d',
+  '--vsc-tab-fg': '#ffffff',
+  '--vsc-tab-inactive-fg': '#969696',
+  '--vsc-tab-border': '#007acc',
+  '--vsc-activity-bg': '#333333',
+  '--vsc-activity-fg': '#858585',
+  '--vsc-activity-active-fg': '#ffffff',
+  '--vsc-activity-active-border': '#ffffff',
+  '--vsc-side-bg': '#252526',
+  '--vsc-side-fg': '#cccccc',
+  '--vsc-side-hover': 'rgba(255, 255, 255, 0.06)',
+  '--vsc-side-active': 'rgba(0, 122, 204, 0.28)',
+  '--vsc-status-bg': '#007acc',
+  '--vsc-status-fg': '#ffffff',
+  '--vsc-status-hover': 'rgba(255, 255, 255, 0.16)',
+  '--vsc-crumb-fg': '#a9a9a9',
+  '--vsc-crumb-hover': '#ffffff',
+  '--vsc-panel-bg': '#252526',
+  '--vsc-panel-border': '#2b2b2b',
+  '--vsc-input-bg': '#3c3c3c',
+  '--vsc-input-border': '#3c3c3c',
+  '--vsc-input-focus': '#007fd4',
+  '--vsc-widget-bg': '#252526',
+  '--vsc-widget-border': '#454545',
+  '--vsc-minimap-bg': '#1e1e1e',
+  '--vsc-minimap-slider': 'rgba(121, 121, 121, 0.22)',
+  '--vsc-minimap-slider-hover': 'rgba(121, 121, 121, 0.38)',
+  '--vsc-hit': 'rgba(234, 92, 0, 0.33)',
+  '--vsc-hit-cur': 'rgba(255, 150, 50, 0.62)',
+  '--vsc-bracket': 'rgba(0, 122, 204, 0.85)',
+  '--vsc-scrollbar': 'rgba(121, 121, 121, 0.3)',
+  '--vsc-scrollbar-hover': 'rgba(121, 121, 121, 0.55)',
+  '--vsc-accent': '#0e639c',
+  '--vsc-accent-hover': '#1177bb',
+  '--vsc-accent-fg': '#ffffff',
+  '--vsc-badge-bg': '#4d4d4d',
+  '--vsc-badge-fg': '#ffffff',
+  '--vsc-shadow': 'rgba(0, 0, 0, 0.5)'
+})
+
+export const LIGHT: Theme = build('light', lightTokens, {
+  '--vsc-bg': '#ffffff',
+  '--vsc-fg': '#1f1f1f',
+  '--vsc-caret': '#000000',
+  '--vsc-sel': 'rgba(173, 214, 255, 0.85)',
+  '--vsc-sel-inactive': 'rgba(229, 235, 241, 0.85)',
+  '--vsc-gutter-bg': '#ffffff',
+  '--vsc-gutter-fg': '#6e7781',
+  '--vsc-gutter-active-fg': '#0b216f',
+  '--vsc-active-line': 'rgba(0, 0, 0, 0.045)',
+  '--vsc-guide': 'rgba(0, 0, 0, 0.1)',
+  '--vsc-guide-active': 'rgba(0, 0, 0, 0.32)',
+  '--vsc-tabbar-bg': '#f3f3f3',
+  '--vsc-tab-active-bg': '#ffffff',
+  '--vsc-tab-inactive-bg': '#ececec',
+  '--vsc-tab-fg': '#333333',
+  '--vsc-tab-inactive-fg': '#6b6b6b',
+  '--vsc-tab-border': '#005fb8',
+  '--vsc-activity-bg': '#2c2c2c',
+  '--vsc-activity-fg': '#858585',
+  '--vsc-activity-active-fg': '#ffffff',
+  '--vsc-activity-active-border': '#ffffff',
+  '--vsc-side-bg': '#f3f3f3',
+  '--vsc-side-fg': '#333333',
+  '--vsc-side-hover': 'rgba(0, 0, 0, 0.05)',
+  '--vsc-side-active': 'rgba(0, 95, 184, 0.16)',
+  '--vsc-status-bg': '#007acc',
+  '--vsc-status-fg': '#ffffff',
+  '--vsc-status-hover': 'rgba(255, 255, 255, 0.2)',
+  '--vsc-crumb-fg': '#5a5a5a',
+  '--vsc-crumb-hover': '#000000',
+  '--vsc-panel-bg': '#f3f3f3',
+  '--vsc-panel-border': '#e0e0e0',
+  '--vsc-input-bg': '#ffffff',
+  '--vsc-input-border': '#cecece',
+  '--vsc-input-focus': '#005fb8',
+  '--vsc-widget-bg': '#f8f8f8',
+  '--vsc-widget-border': '#c8c8c8',
+  '--vsc-minimap-bg': '#ffffff',
+  '--vsc-minimap-slider': 'rgba(100, 100, 100, 0.2)',
+  '--vsc-minimap-slider-hover': 'rgba(100, 100, 100, 0.36)',
+  '--vsc-hit': 'rgba(234, 92, 0, 0.24)',
+  '--vsc-hit-cur': 'rgba(255, 150, 50, 0.55)',
+  '--vsc-bracket': 'rgba(0, 95, 184, 0.8)',
+  '--vsc-scrollbar': 'rgba(100, 100, 100, 0.32)',
+  '--vsc-scrollbar-hover': 'rgba(100, 100, 100, 0.55)',
+  '--vsc-accent': '#007acc',
+  '--vsc-accent-hover': '#0062a3',
+  '--vsc-accent-fg': '#ffffff',
+  '--vsc-badge-bg': '#c4c4c4',
+  '--vsc-badge-fg': '#333333',
+  '--vsc-shadow': 'rgba(0, 0, 0, 0.22)'
+})
