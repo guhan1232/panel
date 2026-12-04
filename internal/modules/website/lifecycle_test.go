@@ -461,3 +461,110 @@ func TestAtomicConfigWriteFailurePreservesOldFile(t *testing.T) {
 		t.Fatalf("staging leaked: %v", stages)
 	}
 }
+
+func newLogFormatModule(t *testing.T, confd string, run func(args ...string) error) *Module {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(dir, "test.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	m := New(db, dir)
+	m.runtime = &siteRuntime{dir: confd, run: run, write: os.WriteFile}
+	return m
+}
+
+// 回归：替换模板必须是 ${1}access_log，写成 $1access_log 会被 Go 当作变量名
+// "1access_log"（不存在）替换为空串，access_log 关键字丢失 → nginx unknown
+// directive，启动自愈永远失败回滚（v0.42.68~v0.42.79 实际故障）。
+func TestEnsureLogFormatUpgradesLegacyAccessLog(t *testing.T) {
+	confd := t.TempDir()
+	conf := filepath.Join(confd, "hanyuxin_panel-proxy.conf")
+	orig := "server {\n    listen 443 ssl;\n    access_log /var/log/nginx/hanyuxin_panel-proxy.access.log;\n}\n"
+	if err := os.WriteFile(conf, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := "server {\n    listen 443 ssl;\n    access_log /var/log/nginx/hanyuxin_panel-proxy.access.log hanyuxin;\n}\n"
+	var calls [][]string
+	m := newLogFormatModule(t, confd, func(args ...string) error {
+		calls = append(calls, args)
+		if args[0] == "-t" {
+			// nginx -t 读到的必须是已升级且 access_log 关键字完好的配置
+			data, err := os.ReadFile(conf)
+			if err != nil || string(data) != upgraded {
+				t.Fatalf("nginx -t saw broken/missing upgrade: %q %v", data, err)
+			}
+		}
+		return nil
+	})
+	if err := m.EnsureLogFormat(); err != nil {
+		t.Fatalf("upgrade failed: %v", err)
+	}
+	data, err := os.ReadFile(conf)
+	if err != nil || string(data) != upgraded {
+		t.Fatalf("conf not upgraded: %q %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(confd, logFormatFile)); err != nil || !strings.Contains(string(data), "log_format hanyuxin") {
+		t.Fatalf("log format file missing: %q %v", data, err)
+	}
+	if len(calls) != 2 || calls[0][0] != "-t" || calls[1][0] != "-s" {
+		t.Fatalf("unexpected nginx calls: %v", calls)
+	}
+	// 幂等：已升级的 conf 不再命中正则，第二次调用无 nginx 调用、无变更
+	before := len(calls)
+	if err := m.EnsureLogFormat(); err != nil {
+		t.Fatalf("second run failed: %v", err)
+	}
+	if len(calls) != before {
+		t.Fatalf("second run not idempotent: %v", calls)
+	}
+}
+
+func TestEnsureLogFormatRollsBackWhenNginxTestFails(t *testing.T) {
+	confd := t.TempDir()
+	conf := filepath.Join(confd, "hanyuxin_legacy.conf")
+	orig := "server {\n    access_log /var/log/nginx/hanyuxin_legacy.access.log;\n}\n"
+	if err := os.WriteFile(conf, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stale := "log_format hanyuxin 'outdated';\n"
+	if err := os.WriteFile(filepath.Join(confd, logFormatFile), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newLogFormatModule(t, confd, func(args ...string) error {
+		if args[0] == "-t" {
+			return errors.New("nginx -t 失败(exit 1): unknown directive")
+		}
+		return nil
+	})
+	err := m.EnsureLogFormat()
+	if err == nil || !strings.Contains(err.Error(), "已回滚") {
+		t.Fatalf("expected rollback error, got %v", err)
+	}
+	data, err2 := os.ReadFile(conf)
+	if err2 != nil || string(data) != orig {
+		t.Fatalf("site conf not restored: %q %v", data, err2)
+	}
+	if data, err2 := os.ReadFile(filepath.Join(confd, logFormatFile)); err2 != nil || string(data) != stale {
+		t.Fatalf("log format file not restored: %q %v", data, err2)
+	}
+}
+
+func TestEnsureLogFormatSkipsWithoutNginxConfDir(t *testing.T) {
+	called := false
+	m := newLogFormatModule(t, filepath.Join(t.TempDir(), "no-such-confd"), func(args ...string) error {
+		called = true
+		return nil
+	})
+	if err := m.EnsureLogFormat(); err != nil {
+		t.Fatalf("expected silent skip, got %v", err)
+	}
+	if called {
+		t.Fatal("nginx invoked without conf.d")
+	}
+}
