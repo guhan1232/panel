@@ -9,3 +9,10 @@ keystore/
 .idea/
 dbg-*.txt
 dbg-*.json
+
+# 面板运行时文件（含凭据、私钥、数据库）与前端依赖，禁止入库
+/config.yaml
+/data/
+/logs/
+*.key
+node_modules/
