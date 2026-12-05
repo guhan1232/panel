@@ -9,6 +9,12 @@ import { siteTypeLabel, useWebsiteModel, type AccessRow, type Site } from './use
 const AUTO_CERT = '__auto__'
 const backendTypes = [{ id: 'java', name: 'Java' }, { id: 'node', name: 'Node' }, { id: 'go', name: 'Go' }, { id: 'python', name: 'Python' }, { id: 'dotnet', name: '.Net' }, { id: 'other', name: '其他' }]
 
+const accessModeHint: Record<string, string> = {
+  direct: '保存站点后把绑定域名（不含泛域名）的 A 记录指向服务器公网 IP；已存在的 CNAME 会自动移除以避免冲突。',
+  cdn: '保存站点 → 开通恒枢云 CDN 站点（回源本机、自动绑定证书）→ 加速域名 CNAME 到 CDN 分配值（自动移除同名 A 记录）。',
+  none: '不自动写解析；稍后可在站点行「CDN」弹窗应用配置，或手动到 DNS 服务商添加。'
+}
+
 export default function WebsitePage() {
   const model = useWebsiteModel()
   const dnsOptions = model.dnsAccounts.map((account) => ({ value: String(account.id), label: `${account.name}（${model.dnsProviderName(account.provider)}）` }))
@@ -57,8 +63,9 @@ export default function WebsitePage() {
           {model.form.type === 'php' ? <FormField label="PHP-FPM Socket"><SelectField value={model.form.php_socket} onChange={(value) => model.updateForm('php_socket', String(value))} options={model.phpOptions.map((option) => ({ value: option.value, label: `PHP ${option.version}` }))} /></FormField> : null}
           {model.form.type === 'proxy' ? <div className="flex flex-col gap-2"><div className="flex items-center justify-between"><span className="text-sm font-medium">附加 location</span><Button size="sm" onClick={() => model.updateForm('extra', [...model.form.extra, { prefix: '', target: '' }])}>添加</Button></div>{model.form.extra.map((location, index) => <div key={index} className="flex gap-2"><Input value={location.prefix} onChange={(value) => model.updateExtra(index, 'prefix', value)} placeholder="/api" className="font-mono" /><Input value={location.target} onChange={(value) => model.updateExtra(index, 'target', value)} placeholder="http://127.0.0.1:8080" className="font-mono" /><Button size="sm" type="danger-ghost" onClick={() => model.updateForm('extra', model.form.extra.filter((_, itemIndex) => itemIndex !== index))}>删除</Button></div>)}</div> : null}
         </Panel>
-        <Panel title="域名接入" dense>
-          <div className="grid gap-3 sm:grid-cols-2"><FormField label="接入方式"><SelectField value={model.form.access_mode} onChange={(value) => model.updateForm('access_mode', String(value))} options={[{ value: 'direct', label: '直接解析 A 记录' }, { value: 'cdn', label: 'CDN 加速（恒枢云）' }, { value: 'none', label: '暂不解析' }]} /></FormField><FormField label="DNS 账户"><SelectField value={String(model.form.dns_account_id || '')} onChange={(value) => model.updateForm('dns_account_id', Number(value))} options={dnsOptions} placeholder="选择 DNS 账户" /></FormField></div>
+        <Panel title="域名接入" description="保存站点后自动执行：写解析、开通 CDN 并回源绑定" dense>
+          <FormField label="接入方式" help={accessModeHint[model.form.access_mode]}><Segmented value={model.form.access_mode} onChange={(value) => model.updateForm('access_mode', value)} options={[{ value: 'direct', label: '直接接入' }, { value: 'cdn', label: 'CDN 加速（恒枢云）' }, { value: 'none', label: '暂不解析' }]} /></FormField>
+          {model.form.access_mode !== 'none' ? <FormField label="DNS 账户" help={model.dnsAccounts.length ? '保存站点后自动按所选方式写解析，结果弹窗逐域名反馈；明细见「域名解析 → 解析日志」。' : '还没有 DNS 账户：到「域名解析」页添加，或选「暂不解析」稍后手动到服务商配置。'}><SelectField value={String(model.form.dns_account_id || '')} onChange={(value) => model.updateForm('dns_account_id', Number(value))} options={dnsOptions} placeholder="选择 DNS 账户" /></FormField> : null}
           {model.form.access_mode === 'cdn' ? <div className="grid gap-3 sm:grid-cols-2"><FormField label="CDN 套餐"><SelectField value={model.cdnCfg.package_id == null ? '' : String(model.cdnCfg.package_id)} onChange={(value) => updateCDN('package_id', value ? Number(value) : null)} options={Array.from(model.cdnPackages).map((item: any) => ({ value: String(item.package_id), label: model.pkgLabel(item) }))} /></FormField><FormField label="回源协议"><SelectField value={model.cdnCfg.origin_protocol} onChange={(value) => updateCDN('origin_protocol', String(value))} options={[{ value: 'follow', label: '跟随源站' }, { value: 'http', label: 'HTTP' }, { value: 'https', label: 'HTTPS' }]} /></FormField><FormField label="回源地址"><Input value={model.cdnCfg.origin_addr} onChange={(value) => updateCDN('origin_addr', value)} placeholder="服务器 IP 或域名" /></FormField><FormField label="强制 HTTPS"><Switch isSelected={model.cdnCfg.force_https} onChange={(value) => updateCDN('force_https', value)}><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control>{model.cdnCfg.force_https ? '开启' : '关闭'}</Switch.Content></Switch></FormField>{!model.cdnStatus.valid ? <div className="sm:col-span-2"><Alert tone="warn">CDN API 密钥未配置或已失效。<Button size="sm" className="ml-2" onClick={model.goCdnSetting}>前往配置</Button></Alert></div> : null}</div> : null}
         </Panel>
         <Panel title="SSL 证书" dense>
