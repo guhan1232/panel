@@ -154,11 +154,20 @@ html.dark {
     width: var(--ui-control-h-sm);
   }
 
-  .input.input,
+  .input.input {
+    height: var(--ui-control-h);
+    min-height: var(--ui-control-h);
+    padding-block: 0;
+    border-radius: var(--ui-r-sm);
+    font-size: var(--ui-fs-13);
+  }
+
+  /* select 触发器是无 align-items 的 flex（默认 stretch）：清掉 py-2 后值文本会顶在左上，必须显式居中 */
   .select__trigger.select__trigger {
     height: var(--ui-control-h);
     min-height: var(--ui-control-h);
     padding-block: 0;
+    align-items: center;
     border-radius: var(--ui-r-sm);
     font-size: var(--ui-fs-13);
   }
