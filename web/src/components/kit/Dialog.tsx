@@ -52,10 +52,11 @@ export function Dialog({
       isKeyboardDismissDisabled={confirmLoading}
     >
       <Modal.Container size="sm">
-        <Modal.Dialog className="sm:max-w-[520px]" style={width ? { maxWidth: typeof width === 'number' ? `${width}px` : width } : undefined}>
+        {/* max-h + overflow-clip 约束对话框不超出视口，Body 自身滚动（HeroUI Modal.Body 默认 overflow-visible 不会滚） */}
+        <Modal.Dialog className="max-h-full min-h-0 overflow-clip sm:max-w-[520px]" style={width ? { maxWidth: typeof width === 'number' ? `${width}px` : width } : undefined}>
           {hideClose ? null : <Modal.CloseTrigger />}
           <Modal.Header><Modal.Heading>{title}</Modal.Heading></Modal.Header>
-          <Modal.Body>{children}</Modal.Body>
+          <Modal.Body className="overflow-y-auto overscroll-contain">{children}</Modal.Body>
           {showFooter ? (
             <Modal.Footer>
               {showCancel ? <Button type="text" disabled={confirmLoading} onClick={close}>{cancelText}</Button> : null}

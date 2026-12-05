@@ -27,7 +27,8 @@ export function Drawer({ open, title, width = 720, side = 'right', children, foo
         <Modal.Dialog className="m-0 h-full max-h-none rounded-none" style={{ width: typeof width === 'number' ? `min(${width}px, 100vw)` : width }}>
           <Modal.CloseTrigger />
           <Modal.Header><Modal.Heading>{title}</Modal.Heading></Modal.Header>
-          <Modal.Body className="flex flex-col gap-4">{children}</Modal.Body>
+          {/* HeroUI Modal.Body 默认 overflow-visible；抽屉内容必须自身滚动，否则长表单/长表格溢出且无法下滑 */}
+          <Modal.Body className="flex flex-col gap-4 overflow-y-auto overscroll-contain">{children}</Modal.Body>
           {footer ? <Modal.Footer>{footer}</Modal.Footer> : null}
         </Modal.Dialog>
       </Modal.Container>

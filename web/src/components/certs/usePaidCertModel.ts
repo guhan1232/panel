@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import api from '../../api'
 import { confirmBox, toast } from '../../feedback'
 
@@ -7,15 +7,20 @@ export interface PaidOrder {
   order_id: string
   product_id: number
   product_name?: string
+  brand?: string
   audit_type?: string
   domains: string
+  months?: number
   validate: string
   status: string
   amount?: string
   cert_dir?: string
+  created_at?: string
+  updated_at?: string
 }
 export interface PaidProduct { id: number; [key: string]: any }
 export interface DNSRecord { host: string; value: string }
+export interface XinSSLCfgInfo { has_key?: boolean; api_key_masked?: string; base_url?: string; default_base_url?: string }
 type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'neutral'
 
 export function parseDomains(row: { domains?: string }): string[] {
@@ -31,8 +36,29 @@ export function statusTone(status: string): Tone {
 export function isFinal(status: string): boolean {
   return ['issued', 'complete', 'completed', 'active', 'success', 'failed', 'rejected', 'expired', 'cancelled', 'canceled', 'refund', 'refunded'].includes((status || '').toLowerCase())
 }
+export function isIssuedStatus(status: string): boolean {
+  return ['issued', 'complete', 'completed', 'active', 'success'].includes((status || '').toLowerCase())
+}
+export function isDeadStatus(status: string): boolean {
+  return isFinal(status) && !isIssuedStatus(status)
+}
 export function validateLabel(value: string): string {
   return ({ dns: 'DNS 验证', file: '文件验证', email: '邮箱验证' } as Record<string, string>)[value] || value
+}
+const statusLabels: Record<string, string> = {
+  pending: '待验证', pending_validation: '待域名验证', validating: '验证中', processing: '处理中',
+  paid: '已支付', issued: '已签发', complete: '已完成', completed: '已完成', active: '已激活', success: '签发成功',
+  failed: '签发失败', rejected: '已拒绝', expired: '已过期', cancelled: '已取消', canceled: '已取消',
+  refund: '已退款', refunded: '已退款', refunding: '退款中'
+}
+export function statusLabel(status: string): string {
+  return statusLabels[(status || '').toLowerCase()] || status || '-'
+}
+// 订单流程步骤（提交订单 / 域名验证 / CA 签发 / 导入托管）：done=已完成步骤数，halted=流程在当前步被终止
+export function orderStage(row: Pick<PaidOrder, 'status' | 'cert_dir'>): { done: number; halted: boolean } {
+  if (isIssuedStatus(row.status)) return { done: row.cert_dir ? 4 : 3, halted: false }
+  if (isDeadStatus(row.status)) return { done: 1, halted: true }
+  return { done: 1, halted: false }
 }
 function extractList(data: any): any[] {
   if (Array.isArray(data)) return data
@@ -50,7 +76,7 @@ function extractBalance(data: any): string {
   }
   return ''
 }
-function productField(row: Partial<PaidProduct>, kind: string): string {
+export function productField(row: Partial<PaidProduct>, kind: string): string {
   const keys: Record<string, string[]> = {
     name: ['name', 'title', 'product_name', 'brand_name'], brand: ['brand', 'brand_name'],
     brand_key: ['brand_key'], audit_type: ['audit_type', 'type', 'dv_type'], price: ['price', 'sale_price', 'amount', 'current_price']
@@ -83,14 +109,46 @@ function extractEmails(data: any): string[] {
 }
 const extraDefaults = { contact_name: '', contact_phone: '', contact_email: '', org_name: '', org_unit: '', org_phone: '', org_address: '', org_city: '', org_province: '', org_country: 'CN', org_postal_code: '' }
 
+export type OrderFilter = '' | 'progress' | 'issued' | 'closed'
+export function matchOrderFilter(row: PaidOrder, filter: OrderFilter): boolean {
+  if (!filter) return true
+  if (filter === 'progress') return !isFinal(row.status)
+  if (filter === 'issued') return isIssuedStatus(row.status)
+  return isDeadStatus(row.status)
+}
+
 export function usePaidCertModel(onImported?: () => void) {
   const [balanceText, setBalanceText] = useState('')
   const [orders, setOrders] = useState<PaidOrder[]>([])
   const [loading, setLoading] = useState(false)
-  const [prodDlg, setProdDlg] = useState(false)
-  const [prodFilter, setProdFilter] = useState('')
+  const [tab, setTab] = useState<'orders' | 'catalog'>('orders')
+  const [orderFilter, setOrderFilter] = useState<OrderFilter>('')
+  const filteredOrders = useMemo(() => orders.filter((row) => matchOrderFilter(row, orderFilter)), [orders, orderFilter])
   const [products, setProducts] = useState<PaidProduct[]>([])
   const [loadingProducts, setLoadingProducts] = useState(false)
+  const [prodFilter, setProdFilter] = useState('')
+  const [prodBrand, setProdBrand] = useState('')
+  const [prodKeyword, setProdKeyword] = useState('')
+  const brandOptions = useMemo(() => {
+    const counter = new Map<string, number>()
+    for (const row of products) {
+      const label = (productField(row, 'brand') || productField(row, 'brand_key')).trim()
+      if (!label) continue
+      counter.set(label, (counter.get(label) || 0) + 1)
+    }
+    return [...counter.entries()].sort((a, b) => b[1] - a[1]).map(([label, count]) => ({ label, count }))
+  }, [products])
+  const filteredProducts = useMemo(() => {
+    const keyword = prodKeyword.trim().toLowerCase()
+    const brand = prodBrand.trim().toLowerCase()
+    if (!keyword && !brand) return products
+    return products.filter((row) => {
+      const rowBrand = (productField(row, 'brand') || productField(row, 'brand_key')).trim().toLowerCase()
+      if (brand && rowBrand !== brand) return false
+      const haystack = [productField(row, 'name'), productField(row, 'brand'), productField(row, 'brand_key'), productField(row, 'audit_type'), String(row.id)].join(' ').toLowerCase()
+      return !keyword || haystack.includes(keyword)
+    })
+  }, [products, prodKeyword, prodBrand])
   const [quoteText, setQuoteText] = useState('')
   const [orderDlg, setOrderDlg] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -98,6 +156,10 @@ export function usePaidCertModel(onImported?: () => void) {
   const [curProd, setCurProd] = useState<PaidProduct | null>(null)
   const [orderForm, setOrderForm] = useState({ domains: '', months: '12', validate: 'dns' })
   const [extra, setExtra] = useState({ ...extraDefaults })
+  const [cfgDlg, setCfgDlg] = useState(false)
+  const [cfgInfo, setCfgInfo] = useState<XinSSLCfgInfo | null>(null)
+  const [cfg, setCfg] = useState({ api_key: '', base_url: '' })
+  const [savingCfg, setSavingCfg] = useState(false)
   const [chalDlg, setChalDlg] = useState(false)
   const [chalRow, setChalRow] = useState<PaidOrder | null>(null)
   const [chalData, setChalData] = useState<any>(null)
@@ -139,7 +201,8 @@ export function usePaidCertModel(onImported?: () => void) {
       const result = await api.post(`/paidcert/orders/${row.id}/sync`) as { order?: Partial<PaidOrder> }
       if (result.order) updateOrder(row.id, result.order)
       const merged = { ...row, ...result.order }
-      if (['issued', 'complete', 'completed', 'active', 'success'].includes((merged.status || '').toLowerCase())) toast.success(`订单 ${row.order_id} 已签发` + (merged.cert_dir ? '，证书已导入托管库' : '，可点「导入证书」入库'))
+      if (isIssuedStatus(merged.status)) toast.success(`订单 ${row.order_id} 已签发` + (merged.cert_dir ? '，证书已导入托管库' : '，可点「导入证书」入库'))
+      else if (isDeadStatus(merged.status)) toast.info(`订单 ${row.order_id} 状态：${statusLabel(merged.status)}`)
     } finally { setSyncing(false) }
   }
   const importCert = async (row: PaidOrder) => {
@@ -174,6 +237,28 @@ export function usePaidCertModel(onImported?: () => void) {
     void loadOrders()
   }
 
+  // ---- XinSSL 账户配置 ----
+
+  const openConfig = async () => {
+    setCfgDlg(true)
+    try { setCfgInfo(await api.get('/paidcert/config') as XinSSLCfgInfo) } catch { setCfgInfo(null) }
+  }
+  const updateCfg = (key: 'api_key' | 'base_url', value: string) => setCfg((current) => ({ ...current, [key]: value }))
+  const saveConfig = async () => {
+    setSavingCfg(true)
+    try {
+      const result = await api.post('/paidcert/config', { api_key: cfg.api_key.trim(), base_url: cfg.base_url.trim() }) as { saved?: boolean; check?: string; check_msg?: string }
+      if (result?.check === 'failed') toast.warning('已保存，但连通性校验失败：' + (result.check_msg || '未知错误'))
+      else toast.success('XinSSL 账户配置已保存，连通性校验通过')
+      setCfg({ api_key: '', base_url: '' })
+      setCfgDlg(false)
+      void loadBalance()
+      void loadOrders()
+    } finally { setSavingCfg(false) }
+  }
+
+  // ---- 产品目录 ----
+
   const loadProducts = async (filter = prodFilter) => {
     setLoadingProducts(true)
     try {
@@ -188,7 +273,11 @@ export function usePaidCertModel(onImported?: () => void) {
       setProducts(all)
     } catch { setProducts([]) } finally { setLoadingProducts(false) }
   }
-  const openProducts = () => { setProdDlg(true); if (!products.length) void loadProducts() }
+  const changeProdFilter = (value: string) => { setProdFilter(value); void loadProducts(value) }
+  const switchTab = (value: 'orders' | 'catalog') => {
+    setTab(value)
+    if (value === 'catalog' && !products.length && !loadingProducts) void loadProducts()
+  }
   const summarizeQuote = (row: PaidProduct, data: any) => {
     const base = `${row.name || row.id} · ${orderForm.months} 个月`
     if (data == null) return base
@@ -199,11 +288,17 @@ export function usePaidCertModel(onImported?: () => void) {
   }
   const quoteProduct = async (row: PaidProduct) => {
     const domains = parseInput(orderForm.domains)
-    if (!domains.length) { toast.warning('请先在申请抽屉填写域名，或直接点「申请」'); setProdDlg(false); startOrder(row); return }
+    if (!domains.length) { toast.warning('请先在申请抽屉填写域名，或直接点「申请」'); startOrder(row); return }
     setQuoteText(summarizeQuote(row, await api.post('/paidcert/quote', { product_id: row.id, domains, months: Number(orderForm.months) })))
   }
-  const startOrder = (row: PaidProduct) => { setCurProd(row); setOrderDlg(true) }
+  const startOrder = (row: PaidProduct) => { setCurProd(row); setQuoteText(''); setOrderDlg(true) }
   const updateOrderForm = <K extends keyof typeof orderForm>(key: K, value: typeof orderForm[K]) => setOrderForm((current) => ({ ...current, [key]: value }))
+  const setDomainsInput = (value: string) => {
+    setOrderForm((current) => {
+      const hasWildcard = parseInput(value).some((domain) => domain.startsWith('*'))
+      return { ...current, domains: value, validate: hasWildcard ? 'dns' : current.validate }
+    })
+  }
   const doQuote = async () => {
     if (!curProd) return toast.warning('请先选择产品')
     const domains = parseInput(orderForm.domains)
@@ -233,9 +328,12 @@ export function usePaidCertModel(onImported?: () => void) {
       }, { timeout: 60000 }) as { order?: { order_id?: string } }
       toast.success(`下单成功：${result.order?.order_id || ''}，请在订单列表完成验证`)
       setOrderDlg(false)
+      setTab('orders')
       void loadOrders()
     } finally { setSubmitting(false) }
   }
+
+  // ---- 验证挑战 ----
 
   const refreshChallenge = async (row = chalRow) => {
     if (!row) return
@@ -289,15 +387,21 @@ export function usePaidCertModel(onImported?: () => void) {
     updateOrder(chalRow.id, { validate })
     void refreshChallenge({ ...chalRow, validate })
   }
+  const copyText = async (text: string) => {
+    try { await navigator.clipboard.writeText(text); toast.success('已复制') } catch { toast.warning('复制失败，请手动选择复制') }
+  }
 
   return {
     balanceText, orders, loading, loadBalance, loadOrders, syncOrder, importCert, downloadZip, cancelOrder, removeLocal,
-    prodDlg, setProdDlg, prodFilter, setProdFilter, products, loadingProducts, quoteText, loadProducts, openProducts,
-    orderDlg, setOrderDlg, submitting, quoting, curProd, curProdName, curAuditType, orderForm, updateOrderForm, extra, setExtra,
-    quoteProduct, startOrder, doQuote, submitOrder, chalDlg, closeChallenge, chalRow, chalData, rawChal, chalLoading,
-    verifying, syncing, writing, emailDomain, setEmailDomain, emailList, emailSuffix, setEmailSuffix, resending, dnsRecords,
-    openChallenge, refreshChallenge: () => void refreshChallenge(), writeDNS, verifyOrder, loadEmails, resendEmail, changeWay,
-    productField, productFilterOptions: [{ value: '', label: '全部' }, { value: 'DV', label: 'DV（域名型）' }, { value: 'OV', label: 'OV（企业型）' }, { value: 'EV', label: 'EV（增强型）' }],
+    tab, setTab, switchTab, orderFilter, setOrderFilter, filteredOrders,
+    prodFilter, changeProdFilter, prodBrand, setProdBrand, brandOptions, prodKeyword, setProdKeyword, products, filteredProducts, loadingProducts, loadProducts,
+    quoteText, orderDlg, setOrderDlg, submitting, quoting, curProd, curProdName, curAuditType, orderForm, updateOrderForm, setDomainsInput, extra, setExtra,
+    quoteProduct, startOrder, doQuote, submitOrder,
+    cfgDlg, setCfgDlg, cfgInfo, cfg, updateCfg, savingCfg, openConfig, saveConfig,
+    chalDlg, closeChallenge, chalRow, chalData, rawChal, chalLoading, verifying, syncing, writing,
+    emailDomain, setEmailDomain, emailList, emailSuffix, setEmailSuffix, resending, dnsRecords,
+    openChallenge, refreshChallenge: () => void refreshChallenge(), writeDNS, verifyOrder, loadEmails, resendEmail, changeWay, copyText,
+    productField,
     monthOptions: [1, 3, 6, 12, 24, 36].map((month) => ({ value: String(month), label: `${month} 个月` })),
     emailOptions: emailList.map((email) => ({ value: email, label: email }))
   }
