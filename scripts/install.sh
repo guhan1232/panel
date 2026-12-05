@@ -3,7 +3,7 @@
 #
 # 用法：
 #   1) 全新安装（自动下载最新二进制，默认内置中间 CA 签发 HTTPS 证书）：
-#      curl -fsSL https://cnb.cool/hanyuxin/panel/-/raw/main/scripts/install.sh | bash
+#      curl -fsSL https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/install.sh | bash
 #   2) 带中间 CA（叶子证书有效期跟随 CA，多久是多久）：
 #      bash install.sh --ca-cert /path/ca.crt --ca-key /path/ca.key
 #   3) 升级已安装面板（自动备份旧二进制，保留全部配置与数据）：

@@ -4,3 +4,7 @@ web/** text eol=lf
 *.service text eol=lf
 *.go text eol=lf
 Makefile text eol=lf
+# 证书、私钥与升级清单按仓库内的原始字节下发：固定 LF，避免 Windows 检出时转成 CRLF
+# 后与 README 公布的 SHA256 对不上
+internal/selfcert/pki/* text eol=lf
+release/*.json text eol=lf
