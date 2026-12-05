@@ -12,6 +12,9 @@ export default defineConfig({
     proxy: { '/api': { target: panelTarget, changeOrigin: true, secure: false, ws: true } }
   },
   build: {
+    // 字体禁止内联为 data: URI：CSP font-src 'self' 不放行 data:，默认 <4KB 内联
+    // 会把 JetBrains Mono 的 cyrillic-ext/vietnamese 小子集变成 data: 并被浏览器拒绝
+    assetsInlineLimit: (filePath) => /\.(woff2?|ttf|otf|eot)$/i.test(filePath) ? false : undefined,
     // D6：公共依赖拆分——框架/图表/终端各自成 chunk，
     // 登录页无需下载 echarts/xterm；告警阈值恢复默认 500
     rollupOptions: {
