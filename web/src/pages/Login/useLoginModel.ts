@@ -1,0 +1,265 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import api from '../../api'
+import { t } from '../../app/i18n'
+import { usePage } from '../../app/page'
+import { fetchMe, login as loginRequest } from '../../app/stores/auth'
+import { brandStore, loadBrand } from '../../app/stores/brand'
+import { useStore } from '../../app/stores/react'
+
+type AlertTone = 'danger' | 'info' | 'warn'
+type QrState = '' | 'pending' | 'scanned' | 'confirmed' | 'expired'
+
+interface FieldErrors {
+  username: string
+  password: string
+  code: string
+}
+
+const emptyErrors = (): FieldErrors => ({ username: '', password: '', code: '' })
+
+function checkErrors(target: FieldErrors, username: string, password: string, need2fa: boolean, code: string): FieldErrors {
+  const next = emptyErrors()
+  if (!username) next.username = '请输入用户名'
+  if (!password) next.password = '请输入密码'
+  if (need2fa && !code) next.code = '请输入两因素验证码'
+  return next
+}
+
+function loginErrorText(error: any): string {
+  return error?.msg || error?.response?.data?.msg || (error?.message === 'Network Error' ? '网络错误，请稍后重试' : '') || '登录失败，请检查用户名与密码'
+}
+
+export function useLoginModel() {
+  const { route, navigate, replaceQuery } = usePage()
+  const brand = useStore(brandStore)
+  const [alertMsg, setAlertMsg] = useState<{ tone: AlertTone; text: string } | null>(() =>
+    route.query.oauth_err ? { tone: 'danger', text: String(route.query.oauth_err) } : null
+  )
+  const [fieldErr, setFieldErr] = useState<FieldErrors>(emptyErrors)
+  const [bindErr, setBindErr] = useState<FieldErrors>(emptyErrors)
+
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [need2fa, setNeed2fa] = useState(false)
+  const [totpCode, setTotpCode] = useState('')
+  const [tab, setTab] = useState<'pwd' | 'qr'>('pwd')
+
+  const [qrText, setQrText] = useState('')
+  const [qrKey, setQrKey] = useState('')
+  const [qrState, setQrState] = useState<QrState>('')
+  const qrKeyRef = useRef('')
+  const pollTimer = useRef<number | undefined>(undefined)
+  const mounted = useRef(true)
+
+  const [oauths, setOauths] = useState<Array<{ id: string; label: string }>>([])
+  const [oauthBindMode, setOauthBindMode] = useState<null | { ticket: string; provider: string; providerUser: string }>(() =>
+    route.query.oauth_bind
+      ? { ticket: String(route.query.oauth_bind), provider: String(route.query.p || ''), providerUser: String(route.query.u || '') }
+      : null
+  )
+  const [bindUsername, setBindUsername] = useState('')
+  const [bindPassword, setBindPassword] = useState('')
+  const [bindCode, setBindCode] = useState('')
+  const [bindLoading, setBindLoading] = useState(false)
+  const [bind2fa, setBind2fa] = useState(false)
+
+  const stopQr = useCallback(() => {
+    if (pollTimer.current) window.clearInterval(pollTimer.current)
+    pollTimer.current = undefined
+  }, [])
+
+  const poll = useCallback(async () => {
+    const key = qrKeyRef.current
+    if (!key) return
+    try {
+      const data: any = await api.get('/auth/qr/state', { params: { key } })
+      if (!mounted.current) return
+      setQrState(data.state)
+      if (data.state === 'confirmed' && data.ticket) {
+        stopQr()
+        await api.post('/auth/qr/exchange', { key, ticket: data.ticket })
+        await fetchMe()
+        if (mounted.current) await navigate('/')
+      }
+    } catch {
+      /* 瞬时网络错误继续轮询 */
+    }
+  }, [navigate, stopQr])
+
+  const startQr = useCallback(async () => {
+    stopQr()
+    setQrText('')
+    setQrKey('')
+    qrKeyRef.current = ''
+    setQrState('')
+    try {
+      const data: any = await api.post('/auth/qr/create', { ua: navigator.userAgent })
+      if (!mounted.current) return
+      qrKeyRef.current = data.key
+      setQrKey(data.key)
+      setQrText(data.qr_text)
+      setQrState('pending')
+      pollTimer.current = window.setInterval(poll, 2000)
+    } catch {
+      if (mounted.current) setQrState('expired')
+    }
+  }, [poll, stopQr])
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      stopQr()
+    }
+  }, [stopQr])
+
+  const changeTab = (next: 'pwd' | 'qr') => {
+    setTab(next)
+    if (next === 'qr') void startQr()
+    else stopQr()
+  }
+
+  const loadOauthProviders = useCallback(async () => {
+    try {
+      const data: any = await api.get('/auth/oauth/providers')
+      setOauths(Array.isArray(data) ? data : [])
+    } catch {
+      setOauths([])
+    }
+  }, [])
+
+  useEffect(() => {
+    const query = route.query
+    if (!query.oauth_err && !query.oauth_bind) return
+    const next = { ...query }
+    delete next.oauth_err
+    delete next.oauth_bind
+    delete next.p
+    delete next.u
+    void replaceQuery(next)
+  }, [replaceQuery, route.query])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadBrand()
+      void loadOauthProviders()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [loadOauthProviders])
+
+  const updateField = (field: 'username' | 'password' | 'totpCode', value: string) => {
+    if (field === 'username') setUsername(value)
+    if (field === 'password') setPassword(value)
+    if (field === 'totpCode') setTotpCode(value)
+    setFieldErr(emptyErrors())
+    setAlertMsg(null)
+  }
+
+  const updateBindField = (field: 'username' | 'password' | 'code', value: string) => {
+    if (field === 'username') setBindUsername(value)
+    if (field === 'password') setBindPassword(value)
+    if (field === 'code') setBindCode(value)
+    setBindErr(emptyErrors())
+    setAlertMsg(null)
+  }
+
+  const submit = async () => {
+    const errors = checkErrors(fieldErr, username, password, need2fa, totpCode)
+    setFieldErr(errors)
+    if (errors.username || errors.password || errors.code) return
+    setAlertMsg(null)
+    setLoading(true)
+    try {
+      await loginRequest(username, password, totpCode)
+      await navigate('/')
+    } catch (error: any) {
+      if (error?.need_2fa) {
+        setNeed2fa(true)
+        setAlertMsg({ tone: 'info', text: '该账号已启用两因素验证，请输入验证码' })
+      } else {
+        setAlertMsg({ tone: 'danger', text: loginErrorText(error) })
+      }
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const oauthStart = (id: string) => {
+    window.location.href = `/api/auth/oauth/${id}/start`
+  }
+
+  const cancelOauthBind = () => {
+    setOauthBindMode(null)
+    setBindUsername('')
+    setBindPassword('')
+    setBindCode('')
+    setBind2fa(false)
+    setBindErr(emptyErrors())
+    setAlertMsg(null)
+  }
+
+  const oauthBind = async () => {
+    const errors = checkErrors(bindErr, bindUsername, bindPassword, bind2fa, bindCode)
+    setBindErr(errors)
+    if (errors.username || errors.password || errors.code) return
+    setAlertMsg(null)
+    setBindLoading(true)
+    try {
+      const data: any = await api.post('/auth/oauth/bind', {
+        ticket: oauthBindMode?.ticket,
+        username: bindUsername,
+        password: bindPassword,
+        code: bindCode
+      })
+      if (data?.need_2fa) {
+        setBind2fa(true)
+        setAlertMsg({ tone: 'info', text: '该账号已启用两因素验证，请输入验证码' })
+        return
+      }
+      await fetchMe()
+      await navigate('/')
+    } catch (error: any) {
+      setAlertMsg({ tone: 'danger', text: error?.message || '绑定失败，请检查用户名与密码' })
+    } finally {
+      setBindLoading(false)
+    }
+  }
+
+  return {
+    brandName: brand.name || '寒语馨面板',
+    brandMark: (brand.name || '寒').slice(0, 1),
+    hasBg: brand.hasBg,
+    alertMsg,
+    fieldErr,
+    bindErr,
+    username,
+    password,
+    loading,
+    need2fa,
+    totpCode,
+    tab,
+    tabOptions: [
+      { label: t('账密登录'), value: 'pwd' as const },
+      { label: t('扫码登录'), value: 'qr' as const }
+    ],
+    qrText,
+    qrKey,
+    qrState,
+    oauths,
+    oauthBindMode,
+    bindUsername,
+    bindPassword,
+    bindCode,
+    bindLoading,
+    bind2fa,
+    changeTab,
+    updateField,
+    updateBindField,
+    submit,
+    startQr,
+    oauthStart,
+    cancelOauthBind,
+    oauthBind
+  }
+}

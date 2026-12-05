@@ -1,0 +1,69 @@
+import type { ReactNode } from 'react'
+import { Modal } from '@heroui/react/modal'
+import { Button } from './Button'
+
+export interface DialogProps {
+  open: boolean
+  title?: ReactNode
+  width?: string | number
+  okText?: string
+  cancelText?: string
+  confirmLoading?: boolean
+  okDisabled?: boolean
+  showFooter?: boolean
+  showCancel?: boolean
+  maskClosable?: boolean
+  hideClose?: boolean
+  onOpenChange?: (open: boolean) => void
+  onOk?: () => void
+  onCancel?: () => void
+  children?: ReactNode
+}
+
+export function Dialog({
+  open,
+  title,
+  width,
+  okText = '确定',
+  cancelText = '取消',
+  confirmLoading = false,
+  okDisabled = false,
+  showFooter = true,
+  showCancel = true,
+  maskClosable = true,
+  hideClose = false,
+  onOpenChange,
+  onOk,
+  onCancel,
+  children
+}: DialogProps) {
+  const close = () => {
+    onOpenChange?.(false)
+    onCancel?.()
+  }
+  return (
+    <Modal.Backdrop
+      isOpen={open}
+      onOpenChange={(next) => {
+        onOpenChange?.(next)
+        if (!next) onCancel?.()
+      }}
+      isDismissable={maskClosable && !confirmLoading}
+      isKeyboardDismissDisabled={confirmLoading}
+    >
+      <Modal.Container size="sm">
+        <Modal.Dialog className="sm:max-w-[520px]" style={width ? { maxWidth: typeof width === 'number' ? `${width}px` : width } : undefined}>
+          {hideClose ? null : <Modal.CloseTrigger />}
+          <Modal.Header><Modal.Heading>{title}</Modal.Heading></Modal.Header>
+          <Modal.Body>{children}</Modal.Body>
+          {showFooter ? (
+            <Modal.Footer>
+              {showCancel ? <Button type="text" disabled={confirmLoading} onClick={close}>{cancelText}</Button> : null}
+              <Button type="primary" loading={confirmLoading} disabled={okDisabled} onClick={onOk}>{okText}</Button>
+            </Modal.Footer>
+          ) : null}
+        </Modal.Dialog>
+      </Modal.Container>
+    </Modal.Backdrop>
+  )
+}

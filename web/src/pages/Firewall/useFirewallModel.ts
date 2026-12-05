@@ -1,0 +1,258 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import api from '../../api'
+import { confirmBox, toast } from '../../feedback'
+
+export interface FirewallRule {
+  id: number
+  protocol: string
+  ports: string
+  source: string
+  action: string
+  direction: string
+  remark: string
+  auto?: boolean
+}
+
+export interface FirewallStatus {
+  tool: string
+  enabled: boolean
+  anti_scan: boolean
+  message?: string
+}
+
+export interface FirewallForm {
+  protocol: string
+  ports: string
+  sourceMode: string
+  source: string
+  action: string
+  direction: string
+  remark: string
+}
+
+export const protocolOptions = [
+  { label: 'TCP', value: 'tcp' },
+  { label: 'UDP', value: 'udp' }
+]
+export const actionOptions = [
+  { label: '放行', value: 'accept' },
+  { label: '阻止', value: 'deny' }
+]
+export const sourceModeOptions = [
+  { label: '所有IP', value: 'all' },
+  { label: '指定IP/网段', value: 'custom' }
+]
+export const directionOptions = [
+  { label: '入站(默认)', value: 'in' },
+  { label: '出站', value: 'out' }
+]
+
+const emptyForm = (): FirewallForm => ({
+  protocol: 'tcp', ports: '', sourceMode: 'all', source: '', action: 'accept', direction: 'in', remark: ''
+})
+
+export function useFirewallModel() {
+  const [fw, setFw] = useState<FirewallStatus>({ tool: 'none', enabled: false, anti_scan: false, message: '' })
+  const [rules, setRules] = useState<FirewallRule[]>([])
+  const [loading, setLoading] = useState(false)
+  const [installing, setInstalling] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [addOpen, setAddOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importText, setImportText] = useState('')
+  const [form, setForm] = useState<FirewallForm>(emptyForm)
+  const [errors, setErrors] = useState({ ports: '', source: '' })
+  const reloadTimers = useRef<number[]>([])
+
+  useEffect(() => () => {
+    for (const timer of reloadTimers.current) window.clearTimeout(timer)
+  }, [])
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const status = await api.get('/firewall/status') as FirewallStatus
+      setFw({
+        tool: status.tool,
+        enabled: !!status.enabled,
+        anti_scan: !!status.anti_scan,
+        message: status.message || ''
+      })
+      if (status.tool !== 'none') {
+        setRules(await api.get('/firewall/rules') as FirewallRule[])
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(), 0)
+    return () => window.clearTimeout(timer)
+  }, [load])
+
+  const updateForm = (key: keyof FirewallForm, value: string) => {
+    setForm((current) => ({ ...current, [key]: value }))
+  }
+
+  const openAdd = () => {
+    setForm(emptyForm())
+    setErrors({ ports: '', source: '' })
+    setAddOpen(true)
+  }
+
+  const submitAdd = async () => {
+    let portsError = ''
+    let sourceError = ''
+    if (!form.ports.trim()) portsError = '请输入端口'
+    if (form.sourceMode === 'custom' && !form.source.trim()) sourceError = '请填写来源 IP/网段'
+    setErrors({ ports: portsError, source: sourceError })
+    if (portsError || sourceError) {
+      toast.warning(portsError || sourceError)
+      return
+    }
+    await api.post('/firewall/rule', {
+      protocol: form.protocol,
+      ports: form.ports.trim(),
+      source: form.sourceMode === 'custom' ? form.source.trim() : '',
+      action: form.action,
+      direction: form.direction,
+      remark: form.remark.trim()
+    })
+    toast.success('规则已添加并生效')
+    setAddOpen(false)
+    void load()
+  }
+
+  const delRule = async (row: FirewallRule) => {
+    try {
+      await confirmBox({
+        title: '删除规则',
+        content: `确认删除规则「${row.protocol.toUpperCase()} ${row.ports}」？`,
+        okText: '删除',
+        cancelText: '取消',
+        danger: true
+      })
+    } catch {
+      return
+    }
+    await api.delete('/firewall/rule/' + row.id)
+    toast.success('已删除')
+    void load()
+  }
+
+  const doImport = async () => {
+    let list: unknown
+    try {
+      list = JSON.parse(importText)
+    } catch {
+      toast.warning('JSON 格式不正确')
+      return
+    }
+    if (!Array.isArray(list) || !list.length) {
+      toast.warning('内容应为非空 JSON 数组')
+      return
+    }
+    const r: any = await api.post('/firewall/rules/import', { rules: list }, { timeout: 300000 })
+    toast.success(r?.message || '导入完成')
+    setImportOpen(false)
+    setImportText('')
+    void load()
+  }
+
+  const exportRules = () => {
+    const blob = new Blob([JSON.stringify(rules.map((row) => ({
+      protocol: row.protocol, ports: row.ports, source: row.source, action: row.action, direction: row.direction, remark: row.remark
+    })), null, 2)], { type: 'application/json' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = 'hanyuxin-firewall-rules.json'
+    a.click()
+    URL.revokeObjectURL(a.href)
+  }
+
+  const syncRules = async () => {
+    try {
+      await confirmBox({
+        title: '同步规则',
+        content: '将面板托管的全部规则重新下发到防火墙（防自锁端口自动保留），继续？',
+        okText: '同步',
+        cancelText: '取消'
+      })
+    } catch {
+      return
+    }
+    setSyncing(true)
+    try {
+      const r: any = await api.post('/firewall/sync', {}, { timeout: 600000 })
+      toast.success(r?.message || '同步完成')
+      void load()
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const toggleAntiScan = async () => {
+    const enable = !fw.anti_scan
+    const r: any = await api.post('/firewall/anti-scan', { enabled: enable }, { timeout: 300000 })
+    toast.success(r?.message || (enable ? '防扫描已开启' : '防扫描已关闭'))
+    void load()
+  }
+
+  const switchFw = async (value: boolean) => {
+    await api.post('/firewall/switch', { enabled: value })
+    toast.success(value ? '防火墙已启用' : '防火墙已关闭')
+  }
+
+  const installFw = async () => {
+    setInstalling(true)
+    try {
+      const r: any = await api.post('/firewall/install', {}, { timeout: 620000 })
+      toast.success(r?.message || '安装完成')
+      await load()
+    } finally {
+      setInstalling(false)
+    }
+  }
+
+  const toolLabel = (() => {
+    if (fw.tool === 'none') return '未检测到防火墙'
+    if (fw.tool === 'firewalld') return fw.enabled ? 'firewalld 运行中' : 'firewalld 未运行'
+    return fw.enabled ? 'ufw 已启用' : 'ufw 未启用'
+  })()
+
+  const backendNote = fw.tool === 'ufw'
+    ? 'ufw（Debian/Ubuntu）'
+    : fw.tool === 'firewalld'
+      ? 'firewalld（RHEL）'
+      : fw.message || ''
+
+  return {
+    fw,
+    rules,
+    loading,
+    installing,
+    syncing,
+    toolLabel,
+    backendNote,
+    addOpen,
+    setAddOpen,
+    form,
+    errors,
+    updateForm,
+    importOpen,
+    setImportOpen,
+    importText,
+    setImportText,
+    openAdd,
+    submitAdd,
+    delRule,
+    doImport,
+    exportRules,
+    syncRules,
+    toggleAntiScan,
+    switchFw,
+    installFw,
+    load
+  }
+}

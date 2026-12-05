@@ -1,0 +1,50 @@
+/* 全局基础样式：迁自旧 ui/tokens.css 的 Base 块（Vue ui/ 目录已移除）。
+   preflight 负责的 margin/box-sizing/border 重置不再重复。 */
+
+/* theme.css components 层仍引用的密度/字号/圆角 token（原 tokens.css 定义） */
+:root {
+  --ui-r-xs: 4px;
+  --ui-r-sm: 6px;
+  --ui-r-md: 8px;
+  --ui-r-lg: 12px;
+  --ui-r-pill: 999px;
+  --ui-fs-11: 11px;
+  --ui-fs-12: 12px;
+  --ui-fs-13: 13px;
+  --ui-fs-14: 14px;
+  --ui-fs-16: 16px;
+  --ui-fs-20: 20px;
+  --ui-fs-28: 28px;
+  --ui-control-h: 32px;
+  --ui-control-h-sm: 26px;
+  --ui-row-h: 34px;
+}
+
+html, body, #app { height: 100%; }
+
+body {
+  font-size: var(--ui-fs-14);
+  line-height: 1.55;
+  color: var(--foreground);
+  background: var(--app-bg, var(--background));
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 自定义品牌背景（系统设置上传/外链）铺满 */
+html.wm-has-bg body { background-size: cover; background-position: center; }
+
+#app { position: relative; z-index: 1; }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+::selection { background: color-mix(in oklab, var(--accent) 18%, transparent); }
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--field-border, var(--border)); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+::-webkit-scrollbar-track { background: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

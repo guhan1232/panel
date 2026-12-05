@@ -1,0 +1,189 @@
+/* 自带字体：MiSans VF 覆盖中英文（150-700 全字重，unicode-range 分包按需加载），
+   JetBrains Mono 覆盖数字/代码（Latin 子集）。免费商用；用户机器无需安装任何字体。 */
+@import "misans/lib/Normal/MiSansVF.min.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/700.css";
+
+/* 锁定层序 theme < base < components < utilities：没有这句，先注入的 kit.css 会把
+   components 层声明到 base 前，preflight 反过来盖掉按钮等组件样式。 */
+@layer theme, base, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "@heroui/styles/themes/shared/theme.css";
+@import "@heroui/styles/themes/default/variables.css" layer(theme);
+@import "@heroui/styles/base/base.css" layer(base);
+@import "@heroui/styles/utilities";
+@import "@heroui/styles/variants";
+@import "@heroui/styles/components/close-button.css" layer(components);
+@import "@heroui/styles/components/spinner.css" layer(components);
+@import "@heroui/styles/components/button.css" layer(components);
+@import "@heroui/styles/components/input.css" layer(components);
+@import "@heroui/styles/components/alert-dialog.css" layer(components);
+@import "@heroui/styles/components/toast.css" layer(components);
+
+@theme {
+  --font-sans: "MiSans VF", "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI",
+    "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "MiSans VF", "Liberation Mono",
+    Menlo, monospace;
+}
+
+/* HeroUI tokens: soft cloud-console palette (light borders, rounded surfaces, pill accents). */
+:root {
+  --accent: #2563eb;
+  --accent-foreground: #ffffff;
+  --accent-hover: #3b76f1;
+  --accent-soft: #eaf1ff;
+
+  --background: #f5f7fa;
+  --foreground: #141922;
+  --surface: #ffffff;
+  --surface-secondary: #f8fafc;
+  --surface-tertiary: #f1f4f8;
+  --overlay: #ffffff;
+  --muted: #7d8798;
+  --border: #e7ecf2;
+  --separator: #eef1f6;
+
+  --success: #16a06d;
+  --success-soft: #e8f7ef;
+  --warning: #d9880c;
+  --warning-soft: #fff6e6;
+  --danger: #dc4444;
+  --danger-soft: #fdeeee;
+
+  --default: #f2f4f7;
+  --default-foreground: #364152;
+  --field-background: #ffffff;
+  --field-foreground: #141922;
+  --field-placeholder: #98a2b1;
+  --field-border: #d7dee8;
+  --field-border-width: 1px;
+  --radius: 10px;
+  --field-radius: 8px;
+
+  --card-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --seg-active: #ffffff;
+
+  --ui-bg: var(--background);
+  --ui-panel: var(--surface);
+  --ui-raised: var(--surface-secondary);
+  --ui-sunken: var(--surface-tertiary);
+  --ui-line: var(--border);
+  --ui-ink: var(--foreground);
+  --ui-ink-3: var(--muted);
+  --ui-primary: var(--accent);
+  --ui-primary-hover: var(--accent-hover);
+  --ui-primary-soft: var(--accent-soft);
+  --ui-on-primary: var(--accent-foreground);
+  --ui-ok: var(--success);
+  --ui-ok-soft: var(--success-soft);
+  --ui-warn: var(--warning);
+  --ui-warn-soft: var(--warning-soft);
+  --ui-danger: var(--danger);
+  --ui-danger-soft: var(--danger-soft);
+  --ui-info: var(--accent);
+  --ui-info-soft: var(--accent-soft);
+  --ui-font: var(--font-sans);
+  --ui-mono: var(--font-mono);
+}
+
+html.dark {
+  --accent: #5b8cff;
+  --accent-hover: #7ba3ff;
+  --accent-soft: rgba(91, 140, 255, 0.16);
+
+  --background: #0c1016;
+  --foreground: #e8ecf2;
+  --surface: #131922;
+  --surface-secondary: #18202b;
+  --surface-tertiary: #1e2733;
+  --overlay: #131922;
+  --muted: #76828f;
+  --border: #222c39;
+  --separator: #1c242f;
+
+  --success: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.14);
+  --warning: #f0a93b;
+  --warning-soft: rgba(240, 169, 59, 0.14);
+  --danger: #f2686b;
+  --danger-soft: rgba(242, 104, 107, 0.14);
+
+  --default: #1e2733;
+  --default-foreground: #e8ecf2;
+  --field-background: #131922;
+  --field-foreground: #e8ecf2;
+  --field-placeholder: #586372;
+  --field-border: #313d4d;
+
+  --card-shadow: none;
+  --seg-active: #46566c;
+}
+
+/* Compact control density for the server console. */
+@layer components {
+  .button.button,
+  .toggle-button.toggle-button {
+    height: var(--ui-control-h);
+    min-height: var(--ui-control-h);
+    padding-inline: 12px;
+    border-radius: var(--ui-r-sm);
+    font-size: var(--ui-fs-13);
+  }
+
+  .button--sm.button--sm,
+  .toggle-button--sm.toggle-button--sm {
+    height: var(--ui-control-h-sm);
+    min-height: var(--ui-control-h-sm);
+    padding-inline: 9px;
+    font-size: var(--ui-fs-12);
+  }
+
+  .button--icon-only.button--icon-only,
+  .toggle-button--icon-only.toggle-button--icon-only {
+    width: var(--ui-control-h);
+    padding: 0;
+  }
+
+  .button--icon-only.button--sm.button--icon-only.button--sm,
+  .toggle-button--icon-only.toggle-button--sm.toggle-button--icon-only.toggle-button--sm {
+    width: var(--ui-control-h-sm);
+  }
+
+  .input.input,
+  .select__trigger.select__trigger {
+    height: var(--ui-control-h);
+    min-height: var(--ui-control-h);
+    padding-block: 0;
+    border-radius: var(--ui-r-sm);
+    font-size: var(--ui-fs-13);
+  }
+
+  .textarea.textarea {
+    min-height: 64px;
+    border-radius: var(--ui-r-sm);
+    font-size: var(--ui-fs-13);
+  }
+
+  .table__row.table__row {
+    height: var(--ui-row-h);
+  }
+
+  .table__column.table__column {
+    height: var(--ui-row-h);
+    padding-block: 6px;
+    font-size: var(--ui-fs-12);
+    font-weight: 500;
+    color: var(--muted);
+  }
+
+  .table__cell.table__cell {
+    height: var(--ui-row-h);
+    padding-block: 6px;
+    font-size: var(--ui-fs-13);
+  }
+}

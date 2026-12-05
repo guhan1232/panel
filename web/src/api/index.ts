@@ -1,6 +1,6 @@
 import axios from 'axios'
-import { toast } from '../ui/feedback'
-import router from '../router'
+import { navigate } from '../app/nav'
+import { toast } from '../feedback'
 
 declare module 'axios' {
   export interface AxiosRequestConfig {
@@ -26,7 +26,7 @@ api.interceptors.response.use(
   },
   (err) => {
     if (err.response?.status === 401) {
-      router.push('/login')
+      navigate('/login')
     } else if (!err.config?.silent) {
       toast.error(err.response?.data?.msg || err.message || '网络错误')
     }
