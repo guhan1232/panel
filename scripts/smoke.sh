@@ -55,7 +55,8 @@ t() {
   mark "$name" "$?"
 }
 
-jq -n '{username:env.PANEL_USER,password:env.PANEL_PASS} + (if env.PANEL_TOTP != "" then {code:env.PANEL_TOTP} else {} end)' > "$WORK/login.json" || exit 1
+# web 登录已强制图形验证码（SVG 无法脚本识别），冒烟改走 client=app（免验码且同样下发会话 Cookie）
+jq -n '{username:env.PANEL_USER,password:env.PANEL_PASS,client:"app"} + (if env.PANEL_TOTP != "" then {code:env.PANEL_TOTP} else {} end)' > "$WORK/login.json" || exit 1
 if ! request POST "$BASE/auth/login" -b "$ENTRANCE" -c "$WORK/web.cookies" -H 'Content-Type: application/json' --data-binary "@$WORK/login.json"; then
   printf '登录失败，未执行冒烟测试\n' >&2
   exit 1

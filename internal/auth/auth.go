@@ -64,10 +64,11 @@ type Service struct {
 	totpUsed map[string]int64
 	qr       *qrStore
 	oau      *oauthStore
+	captcha  *captchaStore
 }
 
 func New(db *gorm.DB, cfg *config.Config) *Service {
-	s := &Service{db: db, cfg: cfg, fails: map[string][]time.Time{}, totpUsed: map[string]int64{}, qr: newQRStore(), oau: newOAuthStore()}
+	s := &Service{db: db, cfg: cfg, fails: map[string][]time.Time{}, totpUsed: map[string]int64{}, qr: newQRStore(), oau: newOAuthStore(), captcha: newCaptchaStore()}
 	s.startFailCleaner()
 	initOAuthCrypt(cfg)
 	return s
@@ -193,6 +194,9 @@ func (s *Service) totpReplayed(uid uint, step int64) bool {
 // Register 注册认证路由；/auth/login 在安全入口校验之后匿名可访问，其余需会话。
 func (s *Service) Register(api gin.IRouter) {
 	api.POST("/auth/login", s.login)
+	// 图形验证码（web 端登录强制，见 login）：匿名获取，安全入口之后
+	s.captchaStartJanitor()
+	api.GET("/auth/captcha", s.captchaHTTP)
 	// 扫码登录（docs/APP.md §5）：create/state/exchange 匿名（安全入口之后）；
 	// confirm/approve 需 APP 会话；/app/check-update 供 APP 自更新检查。
 	s.qrStartJanitor()
@@ -236,11 +240,13 @@ func (s *Service) Register(api gin.IRouter) {
 
 func (s *Service) login(c *gin.Context) {
 	var req struct {
-		Username   string `binding:"required"`
-		Password   string `binding:"required"`
-		Code       string `json:"code"`        // 两因素验证码（启用 TOTP 时必填）
-		Client     string `json:"client"`      // 缺省 web；app = 移动 APP 登录（30 天会话 + 响应返回 token）
-		DeviceName string `json:"device_name"` // APP 设备名（机型），仅 client=app 时落库
+		Username    string `binding:"required"`
+		Password    string `binding:"required"`
+		Code        string `json:"code"`         // 两因素验证码（启用 TOTP 时必填）
+		Client      string `json:"client"`       // 缺省 web；app = 移动 APP 登录（30 天会话 + 响应返回 token）
+		DeviceName  string `json:"device_name"`  // APP 设备名（机型），仅 client=app 时落库
+		CaptchaID   string `json:"captcha_id"`   // 图形验证码 ID（web 端登录必填，APP 免验）
+		CaptchaCode string `json:"captcha_code"` // 图形验证码用户输入
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
@@ -251,6 +257,15 @@ func (s *Service) login(c *gin.Context) {
 		client = SessionClientApp
 	}
 	ip := c.ClientIP()
+	// 图形验证码：web 端登录强制（APP 已发布客户端走 client=app 免验，保持兼容）；
+	// 校验失败不计入防爆破锁定（验证码本身即节流，且失败记录按来源 IP 计数，避免误锁）。
+	if client != SessionClientApp {
+		if !s.captcha.verify(req.CaptchaID, req.CaptchaCode) {
+			slog.Warn("图形验证码校验失败", "ip", ip)
+			core.Err(c, 400, "图形验证码错误，请点击图片刷新后重试")
+			return
+		}
+	}
 	if ok, wait := s.locked(ip, req.Username); ok {
 		core.Err(c, 429, fmt.Sprintf("登录失败次数过多，请 %d 分钟后再试", int(wait.Minutes())+1))
 		return
@@ -277,6 +292,10 @@ func (s *Service) login(c *gin.Context) {
 	}
 	if u.TOTPSecret != "" {
 		if req.Code == "" {
+			// 验证码在校验时已被消费，回存一次供带 TOTP 码的二次提交复用
+			if client != SessionClientApp {
+				s.captcha.restore(req.CaptchaID, req.CaptchaCode)
+			}
 			core.OK(c, gin.H{"need_2fa": true})
 			return
 		}

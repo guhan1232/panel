@@ -13,9 +13,10 @@ interface FieldErrors {
   username: string
   password: string
   code: string
+  captcha: string
 }
 
-const emptyErrors = (): FieldErrors => ({ username: '', password: '', code: '' })
+const emptyErrors = (): FieldErrors => ({ username: '', password: '', code: '', captcha: '' })
 
 function checkErrors(target: FieldErrors, username: string, password: string, need2fa: boolean, code: string): FieldErrors {
   const next = emptyErrors()
@@ -26,7 +27,7 @@ function checkErrors(target: FieldErrors, username: string, password: string, ne
 }
 
 function loginErrorText(error: any): string {
-  return error?.msg || error?.response?.data?.msg || (error?.message === 'Network Error' ? '网络错误，请稍后重试' : '') || '登录失败，请检查用户名与密码'
+  return error?.msg || error?.response?.data?.msg || (error?.message === 'Network Error' ? '网络错误，请稍后重试' : '') || error?.message || '登录失败，请检查用户名与密码'
 }
 
 export function useLoginModel() {
@@ -44,6 +45,10 @@ export function useLoginModel() {
   const [need2fa, setNeed2fa] = useState(false)
   const [totpCode, setTotpCode] = useState('')
   const [tab, setTab] = useState<'pwd' | 'qr'>('pwd')
+
+  const [captchaId, setCaptchaId] = useState('')
+  const [captchaSvg, setCaptchaSvg] = useState('')
+  const [captchaCode, setCaptchaCode] = useState('')
 
   const [qrText, setQrText] = useState('')
   const [qrKey, setQrKey] = useState('')
@@ -114,10 +119,24 @@ export function useLoginModel() {
     }
   }, [stopQr])
 
+  // 图形验证码：web 端登录强制；单次有效，失败/过期后由 loadCaptcha 换新
+  const loadCaptcha = useCallback(async () => {
+    setCaptchaSvg('')
+    setCaptchaCode('')
+    try {
+      const data: any = await api.get('/auth/captcha', { silent: true })
+      if (!mounted.current) return
+      setCaptchaId(String(data?.id || ''))
+      setCaptchaSvg(String(data?.svg || ''))
+    } catch {
+      if (mounted.current) setCaptchaId('')
+    }
+  }, [])
+
   const changeTab = (next: 'pwd' | 'qr') => {
     setTab(next)
     if (next === 'qr') void startQr()
-    else stopQr()
+    else void loadCaptcha()
   }
 
   const loadOauthProviders = useCallback(async () => {
@@ -144,14 +163,16 @@ export function useLoginModel() {
     const timer = window.setTimeout(() => {
       void loadBrand()
       void loadOauthProviders()
+      void loadCaptcha()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [loadOauthProviders])
+  }, [loadCaptcha, loadOauthProviders])
 
-  const updateField = (field: 'username' | 'password' | 'totpCode', value: string) => {
+  const updateField = (field: 'username' | 'password' | 'totpCode' | 'captchaCode', value: string) => {
     if (field === 'username') setUsername(value)
     if (field === 'password') setPassword(value)
     if (field === 'totpCode') setTotpCode(value)
+    if (field === 'captchaCode') setCaptchaCode(value)
     setFieldErr(emptyErrors())
     setAlertMsg(null)
   }
@@ -166,19 +187,22 @@ export function useLoginModel() {
 
   const submit = async () => {
     const errors = checkErrors(fieldErr, username, password, need2fa, totpCode)
+    if (!captchaCode) errors.captcha = '请输入图形验证码'
     setFieldErr(errors)
-    if (errors.username || errors.password || errors.code) return
+    if (errors.username || errors.password || errors.code || errors.captcha) return
     setAlertMsg(null)
     setLoading(true)
     try {
-      await loginRequest(username, password, totpCode)
+      await loginRequest(username, password, totpCode, { id: captchaId, code: captchaCode })
       await navigate('/')
     } catch (error: any) {
       if (error?.need_2fa) {
+        // 服务端已回存验证码，二次提交沿用同一张图，无需刷新
         setNeed2fa(true)
         setAlertMsg({ tone: 'info', text: '该账号已启用两因素验证，请输入验证码' })
       } else {
         setAlertMsg({ tone: 'danger', text: loginErrorText(error) })
+        void loadCaptcha()
       }
     } finally {
       setLoading(false)
@@ -239,6 +263,9 @@ export function useLoginModel() {
     need2fa,
     totpCode,
     tab,
+    captchaId,
+    captchaSvg,
+    captchaCode,
     tabOptions: [
       { label: t('账密登录'), value: 'pwd' as const },
       { label: t('扫码登录'), value: 'qr' as const }
@@ -258,6 +285,7 @@ export function useLoginModel() {
     updateBindField,
     submit,
     startQr,
+    loadCaptcha,
     oauthStart,
     cancelOauthBind,
     oauthBind

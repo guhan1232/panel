@@ -23,8 +23,14 @@ export async function fetchMe(): Promise<void> {
   authStore.set({ checked: true })
 }
 
-export async function login(username: string, password: string, code = ''): Promise<void> {
-  const result: any = await api.post('/auth/login', { username, password, code })
+export async function login(username: string, password: string, code = '', captcha?: { id: string; code: string }): Promise<void> {
+  const result: any = await api.post('/auth/login', {
+    username,
+    password,
+    code,
+    captcha_id: captcha?.id,
+    captcha_code: captcha?.code
+  })
   if (result && typeof result === 'object' && result.need_2fa) {
     const error: any = new Error('need_2fa')
     error.need_2fa = true

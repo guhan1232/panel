@@ -83,6 +83,30 @@ export default function LoginPage() {
                     <FormField label={<span className="flex items-center gap-1"><Lock className="size-3" />{t('密码')}</span>} required error={model.fieldErr.password}>
                       <PasswordInput id="password" name="password" autoComplete="current-password" placeholder={t('密码')} value={model.password} onChange={(value) => model.updateField('password', value)} error={!!model.fieldErr.password} />
                     </FormField>
+                    <FormField label={<span className="flex items-center gap-1"><Shield className="size-3" />{t('图形验证码')}</span>} required error={model.fieldErr.captcha}>
+                      <div className="flex gap-2">
+                        <Input
+                          id="captcha"
+                          name="captcha"
+                          className="flex-1"
+                          maxLength={4}
+                          autoComplete="off"
+                          placeholder={t('输入右侧字符，不区分大小写')}
+                          value={model.captchaCode}
+                          onChange={(value) => model.updateField('captchaCode', value)}
+                          error={!!model.fieldErr.captcha}
+                        />
+                        <button
+                          type="button"
+                          onClick={model.loadCaptcha}
+                          title={t('看不清？点击换一张')}
+                          aria-label={t('换一张图形验证码')}
+                          className="grid h-10 w-[132px] shrink-0 place-items-center overflow-hidden rounded-md border border-separator bg-surface-secondary transition-opacity hover:opacity-80"
+                        >
+                          {model.captchaSvg ? <span className="block" dangerouslySetInnerHTML={{ __html: model.captchaSvg }} /> : <Spinner size="sm" color="accent" />}
+                        </button>
+                      </div>
+                    </FormField>
                     {model.need2fa ? (
                       <FormField label={<span className="flex items-center gap-1"><Shield className="size-3" />{t('两因素验证码')}</span>} required error={model.fieldErr.code}>
                         <InputOTP maxLength={6} value={model.totpCode} onChange={(value) => model.updateField('totpCode', value)} autoComplete="one-time-code" name="totp" isInvalid={!!model.fieldErr.code}>

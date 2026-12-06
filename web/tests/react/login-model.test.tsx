@@ -42,22 +42,36 @@ describe('useLoginModel', () => {
 
     expect(result.current.fieldErr.username).toBe('请输入用户名')
     expect(result.current.fieldErr.password).toBe('请输入密码')
+    expect(result.current.fieldErr.captcha).toBe('请输入图形验证码')
     expect(apiMock.post).not.toHaveBeenCalled()
   })
 
   it('enters the 2FA step when the API requests a code', async () => {
+    apiMock.get.mockResolvedValue({ id: 'cap-1', svg: '<svg/>' })
     apiMock.post.mockResolvedValueOnce({ need_2fa: true })
     const { wrapper } = pageWrapper()
     const { result } = renderHook(() => useLoginModel(), { wrapper })
 
-    act(() => {
+    await waitFor(() => expect(result.current.captchaId).toBe('cap-1'))
+    await act(async () => {
       result.current.updateField('username', 'admin')
       result.current.updateField('password', 'secret')
+      result.current.updateField('captchaCode', 'ab12')
     })
     await act(async () => result.current.submit())
 
     expect(result.current.need2fa).toBe(true)
     expect(result.current.alertMsg?.tone).toBe('info')
+    expect(apiMock.post).toHaveBeenCalledWith('/auth/login', {
+      username: 'admin',
+      password: 'secret',
+      code: '',
+      captcha_id: 'cap-1',
+      captcha_code: 'ab12'
+    })
+    // need_2fa 时服务端已回存验证码，前端不应换图（保留同一张供二次提交）
+    expect(result.current.captchaId).toBe('cap-1')
+    expect(result.current.captchaCode).toBe('ab12')
   })
 
   it('initializes OAuth binding and clears one-time query parameters', async () => {
