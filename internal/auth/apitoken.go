@@ -164,7 +164,7 @@ func (s *Service) mcpTokenDenied(c *gin.Context, rec *APITokenRec) bool {
 
 // 交互式 WebSocket 是执行能力，GET 握手不代表只读。
 func executionPath(path string) bool {
-	for _, p := range []string{"/api/ws/terminal", "/api/ws/ssh", "/api/ws/docker-exec", "/api/ws/nodeterm"} {
+	for _, p := range []string{"/api/ws/terminal", "/api/ws/ssh", "/api/ws/docker-exec", "/api/ws/nodeterm", "/api/ws/virt"} {
 		if path == p || strings.HasPrefix(path, p+"/") {
 			return true
 		}

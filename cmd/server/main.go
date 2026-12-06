@@ -40,6 +40,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/modules/setting"
 	"cnb.cool/hanyuxin/panel/internal/modules/term"
 	"cnb.cool/hanyuxin/panel/internal/modules/traffic"
+	"cnb.cool/hanyuxin/panel/internal/modules/virt"
 	"cnb.cool/hanyuxin/panel/internal/modules/vulnscan"
 	"cnb.cool/hanyuxin/panel/internal/modules/website"
 	"cnb.cool/hanyuxin/panel/internal/notify"
@@ -259,6 +260,20 @@ func main() {
 	r.GET("/api/ws/mc/:id", authSvc.EntranceRequired(), authSvc.Middleware(),
 		authSvc.RequireRole(auth.RoleAdmin, auth.RoleOperator), mcMod.HandleConsoleWS)
 	defer mcMod.Shutdown()
+
+	// 虚拟化（LXC / KVM / Incus 三入口）：实例管理、镜像、任务、自定义门槛。
+	// 面板重启不影响运行中的实例（实例由 libvirtd / lxc / incusd 托管，非面板子进程）
+	virtMod := virt.New(db, cfg.DataDir)
+	if err := virtMod.Start(); err != nil {
+		slog.Error("虚拟化模块启动失败", "err", err)
+	}
+	virtMod.Register(protected, protectedRW, protectedAdmin)
+	defer virtMod.Stop()
+	// 文本控制台与 VNC 转发：控制台等同于物理接触机器，握手处限终端执行权限
+	r.GET("/api/ws/virt/console/:id", authSvc.EntranceRequired(), authSvc.Middleware(),
+		auth.RequireExecution(), virtMod.HandleConsoleWS)
+	r.GET("/api/ws/virt/vnc/:id", authSvc.EntranceRequired(), authSvc.Middleware(),
+		auth.RequireExecution(), virtMod.HandleVNCWS)
 
 	// SPA 静态资源（嵌入前端）
 	spaFS := webui.FS()

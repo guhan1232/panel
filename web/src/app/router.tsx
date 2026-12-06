@@ -24,6 +24,7 @@ const Nodes = lazy(() => import('../pages/Nodes'))
 const SoftStore = lazy(() => import('../pages/SoftStore'))
 const McServer = lazy(() => import('../pages/McServer'))
 const DockerStore = lazy(() => import('../pages/DockerStore'))
+const Virtualization = lazy(() => import('../pages/Virtualization'))
 const Audit = lazy(() => import('../pages/Audit'))
 const Notify = lazy(() => import('../pages/Notify'))
 const Users = lazy(() => import('../pages/Users'))
@@ -134,6 +135,7 @@ export function AppRoutes() {
             <Route path="softstore" element={<RoutedPage page={SoftStore} />} />
             <Route path="mcserver" element={<RoutedPage page={McServer} />} />
             <Route path="dockerstore" element={<RoutedPage page={DockerStore} />} />
+            <Route path="virtualization" element={<RoutedPage page={Virtualization} />} />
             <Route path="appstore" element={<Navigate to="/softstore" replace />} />
             <Route path="audit" element={<RoutedPage page={Audit} />} />
             <Route path="notify" element={<RoutedPage page={Notify} />} />

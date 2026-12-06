@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react'
 import {
   BadgeCheck, Bell, Box, Coins, Connection, Cpu, Crosshair, FileText, Folder, Gauge, Monitor,
-  Network, Rocket, Settings, Share2, Shield, Store, Timer, Users
+  Network, Rocket, Server, Settings, Share2, Shield, Store, Timer, Users
 } from '../icons'
 import { t } from '../i18n'
 
@@ -32,6 +32,11 @@ export function allNavGroups(role: string): NavGroup[] {
         { path: '/dockerstore', label: t('Docker 容器管理'), icon: Box },
         ...(role !== 'viewer' ? [{ path: '/terminal', label: t('终端'), icon: Monitor } satisfies NavItem] : [])
       ]
+    },
+    {
+      // 虚拟化：单独分组（用户指定，§6.5）；分组下后续可再放「镜像」「网络」等页面
+      label: t('虚拟化'),
+      items: [{ path: '/virtualization', label: t('虚拟机与容器'), icon: Server }]
     },
     {
       label: t('系统运维'),

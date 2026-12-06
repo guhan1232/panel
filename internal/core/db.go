@@ -42,6 +42,8 @@ const (
 	KAIConfig    = "ai_config_json"    // AI 大模型接入配置（OpenAI 兼容协议，漏洞扫描等模块共用）
 	KVulnScanCfg = "vulnscan_cfg_json" // 漏洞扫描自动扫描配置（开关/频率/上次自动扫描时间）
 
+	KVirtCfg = "virt_cfg_json" // 虚拟化自定义配置（各入口门槛/同装分档/预留/存储目录，internal/modules/virt）
+
 	// 第三方 OAuth 登录（internal/auth/oauth.go）：提供商配置（明文 JSON）、
 	// client_secret（AES-GCM 加密后的 hex JSON）与全局策略（自动注册/默认角色）。
 	KOAuthProviders = "oauth_providers_json"

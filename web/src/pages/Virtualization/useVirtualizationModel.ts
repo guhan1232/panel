@@ -1,0 +1,393 @@
+import { useCallback, useEffect, useState } from 'react'
+import api from '../../api'
+import { confirmBox, toast } from '../../feedback'
+import { authStore } from '../../app/stores/auth'
+import { useStore } from '../../app/stores/react'
+
+// ---- 类型（与 internal/modules/virt 响应一一对应） ----
+
+export interface HostInfo {
+  cpu: number; mem_total_gb: number; disk_total_gb: number; disk_free_gb: number
+  os_id: string; os_ver: string; os_major: number; os_pretty: string
+  kvm_dev: boolean; user_ns: boolean; cgroup_mounted: boolean; subuid: boolean
+}
+export interface GateItem { key: string; label: string; required: string; actual: string; passed: boolean }
+export interface EngineCaps { container: boolean; vm: boolean; graph_console: boolean; serial_console: boolean; port_forward: boolean; os_list: string[] }
+export interface EngineReport {
+  kind: 'lxc' | 'kvm' | 'incus'; name: string; display: boolean; usable: boolean
+  installed: boolean; state: string; version: string; items: GateItem[]
+  reason: string; caps: EngineCaps; installed_count: number
+}
+export interface MaxSpec { cpu: number; mem_gb: number; disk_gb: number }
+export interface VirtGateCfg { cpu: number; mem_gb: number; disk_gb: number }
+export interface VirtCfg {
+  kvm: VirtGateCfg; lxc: VirtGateCfg; tier_cpu: number; tier_mem_gb: number
+  base_reserve_gb: number; overhead: Record<string, number>
+  storage_dir: string; image_remote: string
+}
+export interface CheckData {
+  host: HostInfo; max_instance: MaxSpec; max_tier: number; installed_count: number
+  installed: string[]; allocable_mem_gb: number; reserve_gb: number
+  engines: EngineReport[]; config: VirtCfg; running_vm_mem_gb: number
+}
+export interface InstItem {
+  id: number; engine: 'lxc' | 'kvm' | 'incus'; engine_name: string; type: 'container' | 'vm'
+  name: string; uuid: string; vcpu: number; memory_mb: number; disk_gb: number
+  status: string; ips: string[]; os: string; updated_at: string
+}
+export interface ImageItem {
+  id: number; kind: string; name: string; os: string; arch: string
+  size: number; sha256: string; source: string; created_at: string
+}
+export interface BuiltinImage { name: string; os: string; arch: string; url: string }
+export interface TaskItem {
+  id: string; action: string; target: string; status: 'running' | 'done' | 'error' | 'canceled'
+  step: string; progress: number; logs: string[]; err?: string; start_at: string
+}
+export interface ForwardItem { listen_port: number; target_port: number; protocol: string }
+export type VirtTab = 'instances' | 'images' | 'tasks'
+
+export const fmtSize = (bytes: number) => bytes >= 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)} GB` : `${(bytes / (1 << 20)).toFixed(0)} MB`
+export const fmtTime = (v?: string) => v ? String(v).replace('T', ' ').slice(0, 19) : ''
+export const statusTone = (s: string) => (s === 'running' ? 'ok' : s === 'stopped' ? 'neutral' : 'info') as 'ok' | 'neutral' | 'info'
+export const statusLabel = (s: string) => ({ running: '运行中', stopped: '已停止', paused: '已暂停', other: '其它', unknown: '未知' }[s] || s)
+
+// 创建向导的镜像别名（Incus simplestreams 常用云镜像）
+export const incusAliases = [
+  { value: 'debian/12/cloud', label: 'Debian 12（容器/VM）' },
+  { value: 'debian/13/cloud', label: 'Debian 13' },
+  { value: 'ubuntu/22.04/cloud', label: 'Ubuntu 22.04' },
+  { value: 'ubuntu/24.04/cloud', label: 'Ubuntu 24.04' }
+]
+export const lxcDists = [
+  { dist: 'debian', release: '12', label: 'Debian 12 (bookworm)' },
+  { dist: 'debian', release: '13', label: 'Debian 13 (trixie)' },
+  { dist: 'ubuntu', release: '22.04', label: 'Ubuntu 22.04 LTS' },
+  { dist: 'ubuntu', release: '24.04', label: 'Ubuntu 24.04 LTS' }
+]
+
+const emptyCreate = () => ({
+  engine: 'lxc' as 'lxc' | 'kvm' | 'incus',
+  name: '', vcpu: 1, memGB: 1, diskGB: 10,
+  dist: 'debian', release: '12',
+  type: 'container' as 'container' | 'vm', alias: 'debian/12/cloud',
+  mode: 'cloud' as 'cloud' | 'iso', image: '', user: 'debian', password: '',
+  bridge: '', macvtap: ''
+})
+const emptySettings = () => ({
+  kvm: { cpu: 8, mem_gb: 16, disk_gb: 200 },
+  lxc: { cpu: 8, mem_gb: 6, disk_gb: 100 },
+  tier_cpu: 8, tier_mem_gb: 16, base_reserve_gb: 4,
+  overhead: { kvm: 0.5, lxc: 0.25, incus: 1 } as Record<string, number>,
+  storage_dir: '', image_remote: 'https://images.linuxcontainers.org'
+})
+
+export function useVirtualizationModel() {
+  const [tab, setTab] = useState<VirtTab>('instances')
+  const [check, setCheck] = useState<CheckData | null>(null)
+  const [checkLoading, setCheckLoading] = useState(true)
+  const [insts, setInsts] = useState<InstItem[]>([])
+  const [instLoading, setInstLoading] = useState(true)
+  const [images, setImages] = useState<ImageItem[]>([])
+  const [builtinCloud, setBuiltinCloud] = useState<BuiltinImage[]>([])
+  const [tasks, setTasks] = useState<TaskItem[]>([])
+  const [busy, setBusy] = useState<string>('')
+  const [engineBusy, setEngineBusy] = useState<string>('')
+
+  // 创建向导
+  const [dlgCreate, setDlgCreate] = useState(false)
+  const [createForm, setCreateForm] = useState(emptyCreate)
+  const [creating, setCreating] = useState(false)
+  const [engineFilter, setEngineFilter] = useState('')
+
+  // 设置（门槛调整）
+  const [dlgSettings, setDlgSettings] = useState(false)
+  const [settings, setSettings] = useState(emptySettings)
+  const [savingCfg, setSavingCfg] = useState(false)
+  const [showAdvanced, setShowAdvanced] = useState(false)
+
+  // 镜像
+  const [dlgImage, setDlgImage] = useState(false)
+  const [imageUrl, setImageUrl] = useState('')
+  const [imageKind, setImageKind] = useState<'iso' | 'cloud'>('iso')
+  const [pulling, setPulling] = useState(false)
+
+  // 控制台
+  const [consoleInst, setConsoleInst] = useState<InstItem | null>(null)
+  const [consoleMode, setConsoleMode] = useState<'text' | 'vnc'>('text')
+
+  // 端口转发（Incus）
+  const [dlgForwards, setDlgForwards] = useState<InstItem | null>(null)
+  const [forwards, setForwards] = useState<ForwardItem[]>([])
+  const [fwdLoading, setFwdLoading] = useState(false)
+  const [fwdForm, setFwdForm] = useState({ listen_port: 0, target_port: 0, protocol: 'tcp' })
+
+  const role = useStore(authStore).role
+  const isAdmin = role === 'admin'
+  const canExecute = role === 'admin' || role === 'operator'
+
+
+  const loadCheck = useCallback(async () => {
+    try {
+      const data = await api.get('/virt/check') as unknown as CheckData
+      setCheck(data)
+    } catch { /* 拦截器已提示 */ } finally { setCheckLoading(false) }
+  }, [])
+
+  const loadInstances = useCallback(async () => {
+    setInstLoading(true)
+    try {
+      const list = await api.get('/virt/instances') as unknown as InstItem[]
+      setInsts(engineFilter ? list.filter((x) => x.engine === engineFilter) : list)
+    } catch { setInsts([]) } finally { setInstLoading(false) }
+  }, [engineFilter])
+
+  const loadImages = useCallback(async () => {
+    try {
+      const data = await api.get('/virt/images') as unknown as { items: ImageItem[]; builtin_cloud: BuiltinImage[] }
+      setImages(data?.items || [])
+      setBuiltinCloud(data?.builtin_cloud || [])
+    } catch { setImages([]) }
+  }, [])
+
+  const loadTasks = useCallback(async () => {
+    try { setTasks(await api.get('/virt/tasks') as unknown as TaskItem[]) } catch { /* 忽略 */ }
+  }, [])
+
+  const syncNow = useCallback(async () => {
+    setBusy('sync')
+    try { await api.post('/virt/sync'); void loadInstances() } finally { setBusy('') }
+  }, [loadInstances])
+
+  const install = useCallback(async (kind: string) => {
+    setEngineBusy(kind)
+    try {
+      await api.post(`/virt/engines/${kind}/install`, {}, { timeout: 60000 })
+      toast.success('安装已开始，请关注任务进度')
+      void loadCheck(); void loadTasks()
+    } finally { setEngineBusy('') }
+  }, [loadCheck, loadTasks])
+
+  const uninstall = useCallback(async (r: EngineReport) => {
+    try {
+      await confirmBox({
+        title: `卸载 ${r.name}`,
+        content: `确认卸载 ${r.name} 入口？（入口下还有实例时会被拒绝；软件包卸载后已装数据保留）`,
+        danger: true
+      })
+    } catch { return }
+    setEngineBusy(r.kind)
+    try {
+      await api.post(`/virt/engines/${r.kind}/uninstall`, {}, { timeout: 60000 })
+      toast.success('卸载已开始')
+      void loadCheck(); void loadTasks()
+    } finally { setEngineBusy('') }
+  }, [loadCheck, loadTasks])
+
+  const openCreate = () => { setCreateForm(emptyCreate()); setDlgCreate(true) }
+  const updateCreate = <K extends keyof ReturnType<typeof emptyCreate>>(key: K, value: ReturnType<typeof emptyCreate>[K]) =>
+    setCreateForm((f) => ({ ...f, [key]: value }))
+
+  const createInstance = useCallback(async () => {
+    const f = createForm
+    if (!f.name.trim()) return toast.warning('请填写实例名')
+    if (!/^[a-z0-9][a-z0-9-_.]{1,63}$/.test(f.name)) return toast.warning('实例名需为 2-64 位小写字母/数字，可含 -_.，以字母或数字开头')
+    if (!f.vcpu || !f.memGB || !f.diskGB) return toast.warning('请填写 CPU / 内存 / 磁盘')
+    if (f.engine === 'kvm' && !f.image.trim()) return toast.warning(f.mode === 'iso' ? '请选择 ISO 镜像' : '请选择云镜像')
+    if (f.engine === 'kvm' && f.mode === 'cloud' && !f.password.trim()) return toast.warning('请填写注入密码（cloud-init）')
+    setCreating(true)
+    try {
+      await api.post('/virt/instances', {
+        engine: f.engine, type: f.engine === 'kvm' ? 'vm' : f.type,
+        name: f.name, vcpu: f.vcpu, memory_mb: Math.round(f.memGB * 1024), disk_gb: f.diskGB,
+        dist: f.dist, release: f.release, image: f.image, mode: f.mode,
+        user: f.user, password: f.password, bridge: f.bridge, macvtap: f.macvtap
+      }, { timeout: 60000 })
+      toast.success('创建任务已开始（模板/镜像下载需数分钟），请关注任务进度')
+      setDlgCreate(false)
+      void loadTasks(); void loadInstances()
+    } finally { setCreating(false) }
+  }, [createForm, loadTasks, loadInstances])
+
+  const power = useCallback(async (row: InstItem, action: string) => {
+    setBusy(`p${row.id}`)
+    try {
+      const resp = await api.post(`/virt/instances/${row.id}/${action}`) as { warn?: string }
+      if (resp?.warn) toast.warning(resp.warn)
+      else toast.success({ start: '已启动', stop: '已停止', restart: '已重启', 'force-stop': '已强制停止' }[action] || '操作完成')
+      void loadInstances(); void loadCheck()
+    } finally { setBusy('') }
+  }, [loadInstances, loadCheck])
+
+  const removeInst = useCallback(async (row: InstItem) => {
+    // 两段确认（§8.3 不变量）：第一段确认删除，第二段确认「是否删磁盘」（默认不删）
+    try {
+      await confirmBox({
+        title: `删除实例「${row.name}」`,
+        content: `确认删除 ${row.engine_name} 实例「${row.name}」？该操作不可恢复。`,
+        danger: true
+      })
+    } catch { return }
+    let disks = false
+    try {
+      await confirmBox({
+        title: '是否同时删除磁盘？',
+        content: '点「确定」将连同磁盘数据一起删除（不可找回）；点「取消」仅删除实例本身、保留磁盘文件。',
+        danger: true,
+        okText: '删除实例和磁盘',
+        cancelText: '保留磁盘'
+      })
+      disks = true
+    } catch { /* 保留磁盘继续删除 */ }
+    setBusy(`d${row.id}`)
+    try {
+      await api.delete(`/virt/instances/${row.id}`, { params: disks ? { disks: 1 } : {} })
+      toast.success(disks ? '实例与磁盘已删除' : '实例已删除（磁盘数据保留）')
+      void loadInstances(); void loadCheck()
+    } finally { setBusy('') }
+  }, [loadInstances, loadCheck])
+
+  const resize = useCallback(async (row: InstItem, vcpu: number, memGB: number) => {
+    setBusy(`r${row.id}`)
+    try {
+      await api.post(`/virt/instances/${row.id}/resize`, { vcpu, memory_mb: Math.round(memGB * 1024) })
+      toast.success('规格已更新（重启实例后完全生效）')
+      void loadInstances()
+    } finally { setBusy('') }
+  }, [loadInstances])
+
+  // ---- 镜像 ----
+  const openImageDlg = () => { setImageUrl(''); setDlgImage(true) }
+  const pullImage = useCallback(async () => {
+    if (!/^https?:\/\//.test(imageUrl.trim())) return toast.warning('请填写 http(s):// 开头的镜像 URL')
+    setPulling(true)
+    try {
+      await api.post('/virt/images/url', { url: imageUrl.trim(), kind: imageKind })
+      toast.success('下载任务已开始（支持断点续传），请关注任务进度')
+      setDlgImage(false)
+      void loadImages(); void loadTasks()
+    } finally { setPulling(false) }
+  }, [imageUrl, imageKind, loadImages, loadTasks])
+
+  const uploadImage = useCallback(async (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('kind', imageKind)
+    setPulling(true)
+    try {
+      await api.post('/virt/images', fd, { timeout: 0, headers: { 'Content-Type': 'multipart/form-data' } })
+      toast.success('镜像已上传')
+      setDlgImage(false)
+      void loadImages()
+    } finally { setPulling(false) }
+  }, [imageKind, loadImages])
+
+  const deleteImage = useCallback(async (row: ImageItem) => {
+    try { await confirmBox({ title: '删除镜像', content: `确认删除镜像「${row.name}」？`, danger: true }) } catch { return }
+    await api.delete(`/virt/images/${row.id}`)
+    void loadImages()
+  }, [loadImages])
+
+  const downloadBuiltin = useCallback(async (img: BuiltinImage) => {
+    try {
+      await api.post('/virt/images/url', { url: img.url, kind: 'cloud', name: img.name })
+      toast.success('云镜像下载已开始（支持断点续传）')
+      void loadImages(); void loadTasks()
+    } catch { /* 拦截器已提示 */ }
+  }, [loadImages, loadTasks])
+
+  // ---- 任务 ----
+  const cancelTask = useCallback(async (id: string) => {
+    try { await api.post(`/virt/tasks/${id}/cancel`) } catch { /* 拦截器已提示 */ }
+    void loadTasks()
+  }, [loadTasks])
+
+  // ---- 设置 ----
+  const openSettings = () => {
+    if (check) setSettings({
+      kvm: { ...check.config.kvm }, lxc: { ...check.config.lxc },
+      tier_cpu: check.config.tier_cpu, tier_mem_gb: check.config.tier_mem_gb,
+      base_reserve_gb: check.config.base_reserve_gb, overhead: { ...check.config.overhead },
+      storage_dir: check.config.storage_dir, image_remote: check.config.image_remote
+    })
+    setShowAdvanced(false)
+    setDlgSettings(true)
+  }
+  const updateSettings = (patch: Partial<ReturnType<typeof emptySettings>>) => setSettings((s) => ({ ...s, ...patch }))
+  const saveSettings = useCallback(async () => {
+    setSavingCfg(true)
+    try {
+      await api.put('/virt/config', settings)
+      toast.success('配置已保存（已装入口与已有实例不受影响）')
+      setDlgSettings(false)
+      void loadCheck()
+    } finally { setSavingCfg(false) }
+  }, [settings, loadCheck])
+  const restoreDefault = useCallback(() => {
+    setSettings({ ...emptySettings(), storage_dir: settings.storage_dir })
+    toast.info('已恢复默认值，点击保存生效')
+  }, [settings.storage_dir])
+
+  // ---- 端口转发（仅 Incus） ----
+  const openForwards = useCallback(async (row: InstItem) => {
+    setDlgForwards(row); setFwdLoading(true); setFwdForm({ listen_port: 0, target_port: 0, protocol: 'tcp' })
+    try { setForwards(await api.get(`/virt/instances/${row.id}/forwards`) as unknown as ForwardItem[]) }
+    catch { setForwards([]) } finally { setFwdLoading(false) }
+  }, [])
+  const addForward = useCallback(async () => {
+    if (!dlgForwards) return
+    if (fwdForm.listen_port < 1024 || fwdForm.listen_port > 65535) return toast.warning('宿主机监听端口需在 1024-65535')
+    if (fwdForm.target_port < 1 || fwdForm.target_port > 65535) return toast.warning('实例目标端口需在 1-65535')
+    try {
+      await api.post(`/virt/instances/${dlgForwards.id}/forwards`, fwdForm)
+      toast.success('转发已添加（实例运行中即时生效）')
+      await openForwards(dlgForwards)
+    } catch { /* 拦截器已提示 */ }
+  }, [dlgForwards, fwdForm, openForwards])
+  const delForward = useCallback(async (row: InstItem, f: ForwardItem) => {
+    try {
+      await api.delete(`/virt/instances/${row.id}/forwards/${f.listen_port}`, { params: { protocol: f.protocol } })
+      await openForwards(row)
+    } catch { /* 拦截器已提示 */ }
+  }, [openForwards])
+
+  // ---- 控制台 ----
+  const openConsole = useCallback((row: InstItem, mode: 'text' | 'vnc' = 'text') => {
+    setConsoleMode(mode)
+    setConsoleInst(row)
+  }, [])
+  const closeConsole = useCallback(() => setConsoleInst(null), [])
+
+  // 初始化加载 + 轮询（任务 running 时 2s 轮询任务与实例；实例与检测 15s 轮询）。
+  // 初始化套 setTimeout(0)：与 Dns 页同款，避免 effect 同步 setState 的级联渲染。
+  useEffect(() => {
+    const init = window.setTimeout(() => {
+      void loadCheck(); void loadInstances(); void loadImages(); void loadTasks()
+    }, 0)
+    const t1 = window.setInterval(() => {
+      void loadTasks()
+      const hasRunning = tasks.some((x) => x.status === 'running')
+      if (hasRunning) void loadInstances()
+    }, 2000)
+    const t2 = window.setInterval(() => { void loadInstances(); void loadCheck() }, 15000)
+    return () => { window.clearTimeout(init); window.clearInterval(t1); window.clearInterval(t2) }
+  }, [loadCheck, loadInstances, loadImages, loadTasks, tasks])
+
+  const activeTasks = tasks.filter((x) => x.status === 'running')
+  const usableEngines = (check?.engines || []).filter((e) => e.display)
+
+  return {
+    tab, setTab, check, checkLoading, insts, instLoading, images, builtinCloud, tasks, activeTasks, busy, engineBusy,
+    isAdmin, canExecute, engineFilter, setEngineFilter,
+    loadCheck, loadInstances, loadImages, syncNow,
+    install, uninstall,
+    dlgCreate, setDlgCreate, createForm, updateCreate, openCreate, creating, createInstance,
+    usableEngines,
+    dlgSettings, setDlgSettings, settings, updateSettings, openSettings, saveSettings, savingCfg, restoreDefault, showAdvanced, setShowAdvanced,
+    dlgImage, setDlgImage, openImageDlg, imageUrl, setImageUrl, imageKind, setImageKind, pulling, pullImage, uploadImage, deleteImage, downloadBuiltin,
+    cancelTask,
+    dlgForwards, setDlgForwards, forwards, fwdLoading, fwdForm, setFwdForm, openForwards, addForward, delForward,
+    consoleInst, consoleMode, openConsole, closeConsole,
+    power, removeInst, resize
+  }
+}

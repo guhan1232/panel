@@ -25,6 +25,7 @@ export const PAGE_META: Record<string, PageMeta> = {
   '/softstore': { title: '软件商店', group: '站点与服务', desc: '浏览软件模板、安装多版本运行时，并在统一工作区管理已部署实例与下载来源。' },
   '/mcserver': { title: 'MC开服', group: '站点与服务', desc: 'Minecraft 开服器：镜像源一键下载服务端核心、自动 Java 环境、进程守护与 Web 控制台，联动防火墙、计划任务、文件与隧道。' },
   '/dockerstore': { title: 'Docker 容器管理', group: '站点与服务', desc: '统一管理容器模板、运行状态、镜像、网络、存储卷和 Compose 编排。' },
+  '/virtualization': { title: '虚拟机与容器', group: '虚拟化', desc: 'LXC 容器、KVM 虚拟机与 Incus 三入口：环境检测、实例创建与管理、镜像、控制台。' },
   '/audit': { title: '审计日志', group: '面板', desc: '全局写操作与登录事件留痕，支持方法 / 路径 / 用户筛选与 CSV 导出。' },
   '/notify': { title: '通知与存储', group: '面板', desc: 'SMTP、IM Webhook 与 S3 兼容对象存储配置。' },
   '/users': { title: '用户管理', group: '面板', desc: '三角色 RBAC、禁用与密码重置，含防自锁保护。', admin: true },

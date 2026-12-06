@@ -11,6 +11,8 @@ const dictionaries: Record<string, Record<string, string>> = {
     '软件商店': 'Software Store',
     'MC开服': 'MC Servers',
     'Docker 容器管理': 'Docker',
+    '虚拟化': 'Virtualization',
+    '虚拟机与容器': 'VMs & Containers',
     '终端': 'Terminal',
     '计划任务': 'Cron Jobs',
     '告警策略': 'Alerts',
