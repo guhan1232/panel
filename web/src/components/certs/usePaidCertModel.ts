@@ -25,7 +25,8 @@ export interface PaidOrder {
 export interface PaidProduct { id: number; [key: string]: any }
 export interface DNSRecord { host: string; value: string }
 export interface XinSSLCfgInfo { has_key?: boolean; api_key_masked?: string; base_url?: string; default_base_url?: string }
-export interface InviteStatus { eligible: boolean; code?: string; code_formatted?: string; redeemed_at?: string; already?: boolean }
+export interface InviteStatus { eligible: boolean; code?: string; code_formatted?: string; redeemed_at?: string; already?: boolean; expired?: boolean; valid_days?: number; expires_at?: string | null; expires_in_days?: number }
+
 export interface PriceRow { product_id: number; official_price?: string; sale_price?: string; product_name?: string; brand?: string; audit_type?: string; currency?: string; synced_at?: string }
 export interface PricingInfo { list?: PriceRow[]; markup?: number; currency?: string; synced_at?: string }
 export interface QuoteResult { quote?: any; official_amount?: string; sale_amount?: string; markup?: number; currency?: string }
@@ -239,7 +240,7 @@ export function usePaidCertModel(onImported?: () => void) {
   }
   const loadOrders = async () => {
     setLoading(true)
-    try { setOrders(await api.get('/paidcert/orders') as PaidOrder[]) } finally { setLoading(false) }
+    try { setOrders((await api.get('/paidcert/orders') as PaidOrder[]) || []) } finally { setLoading(false) }
   }
   const loadInviteStatus = async () => {
     try { setInviteStatus(await api.get('/paidcert/invite/status') as InviteStatus) } catch { setInviteStatus(null) }
@@ -266,18 +267,20 @@ export function usePaidCertModel(onImported?: () => void) {
     setRedeeming(true)
     try {
       const result = await api.post('/paidcert/invite/redeem', { code }) as InviteStatus
-      toast.success(result.already ? '您已具备购买资格，无需重复兑换' : '邀请码兑换成功，已获得付费证书购买资格')
+      const windowTip = result.expires_in_days ? `签发资格已激活，${result.expires_in_days} 天内有效` : '签发资格已激活（长期有效）'
+      toast.success(result.already ? '您已具备有效签发资格，无需重复验证' : `兑换码验证成功：${windowTip}`)
       setInviteStatus({ eligible: true, code: result.code, code_formatted: result.code_formatted, redeemed_at: result.redeemed_at })
       setInviteInput('')
       setInviteDlg(false)
     } finally { setRedeeming(false) }
   }
+
   // ---- 官方价格同步（admin）----
   const syncPricing = async () => {
     setSyncingPricing(true)
     try {
       const result = await api.post('/paidcert/pricing/sync') as { synced?: number; synced_at?: string }
-      toast.success(`官方价格已同步（${result.synced ?? 0} 个产品），售价已按官方价 + ${PRICE_MARKUP} 元刷新`)
+      toast.success(`官方价格已同步（${result.synced ?? 0} 个产品），售价已同步刷新`)
       setPricingSyncedAt(result.synced_at || '')
       void loadPricing()
     } finally { setSyncingPricing(false) }
@@ -370,17 +373,17 @@ export function usePaidCertModel(onImported?: () => void) {
     setTab(value)
     if (value === 'catalog' && !products.length && !loadingProducts) void loadProducts()
   }
-  // 询价结果摘要：优先展示「售价 = 官方价 + 服务费」的对比口径
+  // 询价结果摘要：只展示售价，不向用户露出加价规则（内部口径见 PRICE_MARKUP 注释）
   const summarizeQuote = (row: PaidProduct, data: QuoteResult) => {
     const base = `${row.name || row.id} · ${orderForm.months} 个月`
-    if (data?.sale_amount) return `${base} 售价 ¥${data.sale_amount}（官方价 ¥${data.official_amount || '?'} + 服务费 ¥${data.markup ?? PRICE_MARKUP}）`
+    if (data?.sale_amount) return `${base} 售价 ¥${data.sale_amount}`
     if (data?.quote != null) {
       const quote = data.quote
       if (typeof quote === 'object' && !Array.isArray(quote)) {
         for (const key of ['amount', 'total', 'price', 'total_price', 'pay']) {
           if (quote[key] != null && typeof quote[key] !== 'object') {
             const sale = salePriceOf(quote[key])
-            return `${base} 售价 ¥${sale || quote[key]}（官方价 ${quote[key]} + 服务费 ¥${PRICE_MARKUP}）`
+            return `${base} 售价 ¥${sale || quote[key]}`
           }
         }
       }
@@ -505,8 +508,9 @@ export function usePaidCertModel(onImported?: () => void) {
     prodFilter, changeProdFilter, prodBrand, setProdBrand, brandOptions, prodKeyword, setProdKeyword, products, filteredProducts, loadingProducts, loadProducts,
     quoteText, orderDlg, setOrderDlg, submitting, quoting, curProd, curProdName, curAuditType, orderForm, updateOrderForm, setDomainsInput, extra, setExtra,
     quoteProduct, startOrder, doQuote, submitOrder,
-    // 邀请码（购买资格）
+    // 邀请码（签发资格）
     inviteStatus, inviteDlg, setInviteDlg, inviteInput, updateInviteInput, redeeming, openInvite, redeemInvite, loadInviteStatus,
+
     // 官方价格与售价
     pricing, priceMap, pricingSyncedAt, loadingPricing, syncingPricing, loadPricing, syncPricing, officialPriceFor, salePriceFor,
     cfgDlg, setCfgDlg, cfgInfo, cfg, updateCfg, savingCfg, openConfig, saveConfig,

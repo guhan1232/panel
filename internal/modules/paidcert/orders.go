@@ -73,7 +73,11 @@ func (m *Module) createOrder(c *gin.Context) {
 	}
 	uid := c.GetUint("uid")
 	if !m.purchaseEligible(uid) {
-		core.Err(c, 4030, "尚未兑换邀请码：请先在「付费证书」面板兑换有效邀请码，获得购买资格后再下单")
+		if m.hasAnyRedemption(uid) {
+			core.Err(c, 4030, "签发资格已过期：每个兑换码验证后 7 天内有效，请验证新的兑换码后再下单")
+		} else {
+			core.Err(c, 4030, "尚未验证兑换码：请先在「付费证书」面板验证有效兑换码（一码一次，激活 7 天签发资格）")
+		}
 		return
 	}
 	extra := req.Extra

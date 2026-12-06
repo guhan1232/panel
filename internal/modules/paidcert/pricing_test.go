@@ -243,6 +243,99 @@ func TestInviteRedeemAndPurchaseGate(t *testing.T) {
 	}
 }
 
+// TestInviteSingleUseAndWindow 一次性兑换码（max_uses=1）+ 7 天签发窗口：
+// 兑换激活 7 天资格 → 过期失效（eligible=false + expired 标记 + 下单 4030）→
+// 同码同用户不可重复兑换 → 新码恢复资格 → 跨用户受一次性限制。
+func TestInviteSingleUseAndWindow(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	uidA, uidB := uint(21), uint(22)
+	m, db := newTestModule(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected upstream request: %s %s", r.Method, r.URL)
+	})
+	rA := gin.New()
+	rA.Use(authAs(uidA))
+	m.Register(rA)
+	rB := gin.New()
+	rB.Use(authAs(uidB))
+	m.Register(rB)
+
+	orderPayload := map[string]any{
+		"product_id": 1, "product_name": "DV", "audit_type": "DV",
+		"domains": []string{"example.com"}, "validate": "dns", "months": 12,
+	}
+
+	// 1. 兑换一次性码 A（ValidDays=7）→ 激活约 7 天窗口
+	codeA := randomInviteCode()
+	if err := db.Create(&InviteCode{Code: codeA, MaxUses: 1, ValidDays: 7}).Error; err != nil {
+		t.Fatal(err)
+	}
+	resp := ginJSON(t, rA, "POST", "/paidcert/invite/redeem", map[string]any{"code": codeA})
+	if resp["code"] != float64(0) {
+		t.Fatalf("redeem A failed: %v", resp)
+	}
+	data := resp["data"].(map[string]any)
+	if data["expires_in_days"] != float64(7) {
+		t.Fatalf("expires_in_days = %v, want 7", data["expires_in_days"])
+	}
+	var rec InviteRedemption
+	if err := db.Where("user_id = ?", uidA).First(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rec.ExpiresAt == nil {
+		t.Fatal("expires_at should be set for valid_days=7")
+	}
+	if remain := time.Until(*rec.ExpiresAt); remain < 6*24*time.Hour || remain > 7*24*time.Hour+time.Minute {
+		t.Fatalf("window = %v, want ~7d", remain)
+	}
+
+	// 2. 窗口内资格有效
+	resp = ginJSON(t, rA, "GET", "/paidcert/invite/status", nil)
+	if resp["data"].(map[string]any)["eligible"] != true {
+		t.Fatalf("expected eligible in window, got %v", resp)
+	}
+
+	// 3. 窗口过期：eligible=false + expired 标记，下单被 4030 拦截
+	past := time.Now().Add(-time.Hour)
+	if err := db.Model(&InviteRedemption{}).Where("id = ?", rec.ID).Update("expires_at", past).Error; err != nil {
+		t.Fatal(err)
+	}
+	resp = ginJSON(t, rA, "GET", "/paidcert/invite/status", nil)
+	st := resp["data"].(map[string]any)
+	if st["eligible"] != false || st["expired"] != true {
+		t.Fatalf("status after expiry: %v", st)
+	}
+	resp = ginJSON(t, rA, "POST", "/paidcert/orders", orderPayload)
+	if resp["code"] != float64(4030) {
+		t.Fatalf("expected 4030 after expiry, got %v", resp)
+	}
+
+	// 4. 同一码同一用户（即便过期后）再次兑换 → 拒绝（一码一用户一次）
+	resp = ginJSON(t, rA, "POST", "/paidcert/invite/redeem", map[string]any{"code": codeA})
+	if resp["code"] == float64(0) {
+		t.Fatalf("same user re-redeem same code should fail: %v", resp)
+	}
+
+	// 5. 兑换新码 B → 资格恢复（新窗口）
+	codeB := randomInviteCode()
+	if err := db.Create(&InviteCode{Code: codeB, MaxUses: 1, ValidDays: 7}).Error; err != nil {
+		t.Fatal(err)
+	}
+	resp = ginJSON(t, rA, "POST", "/paidcert/invite/redeem", map[string]any{"code": codeB})
+	if resp["code"] != float64(0) {
+		t.Fatalf("redeem B failed: %v", resp)
+	}
+	resp = ginJSON(t, rA, "GET", "/paidcert/invite/status", nil)
+	if resp["data"].(map[string]any)["eligible"] != true {
+		t.Fatalf("expected eligible after new code, got %v", resp)
+	}
+
+	// 6. 码 A 名额已被 uidA 消耗（max_uses=1）→ 其他用户兑换被拒（一次性）
+	resp = ginJSON(t, rB, "POST", "/paidcert/invite/redeem", map[string]any{"code": codeA})
+	if resp["code"] != float64(400) {
+		t.Fatalf("second user redeem used code should 400: %v", resp)
+	}
+}
+
 func TestInviteRedeemRejects(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var uid uint = 9

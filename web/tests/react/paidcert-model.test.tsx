@@ -135,15 +135,15 @@ describe('官方价格表与售价展示', () => {
     expect(feedbackMock.toast.success).toHaveBeenCalled()
   })
 
-  it('询价结果按「售价 = 官方价 + 服务费」口径摘要', async () => {
+  it('询价结果摘要只展示售价，不露出服务费加价规则', async () => {
     const { result } = renderHook(() => usePaidCertModel())
     await flush()
     act(() => { result.current.startOrder(product(1, '30')) })
     act(() => { result.current.setDomainsInput('example.com') })
     apiMock.post.mockResolvedValue({ quote: { amount: '30' }, official_amount: '30', sale_amount: '40', markup: PRICE_MARKUP })
     await act(async () => { await result.current.doQuote() })
-    expect(result.current.quoteText).toContain('¥40')
-    expect(result.current.quoteText).toContain('官方价 ¥30')
-    expect(result.current.quoteText).toContain('服务费 ¥10')
+    expect(result.current.quoteText).toContain('售价 ¥40')
+    expect(result.current.quoteText).not.toContain('服务费')
+    expect(result.current.quoteText).not.toContain('官方价')
   })
 })

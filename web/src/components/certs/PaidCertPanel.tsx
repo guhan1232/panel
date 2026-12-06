@@ -2,7 +2,7 @@ import { Ban, CheckCircle2, Copy, CreditCard, Download, RefreshCw, Search, Setti
 import { useStore } from '../../app/stores/react'
 import { authStore } from '../../app/stores/auth'
 import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, EmptyState, FormField, Input, Panel, PasswordInput, RadioGroup, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../kit'
-import { PRICE_MARKUP, fmtSyncedAt, isFinal, isIssuedStatus, orderStage, parseDomains, statusLabel, statusTone, usePaidCertModel, validateLabel, type DNSRecord, type OrderFilter, type PaidOrder, type PaidProduct } from './usePaidCertModel'
+import { fmtSyncedAt, isFinal, isIssuedStatus, orderStage, parseDomains, statusLabel, statusTone, usePaidCertModel, validateLabel, type DNSRecord, type OrderFilter, type PaidOrder, type PaidProduct } from './usePaidCertModel'
 
 const STEP_LABELS = ['提交订单', '域名验证', 'CA 签发', '导入托管']
 
@@ -42,7 +42,7 @@ function PriceCompare({ sale, official }: { sale: string; official: string }) {
         <span className="text-xs text-muted">面板售价</span>
         {official ? <span className="text-xs text-muted line-through">官方 ¥{official}</span> : null}
       </div>
-      {official ? <p className="text-[11px] text-muted">官方参考价 ¥{official} + 服务费 ¥{PRICE_MARKUP}，以下单询价为准</p> : null}
+      {official ? <p className="text-[11px] text-muted">官方参考价 ¥{official}，以下单询价为准</p> : null}
     </div>
   )
 }
@@ -145,13 +145,14 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
   return (
     <Panel
       title="付费证书"
-      description="购买商业 SSL 证书（DV / OV / EV）：官方价同步作参考基准，售价 = 官方价 + 服务费 10 元；兑换邀请码后即可下单，签发后自动导入证书库"
+      description="购买商业 SSL 证书（DV / OV / EV）：官方价同步作参考基准；验证兑换码后即可下单签发，签发后自动导入证书库"
       icon={CreditCard}
       flush
       actions={<div className="flex flex-wrap items-center gap-2">
         {model.balanceText ? <StatusPill label={`余额 ${model.balanceText}`} tone="info" /> : null}
-        {model.inviteStatus ? <StatusPill label={eligible ? '已获购买资格' : '未兑换邀请码'} tone={eligible ? 'ok' : 'warn'} /> : null}
-        <Button size="sm" icon={Ticket} onClick={model.openInvite} title="兑换邀请码">邀请码</Button>
+        {model.inviteStatus ? <StatusPill label={eligible ? (model.inviteStatus.expires_in_days ? `签发资格 · 剩余 ${model.inviteStatus.expires_in_days} 天` : '签发资格 · 长期有效') : model.inviteStatus.expired ? '签发资格已过期' : '未验证兑换码'} tone={eligible ? 'ok' : 'warn'} /> : null}
+
+        <Button size="sm" icon={Ticket} onClick={model.openInvite} title="验证兑换码">兑换码</Button>
         <Button size="sm" icon={Settings2} onClick={() => void model.openConfig()} title="XinSSL 账户设置">账户</Button>
         <Button size="sm" type="primary" onClick={() => model.switchTab('catalog')}>申请付费证书</Button>
         <Button size="sm" icon={RefreshCw} onClick={() => { void model.loadOrders(); void model.loadBalance(); void model.loadInviteStatus(); void model.loadPricing() }}>刷新</Button>
@@ -159,9 +160,9 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
     >
       {model.inviteStatus && !eligible ? (
         <div className="border-b border-separator">
-          <Alert tone="warn" title="购买前请先兑换邀请码">
-            本站付费 SSL 证书需先兑换有效邀请码获得购买资格。售价 = 官方价 + 服务费 ¥{PRICE_MARKUP}。
-            <Button size="sm" type="primary" className="ml-2" icon={Ticket} onClick={model.openInvite}>立即兑换</Button>
+          <Alert tone="warn" title="签发前请先验证兑换码">
+            本站付费 SSL 证书需先验证有效兑换码获得签发资格（一码一次，激活 7 天窗口）。
+            <Button size="sm" type="primary" className="ml-2" icon={Ticket} onClick={model.openInvite}>立即验证</Button>
           </Alert>
         </div>
       ) : null}
@@ -250,7 +251,7 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
         {eligible || !model.inviteStatus ? (
           <Button type="primary" loading={model.submitting} disabled={model.quoting} onClick={() => void model.submitOrder()}>提交订单（扣余额）</Button>
         ) : (
-          <Button type="primary" icon={Ticket} onClick={model.openInvite}>先兑换邀请码</Button>
+          <Button type="primary" icon={Ticket} onClick={model.openInvite}>先验证兑换码</Button>
         )}
       </>}>
         <Panel title="产品与价格" dense>
@@ -267,7 +268,7 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
               <span className="font-mono text-xl font-semibold text-foreground">¥{curProdSale}</span>
               <span className="text-xs text-muted">面板售价</span>
               {curProdOfficial ? <span className="text-xs text-muted line-through">官方价 ¥{curProdOfficial}</span> : null}
-              {curProdOfficial ? <span className="text-xs text-muted">（官方价 + 服务费 ¥{PRICE_MARKUP}，最终以下单询价为准）</span> : null}
+              {curProdOfficial ? <span className="text-xs text-muted">（最终以下单询价为准）</span> : null}
             </> : <span className="text-xs text-muted">价格以下单询价为准</span>}
           </div>
         </Panel>
@@ -290,7 +291,7 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
           </Panel>
         ) : <Alert tone="neutral" title="DV 证书">DV 证书仅需完成域名控制权验证，无需企业信息。</Alert>}
         {model.quoteText ? <Alert tone="info" title="询价结果">{model.quoteText}</Alert> : null}
-        {!eligible && model.inviteStatus ? <Alert tone="warn" title="需要购买资格">尚未兑换邀请码：兑换有效邀请码后即可提交订单。</Alert> : null}
+        {!eligible && model.inviteStatus ? <Alert tone="warn" title="需要签发资格">尚未验证兑换码：验证有效兑换码（一码一次，激活 7 天窗口）后即可提交订单。</Alert> : null}
       </Drawer>
 
       <Drawer open={model.chalDlg} title={`验证详情 · ${model.chalRow?.order_id || ''}`} width={860} busy={model.chalLoading || model.verifying || model.syncing} onOpenChange={model.closeChallenge} footer={model.chalRow ? <>
@@ -337,15 +338,16 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
         </> : null}
       </Drawer>
 
-      <Dialog open={model.inviteDlg} title="兑换邀请码" width={480} confirmLoading={model.redeeming} okText="兑换" onOpenChange={model.setInviteDlg} onOk={() => void model.redeemInvite()}>
-        <Alert tone="neutral" title="购买资格">
-          购买付费 SSL 证书前需兑换一个有效邀请码；兑换成功即永久获得购买资格，无需重复兑换。
-          {model.inviteStatus?.code_formatted ? <>你当前使用的邀请码：<b className="font-mono">{model.inviteStatus.code_formatted}</b></> : null}
+      <Dialog open={model.inviteDlg} title="验证兑换码" width={480} confirmLoading={model.redeeming} okText="验证" onOpenChange={model.setInviteDlg} onOk={() => void model.redeemInvite()}>
+        <Alert tone="neutral" title="签发资格">
+          签发付费 SSL 证书前需验证一个有效兑换码；每个兑换码仅可使用一次，验证成功即激活 7 天签发资格，到期后可验证新码开启新窗口。
+          {model.inviteStatus?.code_formatted ? <>你当前使用的兑换码：<b className="font-mono">{model.inviteStatus.code_formatted}</b>{model.inviteStatus.expires_at ? <>（{new Date(model.inviteStatus.expires_at).toLocaleString()} 到期）</> : null}</> : null}
         </Alert>
-        <FormField label="邀请码" help="格式如 XXXX-XXXX-XXXX-XXXX（大小写与连字符可省略）">
-          <Input value={model.inviteInput} onChange={model.updateInviteInput} className="font-mono text-sm uppercase" placeholder="XXXX-XXXX-XXXX-XXXX" aria-label="邀请码" />
+        <FormField label="兑换码" help="格式如 XXXX-XXXX-XXXX-XXXX（大小写与连字符可省略）">
+          <Input value={model.inviteInput} onChange={model.updateInviteInput} className="font-mono text-sm uppercase" placeholder="XXXX-XXXX-XXXX-XXXX" aria-label="兑换码" />
         </FormField>
       </Dialog>
+
 
       <Dialog open={model.cfgDlg} title="XinSSL 账户设置" width={560} confirmLoading={model.savingCfg} okText="保存并校验" onOpenChange={model.setCfgDlg} onOk={() => void model.saveConfig()}>
         <Alert tone="neutral" title="账户密钥">
