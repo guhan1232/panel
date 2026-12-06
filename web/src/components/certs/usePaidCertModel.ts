@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import api from '../../api'
 import { confirmBox, toast } from '../../feedback'
 
+export const PRICE_MARKUP = 10 // 服务费（元）：售价 = 官方价 + 10（与后端 pricing.go 口径一致）
+
 export interface PaidOrder {
   id: number
   order_id: string
@@ -14,6 +16,8 @@ export interface PaidOrder {
   validate: string
   status: string
   amount?: string
+  sale_amount?: string
+  invite_code?: string
   cert_dir?: string
   created_at?: string
   updated_at?: string
@@ -21,6 +25,10 @@ export interface PaidOrder {
 export interface PaidProduct { id: number; [key: string]: any }
 export interface DNSRecord { host: string; value: string }
 export interface XinSSLCfgInfo { has_key?: boolean; api_key_masked?: string; base_url?: string; default_base_url?: string }
+export interface InviteStatus { eligible: boolean; code?: string; code_formatted?: string; redeemed_at?: string; already?: boolean }
+export interface PriceRow { product_id: number; official_price?: string; sale_price?: string; product_name?: string; brand?: string; audit_type?: string; currency?: string; synced_at?: string }
+export interface PricingInfo { list?: PriceRow[]; markup?: number; currency?: string; synced_at?: string }
+export interface QuoteResult { quote?: any; official_amount?: string; sale_amount?: string; markup?: number; currency?: string }
 type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'neutral'
 
 export function parseDomains(row: { domains?: string }): string[] {
@@ -117,6 +125,25 @@ export function matchOrderFilter(row: PaidOrder, filter: OrderFilter): boolean {
   return isDeadStatus(row.status)
 }
 
+// ---- 价格体系 ----
+
+function trimNum(n: number): string {
+  return String(parseFloat(n.toFixed(2)))
+}
+/** 售价 = 官方价 + 服务费 PRICE_MARKUP；无法解析时返回空串。 */
+export function salePriceOf(official: string | number | null | undefined, markup: number = PRICE_MARKUP): string {
+  const n = typeof official === 'number' ? official : parseFloat(String(official ?? '').trim())
+  if (!isFinite(n) || n < 0) return ''
+  return trimNum(n + markup)
+}
+/** 同步时间展示（RFC3339 → 本地可读，空值显示「从未同步」）。 */
+export function fmtSyncedAt(value: string): string {
+  if (!value) return '从未同步'
+  const date = new Date(value)
+  if (isNaN(date.getTime())) return '从未同步'
+  return `同步于 ${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
 export function usePaidCertModel(onImported?: () => void) {
   const [balanceText, setBalanceText] = useState('')
   const [orders, setOrders] = useState<PaidOrder[]>([])
@@ -175,9 +202,37 @@ export function usePaidCertModel(onImported?: () => void) {
   const [dnsRecords, setDNSRecords] = useState<DNSRecord[]>([])
   const challengeRequest = useRef(0)
 
+  // ---- 邀请码（购买资格）与官方价格 ----
+  const [inviteStatus, setInviteStatus] = useState<InviteStatus | null>(null)
+  const [inviteDlg, setInviteDlg] = useState(false)
+  const [inviteInput, setInviteInput] = useState('')
+  const [redeeming, setRedeeming] = useState(false)
+  const [pricing, setPricing] = useState<PriceRow[]>([])
+  const [pricingSyncedAt, setPricingSyncedAt] = useState('')
+  const [loadingPricing, setLoadingPricing] = useState(false)
+  const [syncingPricing, setSyncingPricing] = useState(false)
+  const priceMap = useMemo(() => {
+    const map = new Map<number, PriceRow>()
+    for (const row of pricing) map.set(row.product_id, row)
+    return map
+  }, [pricing])
+
   const curProdName = curProd ? productField(curProd, 'name') || `#${curProd.id}` : ''
   const curAuditType = (productField(curProd || {}, 'audit_type') || 'DV').toUpperCase()
   const parseInput = (value: string) => value.split(/[,;\n\s]+/).map((item) => item.trim()).filter(Boolean)
+
+  // 官方价：本地价格表优先，回退上游产品价字段
+  const officialPriceFor = (row: PaidProduct): string => {
+    const local = priceMap.get(row.id)
+    if (local?.official_price) return local.official_price
+    return productField(row, 'price')
+  }
+  // 售价 = 官方价 + 服务费 10 元（价格表优先；前端兜底计算与后端口径一致）
+  const salePriceFor = (row: PaidProduct): string => {
+    const local = priceMap.get(row.id)
+    if (local?.sale_price) return local.sale_price
+    return salePriceOf(officialPriceFor(row))
+  }
 
   const loadBalance = async () => {
     try { setBalanceText(extractBalance(await api.get('/paidcert/balance'))) } catch { setBalanceText('') }
@@ -186,10 +241,47 @@ export function usePaidCertModel(onImported?: () => void) {
     setLoading(true)
     try { setOrders(await api.get('/paidcert/orders') as PaidOrder[]) } finally { setLoading(false) }
   }
+  const loadInviteStatus = async () => {
+    try { setInviteStatus(await api.get('/paidcert/invite/status') as InviteStatus) } catch { setInviteStatus(null) }
+  }
+  const loadPricing = async () => {
+    setLoadingPricing(true)
+    try {
+      const info = await api.get('/paidcert/pricing') as PricingInfo
+      setPricing(info?.list || [])
+      setPricingSyncedAt(info?.synced_at || '')
+    } catch { setPricing([]) } finally { setLoadingPricing(false) }
+  }
   useEffect(() => {
-    const timer = window.setTimeout(() => { void loadOrders(); void loadBalance() }, 0)
+    const timer = window.setTimeout(() => { void loadOrders(); void loadBalance(); void loadInviteStatus(); void loadPricing() }, 0)
     return () => window.clearTimeout(timer)
   }, [])
+
+  // ---- 邀请码兑换 ----
+  const openInvite = () => { setInviteInput(''); setInviteDlg(true) }
+  const updateInviteInput = (value: string) => setInviteInput(value)
+  const redeemInvite = async () => {
+    const code = inviteInput.trim()
+    if (!code) return toast.warning('请填写邀请码')
+    setRedeeming(true)
+    try {
+      const result = await api.post('/paidcert/invite/redeem', { code }) as InviteStatus
+      toast.success(result.already ? '您已具备购买资格，无需重复兑换' : '邀请码兑换成功，已获得付费证书购买资格')
+      setInviteStatus({ eligible: true, code: result.code, code_formatted: result.code_formatted, redeemed_at: result.redeemed_at })
+      setInviteInput('')
+      setInviteDlg(false)
+    } finally { setRedeeming(false) }
+  }
+  // ---- 官方价格同步（admin）----
+  const syncPricing = async () => {
+    setSyncingPricing(true)
+    try {
+      const result = await api.post('/paidcert/pricing/sync') as { synced?: number; synced_at?: string }
+      toast.success(`官方价格已同步（${result.synced ?? 0} 个产品），售价已按官方价 + ${PRICE_MARKUP} 元刷新`)
+      setPricingSyncedAt(result.synced_at || '')
+      void loadPricing()
+    } finally { setSyncingPricing(false) }
+  }
 
   const updateOrder = (id: number, patch: Partial<PaidOrder>) => {
     setOrders((current) => current.map((order) => order.id === id ? { ...order, ...patch } : order))
@@ -278,18 +370,28 @@ export function usePaidCertModel(onImported?: () => void) {
     setTab(value)
     if (value === 'catalog' && !products.length && !loadingProducts) void loadProducts()
   }
-  const summarizeQuote = (row: PaidProduct, data: any) => {
+  // 询价结果摘要：优先展示「售价 = 官方价 + 服务费」的对比口径
+  const summarizeQuote = (row: PaidProduct, data: QuoteResult) => {
     const base = `${row.name || row.id} · ${orderForm.months} 个月`
-    if (data == null) return base
-    if (typeof data === 'object' && !Array.isArray(data)) {
-      for (const key of ['amount', 'total', 'price', 'total_price', 'pay']) if (data[key] != null && typeof data[key] !== 'object') return `${base} = ${data[key]}${data.currency ? ' ' + data.currency : ''}`
+    if (data?.sale_amount) return `${base} 售价 ¥${data.sale_amount}（官方价 ¥${data.official_amount || '?'} + 服务费 ¥${data.markup ?? PRICE_MARKUP}）`
+    if (data?.quote != null) {
+      const quote = data.quote
+      if (typeof quote === 'object' && !Array.isArray(quote)) {
+        for (const key of ['amount', 'total', 'price', 'total_price', 'pay']) {
+          if (quote[key] != null && typeof quote[key] !== 'object') {
+            const sale = salePriceOf(quote[key])
+            return `${base} 售价 ¥${sale || quote[key]}（官方价 ${quote[key]} + 服务费 ¥${PRICE_MARKUP}）`
+          }
+        }
+      }
+      return `${base} → ${JSON.stringify(quote)}`
     }
-    return `${base} → ${JSON.stringify(data)}`
+    return base
   }
   const quoteProduct = async (row: PaidProduct) => {
     const domains = parseInput(orderForm.domains)
     if (!domains.length) { toast.warning('请先在申请抽屉填写域名，或直接点「申请」'); startOrder(row); return }
-    setQuoteText(summarizeQuote(row, await api.post('/paidcert/quote', { product_id: row.id, domains, months: Number(orderForm.months) })))
+    setQuoteText(summarizeQuote(row, await api.post('/paidcert/quote', { product_id: row.id, domains, months: Number(orderForm.months) }) as QuoteResult))
   }
   const startOrder = (row: PaidProduct) => { setCurProd(row); setQuoteText(''); setOrderDlg(true) }
   const updateOrderForm = <K extends keyof typeof orderForm>(key: K, value: typeof orderForm[K]) => setOrderForm((current) => ({ ...current, [key]: value }))
@@ -304,9 +406,15 @@ export function usePaidCertModel(onImported?: () => void) {
     const domains = parseInput(orderForm.domains)
     if (!domains.length) return toast.warning('请填写域名')
     setQuoting(true)
-    try { setQuoteText(summarizeQuote(curProd, await api.post('/paidcert/quote', { product_id: curProd.id, domains, months: Number(orderForm.months) }))) } finally { setQuoting(false) }
+    try { setQuoteText(summarizeQuote(curProd, await api.post('/paidcert/quote', { product_id: curProd.id, domains, months: Number(orderForm.months) }) as QuoteResult)) } finally { setQuoting(false) }
   }
   const submitOrder = async () => {
+    // 购买资格预检：未兑换邀请码的用户拦截（后端会再次强校验）
+    if (inviteStatus && !inviteStatus.eligible) {
+      toast.warning('请先兑换有效邀请码，获得购买资格后再下单')
+      openInvite()
+      return
+    }
     if (!curProd) return toast.warning('请先选择产品')
     const domains = parseInput(orderForm.domains)
     if (!domains.length) return toast.warning('请填写域名')
@@ -397,6 +505,10 @@ export function usePaidCertModel(onImported?: () => void) {
     prodFilter, changeProdFilter, prodBrand, setProdBrand, brandOptions, prodKeyword, setProdKeyword, products, filteredProducts, loadingProducts, loadProducts,
     quoteText, orderDlg, setOrderDlg, submitting, quoting, curProd, curProdName, curAuditType, orderForm, updateOrderForm, setDomainsInput, extra, setExtra,
     quoteProduct, startOrder, doQuote, submitOrder,
+    // 邀请码（购买资格）
+    inviteStatus, inviteDlg, setInviteDlg, inviteInput, updateInviteInput, redeeming, openInvite, redeemInvite, loadInviteStatus,
+    // 官方价格与售价
+    pricing, priceMap, pricingSyncedAt, loadingPricing, syncingPricing, loadPricing, syncPricing, officialPriceFor, salePriceFor,
     cfgDlg, setCfgDlg, cfgInfo, cfg, updateCfg, savingCfg, openConfig, saveConfig,
     chalDlg, closeChallenge, chalRow, chalData, rawChal, chalLoading, verifying, syncing, writing,
     emailDomain, setEmailDomain, emailList, emailSuffix, setEmailSuffix, resending, dnsRecords,

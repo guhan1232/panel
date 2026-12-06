@@ -1,6 +1,8 @@
-import { Ban, CheckCircle2, Copy, CreditCard, Download, RefreshCw, Search, Settings2 } from 'lucide-react'
+import { Ban, CheckCircle2, Copy, CreditCard, Download, RefreshCw, Search, Settings2, Ticket, TrendingUp } from 'lucide-react'
+import { useStore } from '../../app/stores/react'
+import { authStore } from '../../app/stores/auth'
 import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, EmptyState, FormField, Input, Panel, PasswordInput, RadioGroup, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../kit'
-import { isFinal, isIssuedStatus, orderStage, parseDomains, statusLabel, statusTone, usePaidCertModel, validateLabel, type DNSRecord, type OrderFilter, type PaidOrder, type PaidProduct } from './usePaidCertModel'
+import { PRICE_MARKUP, fmtSyncedAt, isFinal, isIssuedStatus, orderStage, parseDomains, statusLabel, statusTone, usePaidCertModel, validateLabel, type DNSRecord, type OrderFilter, type PaidOrder, type PaidProduct } from './usePaidCertModel'
 
 const STEP_LABELS = ['提交订单', '域名验证', 'CA 签发', '导入托管']
 
@@ -30,11 +32,27 @@ function BrandAvatar({ text }: { text: string }) {
   return <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-accent-soft text-[11px] font-semibold text-accent">{text.slice(0, 2).toUpperCase() || '?'}</span>
 }
 
+// PriceCompare 官方价 vs 售价对比（售价大字 + 官方价划线 + 服务费说明）。
+function PriceCompare({ sale, official }: { sale: string; official: string }) {
+  if (!sale) return <p className="text-xs text-muted">价格以下单询价为准</p>
+  return (
+    <div className="flex flex-col gap-0.5">
+      <div className="flex items-baseline gap-1.5">
+        <span className="font-mono text-lg font-semibold text-foreground">¥{sale}</span>
+        <span className="text-xs text-muted">面板售价</span>
+        {official ? <span className="text-xs text-muted line-through">官方 ¥{official}</span> : null}
+      </div>
+      {official ? <p className="text-[11px] text-muted">官方参考价 ¥{official} + 服务费 ¥{PRICE_MARKUP}，以下单询价为准</p> : null}
+    </div>
+  )
+}
+
 function ProductCard({ row, model }: { row: PaidProduct; model: ReturnType<typeof usePaidCertModel> }) {
   const name = model.productField(row, 'name')
   const brand = model.productField(row, 'brand') || model.productField(row, 'brand_key')
   const audit = (model.productField(row, 'audit_type') || 'DV').toUpperCase()
-  const price = model.productField(row, 'price')
+  const sale = model.salePriceFor(row)
+  const official = model.officialPriceFor(row)
   const metas: string[] = []
   for (const key of ['wildcard']) if (row[key]) metas.push('支持泛域名')
   for (const [key, label] of [['domain_count', '域名数'], ['san_count', 'SAN 数'], ['max_domains', '域名上限'], ['period', '有效期'], ['validity', '有效期']] as const) {
@@ -50,9 +68,7 @@ function ProductCard({ row, model }: { row: PaidProduct; model: ReturnType<typeo
         </div>
         <StatusPill label={audit} tone="info" />
       </div>
-      <div className="flex items-baseline gap-1.5">
-        {price ? <><span className="font-mono text-lg font-semibold text-foreground">{price}</span><span className="text-xs text-muted">参考单价 · 以下单询价为准</span></> : <span className="text-xs text-muted">价格以下单询价为准</span>}
-      </div>
+      <PriceCompare sale={sale} official={official} />
       {metas.length ? <div className="flex flex-wrap gap-1">{metas.slice(0, 3).map((meta) => <span key={meta} className="rounded-md bg-surface px-1.5 py-0.5 text-xs text-muted">{meta}</span>)}</div> : null}
       <div className="mt-auto flex justify-end gap-1 pt-1">
         <Button size="sm" type="text" onClick={() => void model.quoteProduct(row)}>询价</Button>
@@ -81,7 +97,12 @@ function OrderCard({ row, model }: { row: PaidOrder; model: ReturnType<typeof us
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
           <span>{validateLabel(row.validate)}</span>
           {row.months ? <span>{row.months} 个月</span> : null}
-          {row.amount ? <span className="font-mono">金额 {row.amount}</span> : null}
+          {row.sale_amount || row.amount ? (
+            <span className="font-mono">
+              售价 ¥{row.sale_amount || row.amount}
+              {row.amount && row.sale_amount ? <span className="ml-1 text-muted line-through">官方 ¥{row.amount}</span> : null}
+            </span>
+          ) : null}
           {row.cert_dir ? <span className="truncate font-mono text-success">已入库 {row.cert_dir}</span> : null}
           {row.created_at ? <span>{row.created_at.slice(0, 10)}</span> : null}
         </div>
@@ -105,6 +126,8 @@ const prodFilterOptions = [{ value: '', label: '全部' }, { value: 'DV', label:
 
 export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
   const model = usePaidCertModel(onImported)
+  const auth = useStore(authStore)
+  const isAdmin = auth.role === 'admin'
   const dnsColumns: DataTableColumn<DNSRecord>[] = [
     { key: 'host', header: '主机记录', width: 190, cell: (row) => <div className="flex items-center gap-1"><span className="truncate font-mono" title={row.host}>{row.host}</span><Button type="text" size="sm" ariaLabel="复制主机记录" icon={Copy} onClick={() => void model.copyText(row.host)} /></div> },
     { key: 'value', header: '记录值（TXT）', width: 230, cell: (row) => <div className="flex items-center gap-1"><span className="truncate font-mono" title={row.value}>{row.value}</span><Button type="text" size="sm" ariaLabel="复制记录值" icon={Copy} onClick={() => void model.copyText(row.value)} /></div> },
@@ -114,22 +137,35 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
     ['contact_name', '联系人姓名', '张三'], ['contact_phone', '联系人电话', '手机号'], ['contact_email', '联系人邮箱', 'name@company.com'], ['org_name', '公司名称', '营业执照企业全称'],
     ['org_unit', '部门'], ['org_phone', '公司电话'], ['org_address', '公司地址'], ['org_city', '城市'], ['org_province', '省份'], ['org_country', '国家', 'CN'], ['org_postal_code', '邮编']
   ]
-  const curProdPrice = model.curProd ? model.productField(model.curProd, 'price') : ''
+  const curProdSale = model.curProd ? model.salePriceFor(model.curProd) : ''
+  const curProdOfficial = model.curProd ? model.officialPriceFor(model.curProd) : ''
   const curProdBrand = model.curProd ? model.productField(model.curProd, 'brand') || model.productField(model.curProd, 'brand_key') : ''
+  const eligible = model.inviteStatus?.eligible === true
 
   return (
     <Panel
       title="付费证书"
-      description="购买商业 SSL 证书（DV / OV / EV），下单扣减 XinSSL 账户余额；签发后自动导入证书库并部署到网站"
+      description="购买商业 SSL 证书（DV / OV / EV）：官方价同步作参考基准，售价 = 官方价 + 服务费 10 元；兑换邀请码后即可下单，签发后自动导入证书库"
       icon={CreditCard}
       flush
       actions={<div className="flex flex-wrap items-center gap-2">
         {model.balanceText ? <StatusPill label={`余额 ${model.balanceText}`} tone="info" /> : null}
+        {model.inviteStatus ? <StatusPill label={eligible ? '已获购买资格' : '未兑换邀请码'} tone={eligible ? 'ok' : 'warn'} /> : null}
+        <Button size="sm" icon={Ticket} onClick={model.openInvite} title="兑换邀请码">邀请码</Button>
         <Button size="sm" icon={Settings2} onClick={() => void model.openConfig()} title="XinSSL 账户设置">账户</Button>
         <Button size="sm" type="primary" onClick={() => model.switchTab('catalog')}>申请付费证书</Button>
-        <Button size="sm" icon={RefreshCw} onClick={() => { void model.loadOrders(); void model.loadBalance() }}>刷新</Button>
+        <Button size="sm" icon={RefreshCw} onClick={() => { void model.loadOrders(); void model.loadBalance(); void model.loadInviteStatus(); void model.loadPricing() }}>刷新</Button>
       </div>}
     >
+      {model.inviteStatus && !eligible ? (
+        <div className="border-b border-separator">
+          <Alert tone="warn" title="购买前请先兑换邀请码">
+            本站付费 SSL 证书需先兑换有效邀请码获得购买资格。售价 = 官方价 + 服务费 ¥{PRICE_MARKUP}。
+            <Button size="sm" type="primary" className="ml-2" icon={Ticket} onClick={model.openInvite}>立即兑换</Button>
+          </Alert>
+        </div>
+      ) : null}
+
       <div className="border-b border-separator px-3.5 py-2">
         <Segmented
           options={[
@@ -154,7 +190,7 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
           ) : (
             <EmptyState
               title={model.orders.length ? '该筛选下没有订单' : '还没有付费证书订单'}
-              description={model.orders.length ? '换一个筛选条件试试。' : '商业证书（DV / OV / EV）从 XinSSL 产品目录选择套餐，余额扣费下单，签发后自动入库托管。'}
+              description={model.orders.length ? '换一个筛选条件试试。' : '商业证书（DV / OV / EV）从产品目录选择套餐，兑换邀请码后即可下单，签发后自动入库托管。'}
               action={<Button size="sm" type="primary" onClick={() => model.switchTab('catalog')}>浏览产品目录</Button>}
             />
           )}
@@ -166,6 +202,15 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
             <Segmented options={prodFilterOptions} value={model.prodFilter} onChange={(value) => model.changeProdFilter(String(value))} />
             <Input value={model.prodKeyword} onChange={model.setProdKeyword} placeholder="搜索产品 / 品牌" className="w-48" aria-label="搜索产品" />
             <Button size="sm" icon={Search} loading={model.loadingProducts} onClick={() => void model.loadProducts()}>刷新产品</Button>
+            {isAdmin ? (
+              <span className="ml-auto flex items-center gap-2">
+                <span className="flex items-center gap-1 text-xs text-muted" title="售价 = 官方价 + 服务费 10 元">
+                  <TrendingUp className="size-3.5" />
+                  {fmtSyncedAt(model.pricingSyncedAt)}
+                </span>
+                <Button size="sm" icon={RefreshCw} loading={model.syncingPricing} onClick={() => void model.syncPricing()}>同步官方价格</Button>
+              </span>
+            ) : null}
           </div>
           {model.brandOptions.length > 1 ? (
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按品牌筛选">
@@ -202,16 +247,28 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
         {model.balanceText ? <span className="mr-auto text-xs text-muted">当前余额 <b className="font-mono text-foreground">{model.balanceText}</b></span> : <span className="mr-auto" />}
         <Button loading={model.quoting} disabled={model.submitting} onClick={() => void model.doQuote()}>询价</Button>
         <Button type="text" disabled={model.submitting || model.quoting} onClick={() => model.setOrderDlg(false)}>取消</Button>
-        <Button type="primary" loading={model.submitting} disabled={model.quoting} onClick={() => void model.submitOrder()}>提交订单（扣余额）</Button>
+        {eligible || !model.inviteStatus ? (
+          <Button type="primary" loading={model.submitting} disabled={model.quoting} onClick={() => void model.submitOrder()}>提交订单（扣余额）</Button>
+        ) : (
+          <Button type="primary" icon={Ticket} onClick={model.openInvite}>先兑换邀请码</Button>
+        )}
       </>}>
-        <Panel title="产品信息" dense>
+        <Panel title="产品与价格" dense>
           <div className="flex items-center gap-2.5">
             <BrandAvatar text={curProdBrand || model.curProdName || String(model.curProd?.id || '')} />
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium text-foreground">{model.curProdName || '未选择产品'}</p>
-              <p className="text-xs text-muted">{curProdBrand || '—'}{curProdPrice ? ` · 参考单价 ${curProdPrice}` : ''}</p>
+              <p className="text-xs text-muted">{curProdBrand || '—'}</p>
             </div>
             <StatusPill label={model.curAuditType} tone="info" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2 border-t border-separator pt-2">
+            {curProdSale ? <>
+              <span className="font-mono text-xl font-semibold text-foreground">¥{curProdSale}</span>
+              <span className="text-xs text-muted">面板售价</span>
+              {curProdOfficial ? <span className="text-xs text-muted line-through">官方价 ¥{curProdOfficial}</span> : null}
+              {curProdOfficial ? <span className="text-xs text-muted">（官方价 + 服务费 ¥{PRICE_MARKUP}，最终以下单询价为准）</span> : null}
+            </> : <span className="text-xs text-muted">价格以下单询价为准</span>}
           </div>
         </Panel>
         <Panel title="域名与有效期" dense>
@@ -233,6 +290,7 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
           </Panel>
         ) : <Alert tone="neutral" title="DV 证书">DV 证书仅需完成域名控制权验证，无需企业信息。</Alert>}
         {model.quoteText ? <Alert tone="info" title="询价结果">{model.quoteText}</Alert> : null}
+        {!eligible && model.inviteStatus ? <Alert tone="warn" title="需要购买资格">尚未兑换邀请码：兑换有效邀请码后即可提交订单。</Alert> : null}
       </Drawer>
 
       <Drawer open={model.chalDlg} title={`验证详情 · ${model.chalRow?.order_id || ''}`} width={860} busy={model.chalLoading || model.verifying || model.syncing} onOpenChange={model.closeChallenge} footer={model.chalRow ? <>
@@ -278,6 +336,16 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
           ) : null}
         </> : null}
       </Drawer>
+
+      <Dialog open={model.inviteDlg} title="兑换邀请码" width={480} confirmLoading={model.redeeming} okText="兑换" onOpenChange={model.setInviteDlg} onOk={() => void model.redeemInvite()}>
+        <Alert tone="neutral" title="购买资格">
+          购买付费 SSL 证书前需兑换一个有效邀请码；兑换成功即永久获得购买资格，无需重复兑换。
+          {model.inviteStatus?.code_formatted ? <>你当前使用的邀请码：<b className="font-mono">{model.inviteStatus.code_formatted}</b></> : null}
+        </Alert>
+        <FormField label="邀请码" help="格式如 XXXX-XXXX-XXXX-XXXX（大小写与连字符可省略）">
+          <Input value={model.inviteInput} onChange={model.updateInviteInput} className="font-mono text-sm uppercase" placeholder="XXXX-XXXX-XXXX-XXXX" aria-label="邀请码" />
+        </FormField>
+      </Dialog>
 
       <Dialog open={model.cfgDlg} title="XinSSL 账户设置" width={560} confirmLoading={model.savingCfg} okText="保存并校验" onOpenChange={model.setCfgDlg} onOk={() => void model.saveConfig()}>
         <Alert tone="neutral" title="账户密钥">

@@ -165,6 +165,8 @@ func main() {
 		slog.Error("付费证书模块启动失败", "err", err)
 	}
 	paidcertMod.Register(protected)
+	// 邀请码发放与管理、官方价格手动同步：仅 admin
+	paidcertMod.RegisterAdmin(protectedAdmin)
 
 	// 域名解析（多云服务商解析账户/记录管理 + 网站自动解析）
 	dnsMod := dns.New(db, cfg.DataDir)
