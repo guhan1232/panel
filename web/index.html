@@ -6,6 +6,17 @@
     <meta name="robots" content="noindex, nofollow" />
     <meta name="theme-color" content="#2563eb" />
     <title>寒语馨面板 · 服务器管理面板</title>
+    <!--
+      层序圣律（全局失效级陷阱，勿动、勿删，重构前先读懂这段）：
+      Tailwind v4 编译器会从产物中剥掉裸 @layer 声明，且生产构建把 CSS 按 chunk 拆成多个
+      文件——kit.css（@layer components）永远第一个 <link> 加载。没有这条声明，components
+      会成为文档里第一个声明的层，index.css 的 preflight(base) 晚于它出现，层序变成
+      base > components，`* { padding: 0 }` 会反杀所有组件的 padding-inline/padding-block：
+      全站按钮/输入框/下拉/表格文字贴边被裁、first字符被切（v0.42.99 修复的全站裁字根因）。
+      这条内联样式必须是文档中第一个样式表，任何构建期 CSS 合并/重排都不能替代它。
+      dev 模式下靠 main.tsx 先 import theme.css 保序，与这里是同一约束的两端。
+    -->
+    <style>@layer theme, base, components, utilities;</style>
     <script>
       // Apply the saved theme before first paint to avoid a light-mode flash.
       try {

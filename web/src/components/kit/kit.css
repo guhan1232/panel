@@ -1,5 +1,12 @@
 @reference "../../styles/theme.css";
 
+/* 层序圣律（勿动）：生产构建会按 chunk 把 CSS 拆成多个文件，kit.css 永远第一个 <link>
+   加载。没有这条裸 @layer 声明，components 会成为全文档第一个声明的层，随后 index.css
+   里的 preflight(base) 晚于它声明——base > components，`* { padding: 0 }` 反杀全部组件
+   的 padding-inline/padding-block，全站文字贴边被裁（v0.42.99 修复的全站裁字根因）。
+   Tailwind 编译器会从 theme.css 产物中丢弃同名声明，所以必须在此文件重复一遍。 */
+@layer theme, base, components, utilities;
+
 @import "@heroui/styles/components/close-button.css" layer(components);
 @import "@heroui/styles/components/spinner.css" layer(components);
 @import "@heroui/styles/components/button.css" layer(components);
