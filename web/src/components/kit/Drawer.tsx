@@ -23,8 +23,11 @@ export function Drawer({ open, title, width = 720, side = 'right', children, foo
       isKeyboardDismissDisabled={busy}
       className={`items-stretch p-0 ${justify}`}
     >
-      <Modal.Container size="lg" className={`h-full max-h-none w-full p-0 sm:max-w-none ${justify}`}>
-        <Modal.Dialog className="m-0 h-full max-h-none rounded-none" style={{ width: typeof width === 'number' ? `min(${width}px, 100vw)` : width }}>
+      {/* Container 是 flex-col：justify-* 控制垂直、items-end 控制水平（缺了会被 HeroUI 默认 items-center 水平居中）。
+          sm:p-0 必须显式覆盖 HeroUI 的 sm:p-10，否则宽屏下抽屉四周留白；Dialog 必须 max-w-none 覆盖 size="lg"
+          注入的 max-w-lg(512px)，否则所有抽屉都被截断成 512px 的居中浮窗。 */}
+      <Modal.Container size="lg" className={`h-full max-h-none w-full items-end p-0 sm:max-w-none sm:p-0 ${justify}`}>
+        <Modal.Dialog className="m-0 h-full max-h-none max-w-none rounded-none" style={{ width: typeof width === 'number' ? `min(${width}px, 100vw)` : width }}>
           <Modal.CloseTrigger />
           <Modal.Header><Modal.Heading>{title}</Modal.Heading></Modal.Header>
           {/* HeroUI Modal.Body 默认 overflow-visible；抽屉内容必须自身滚动，否则长表单/长表格溢出且无法下滑 */}

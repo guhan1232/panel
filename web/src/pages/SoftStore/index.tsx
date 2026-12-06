@@ -143,7 +143,8 @@ export default function SoftStorePage() {
 
   const versionColumns: DataTableColumn<any>[] = [
     {
-      key: 'version', header: '版本', width: 150, cell: (row) => (
+      // 版本号为主列：不设 width（弹性吸收剩余空间），发布日期/操作列固定宽贴右
+      key: 'version', header: '版本', cell: (row) => (
         <span className="inline-flex items-center gap-1.5">
           <b className="font-mono">{row.version}</b>
           {row.lts ? <Chip mono>LTS</Chip> : null}
@@ -163,9 +164,9 @@ export default function SoftStorePage() {
   ]
 
   const rtInstalledColumns: DataTableColumn<RuntimeInstalled>[] = [
-    { key: 'version', header: '版本', width: 150, cell: (row) => <span className="font-mono">{row.version}</span> },
+    { key: 'version', header: '版本', cell: (row) => <span className="font-mono">{row.version}</span> },
     { key: 'default', header: '默认', width: 80, cell: (row) => (row.is_default ? <Chip tone="ok">默认</Chip> : <span className="text-muted">-</span>) },
-    { key: 'dir', header: '软件路径', width: 220, cell: (row) => <span className="block max-w-full truncate font-mono" title={row.dir}>{row.dir}</span> },
+    { key: 'dir', header: '软件路径', cell: (row) => <span className="block max-w-full truncate font-mono" title={row.dir}>{row.dir}</span> },
     { key: 'created_at', header: '安装时间', width: 170, cell: (row) => <span className="font-mono">{fmtTime(row.created_at)}</span> },
     {
       key: 'actions', header: '操作', width: 170, align: 'end', cell: (row) => (

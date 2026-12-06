@@ -42,27 +42,30 @@ function EnginePanel({ model, selected }: { model: ReturnType<typeof useDatabase
   const missing = isMySQL ? model.mysqlMissing : model.pgMissing
   const data = isMySQL ? model.mysqlData : model.pgData
   const update = <K extends keyof DBConfig>(key: K, value: DBConfig[K]) => setConfig((current) => ({ ...current, [key]: value }))
-  const mysqlColumns: DataTableColumn<{ name: string }>[] = [{ key: 'name', header: '库名', width: 160, cell: (row) => <span className="font-mono">{row.name}</span> }, { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropDb('mysql', row.name)}>删除</Button> }]
+  const mysqlColumns: DataTableColumn<{ name: string }>[] = [{ key: 'name', header: '库名', cell: (row) => <span className="font-mono">{row.name}</span> }, { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropDb('mysql', row.name)}>删除</Button> }]
   const mysqlUserColumns: DataTableColumn<MySQLUser>[] = [
-    { key: 'user', header: '用户', width: 110, cell: (row) => <span className="font-mono">{row.user}</span> },
-    { key: 'host', header: '主机', width: 110, cell: (row) => <span className="font-mono">{row.host}</span> },
+    { key: 'user', header: '用户', cell: (row) => <span className="font-mono">{row.user}</span> },
+    { key: 'host', header: '主机', width: 140, cell: (row) => <span className="font-mono">{row.host}</span> },
     { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropUser('mysql', row)}>删除</Button> }
   ]
-  const pgDbColumns: DataTableColumn<string>[] = [{ key: 'name', header: '库名', width: 160, cell: (row) => <span className="font-mono">{row}</span> }, { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropDb('pg', row)}>删除</Button> }]
-  const pgUserColumns: DataTableColumn<string>[] = [{ key: 'name', header: '角色', width: 160, cell: (row) => <span className="font-mono">{row}</span> }, { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropUser('pg', row)}>删除</Button> }]
+  const pgDbColumns: DataTableColumn<string>[] = [{ key: 'name', header: '库名', cell: (row) => <span className="font-mono">{row}</span> }, { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropDb('pg', row)}>删除</Button> }]
+  const pgUserColumns: DataTableColumn<string>[] = [{ key: 'name', header: '角色', cell: (row) => <span className="font-mono">{row}</span> }, { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropUser('pg', row)}>删除</Button> }]
   const databaseCount = isMySQL ? (data as typeof model.mysqlData).dbs.length : (data as typeof model.pgData).dbs.length
   const userCount = isMySQL ? (data as typeof model.mysqlData).users.length : (data as typeof model.pgData).users.length
 
+  // 未运行提示：左对齐横排（图标 + 文案 + 动作右置），替代旧版居中堆叠布局
   if (missing) return <Panel flush>
-    <div className="flex flex-col items-center gap-1.5 px-6 py-12 text-center">
-      <span className="mb-2 grid size-12 place-items-center rounded-2xl bg-warning-soft text-warning"><DatabaseIcon className="size-6" /></span>
-      <h2 className="text-base font-semibold text-foreground">{isMySQL ? 'MySQL / MariaDB 未运行' : 'PostgreSQL 未运行'}</h2>
-      <p className="max-w-md text-[13px] leading-5 text-muted">探测 {config.host}:{config.port} 无监听（服务未安装或未启动），数据库管理功能暂不可用。</p>
-      <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+    <div className="flex flex-wrap items-start gap-3 px-4 py-5">
+      <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-warning-soft text-warning"><DatabaseIcon className="size-5" /></span>
+      <div className="min-w-0 flex-1 basis-64">
+        <h2 className="text-sm font-semibold text-foreground">{isMySQL ? 'MySQL / MariaDB 未运行' : 'PostgreSQL 未运行'}</h2>
+        <p className="mt-1 text-[13px] leading-5 text-muted">探测 {config.host}:{config.port} 无监听（服务未安装或未启动），数据库管理功能暂不可用。</p>
+        <p className="mt-1 text-xs leading-5 text-muted">{isMySQL ? 'MySQL 优先（Ubuntu 走官方源；Debian 自动添加 MySQL 官方 APT 仓库），失败可改用 MariaDB。安装后自动修复 root 免密认证并保存连接配置。' : '可通过「软件商店」或系统包管理器安装 PostgreSQL 后，在此保存连接配置。'}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
         {isMySQL ? <><Button type="primary" loading={model.installingDb === 'mysql'} onClick={() => void model.installDb('mysql')}>一键安装 MySQL（推荐）</Button><Button loading={model.installingDb === 'mariadb'} onClick={() => void model.installDb('mariadb')}>安装 MariaDB（备选）</Button></> : null}
         <Button type="danger-ghost" loading={model.installingDb === 'uninstall'} onClick={() => void model.uninstallDb(isMySQL ? 'mysql' : 'postgresql')}>卸载 / 清理残留</Button>
       </div>
-      <p className="mt-3 max-w-md text-xs leading-5 text-muted">{isMySQL ? 'MySQL 优先（Ubuntu 走官方源；Debian 自动添加 MySQL 官方 APT 仓库），失败可改用 MariaDB。安装后自动修复 root 免密认证并保存连接配置。' : '可通过「软件商店」或系统包管理器安装 PostgreSQL 后，在此保存连接配置。'}</p>
     </div>
   </Panel>
 

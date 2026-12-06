@@ -86,7 +86,7 @@ export function VscEditor({ tabs, activePath, saving, entries = [], maximized, o
             <textarea ref={textarea} aria-label={`编辑 ${active.name}`} value={active.content} disabled={active.loading} wrap="off" spellCheck={false} className="absolute inset-0 h-full w-full resize-none overflow-auto whitespace-pre bg-transparent p-2 font-mono text-[13px] leading-6 text-transparent caret-foreground outline-none" onChange={(event) => { onChange(active.path, event.target.value); syncCursor() }} onScroll={syncScroll} onSelect={syncCursor} onClick={syncCursor} onKeyUp={syncCursor} onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if (event.shiftKey) onSaveAll(); else onSave(active.path) } }} />
             {active.loading ? <div className="absolute inset-0 grid place-items-center bg-surface/80 text-sm text-muted">正在读取文件…</div> : null}
           </div>
-        </div> : <div className="grid flex-1 place-items-center text-sm text-muted">从文件列表打开文件开始编辑</div>}
+        </div> : <div className="flex flex-1 items-start px-4 pt-4"><p className="text-sm text-muted">从文件列表打开文件开始编辑</p></div>}
         <div className="flex flex-wrap items-center gap-3 border-t border-separator px-3 py-1 text-[11px] text-muted"><span>行 {cursor.line + 1}，列 {cursor.col + 1}</span><span className="ml-auto">{active?.eol || 'LF'}</span><span>UTF-8</span><span className="font-medium text-foreground">{active ? langName(active.name) : ''}</span></div>
       </div>
     </div>

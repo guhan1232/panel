@@ -24,8 +24,9 @@ export class ErrorBoundary extends Component<Props, State> {
     const { error } = this.state
     if (!error) return this.props.children
     return (
-      <div className="grid min-h-full place-items-center bg-background p-8">
-        <div className="flex max-w-lg flex-col items-center gap-3 text-center">
+      <div className="flex min-h-full flex-col bg-background p-8">
+        {/* 左对齐卡片式错误页（替代旧版居中堆叠） */}
+        <div className="flex max-w-xl flex-col items-start gap-3 rounded-2xl border border-separator bg-surface p-6">
           <div className="text-lg font-semibold text-foreground">页面出错了</div>
           <div className="break-all text-sm text-muted">{error.message}</div>
           <button

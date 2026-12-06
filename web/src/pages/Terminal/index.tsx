@@ -48,7 +48,7 @@ export default function TerminalPage() {
         </div>
         <div className="relative min-h-[300px] overflow-hidden rounded-lg border border-separator" style={{ height: model.termHeight, background: model.paneBg }}>
           {model.tabs.map((tab) => <TerminalPane key={tab.id} session={model.sessions.current.get(tab.id)} active={tab.id === model.activeId} background={model.paneBg} />)}
-          {!model.tabs.length ? <div className="absolute inset-0 grid place-items-center bg-surface"><EmptyState title="没有打开的终端" description="从上方主机列表点「连接」，或使用「快速连接」临时连接；本机 Shell 始终可用。" /></div> : null}
+          {!model.tabs.length ? <div className="absolute inset-0 flex flex-col justify-center bg-surface px-4"><EmptyState title="没有打开的终端" description="从上方主机列表点「连接」，或使用「快速连接」临时连接；本机 Shell 始终可用。" /></div> : null}
         </div>
         <div className="flex gap-2 overflow-x-auto pb-1">
           {model.keyItems.map((key) => <Button key={key.label} size="sm" className="min-w-14 font-mono" title={key.title} onClick={() => model.sendKey(key)}>{key.label}</Button>)}
