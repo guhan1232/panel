@@ -19,6 +19,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/auth"
 	"cnb.cool/hanyuxin/panel/internal/config"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/keyref"
 	"cnb.cool/hanyuxin/panel/internal/platform"
 )
 
@@ -236,10 +237,18 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 // dialQuick 临时快速连接（凭据仅在内存中短暂使用，不落库）。
 // B3：快速连接同样走 TOFU 指纹校验（按 host:port 维度持久化，重连陌生主机即告警）。
 func dialQuick(db *gorm.DB, m wsMsg, cols, rows uint16) (*SSHSession, error) {
+	keyMat := m.PrivateKey
+	if m.AuthType == "key" && strings.TrimSpace(keyMat) != "" {
+		resolved, err := keyref.ResolveKeyMaterial(keyMat)
+		if err != nil {
+			return nil, err
+		}
+		keyMat = resolved
+	}
 	h := &SSHHost{
 		Host: m.Host, Port: m.Port, Username: m.Username,
 		AuthType: m.AuthType, Password: encrypt(m.Password),
-		PrivateKey: encrypt(m.PrivateKey), Passphrase: encrypt(m.Passphrase),
+		PrivateKey: encrypt(keyMat), Passphrase: encrypt(m.Passphrase),
 	}
 	if h.Port <= 0 {
 		h.Port = 22

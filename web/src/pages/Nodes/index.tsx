@@ -98,7 +98,7 @@ export default function NodesPage() {
         <Panel title="认证" dense>
           <FormField label="认证方式"><RadioGroup label="认证方式" button value={model.sshForm.auth_type} onChange={(value) => model.updateSSH('auth_type', value)} options={[{ label: '密码', value: 'password' }, { label: '私钥', value: 'key' }]} /></FormField>
           {model.sshForm.auth_type === 'password' ? <FormField label="密码"><PasswordInput value={model.sshForm.password} onChange={(value) => model.updateSSH('password', value)} placeholder="SSH 登录密码" /></FormField> : <>
-            <FormField label="私钥"><TextAreaField value={model.sshForm.private_key} onChange={(value) => model.updateSSH('private_key', value)} rows={5} className="font-mono" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></FormField>
+            <FormField label="私钥" help="支持粘贴 PEM 私钥、私钥链接（http(s):// 直链）或面板机路径（如 ~/.ssh/id_rsa），接入时自动获取。"><TextAreaField value={model.sshForm.private_key} onChange={(value) => model.updateSSH('private_key', value)} rows={5} className="font-mono" placeholder="粘贴 PEM，或填私钥链接 / 面板机路径" /></FormField>
             <FormField label="私钥口令"><PasswordInput value={model.sshForm.passphrase} onChange={(value) => model.updateSSH('passphrase', value)} placeholder="无口令留空" /></FormField>
           </>}
         </Panel>

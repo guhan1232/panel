@@ -20,6 +20,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/config"
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/keyref"
 	"cnb.cool/hanyuxin/panel/internal/sshfp"
 )
 
@@ -178,10 +179,19 @@ func RegisterHosts(api gin.IRouter, db *gorm.DB, cfg *config.Config) {
 		if req.Port <= 0 || req.Port > 65535 {
 			req.Port = 22
 		}
+		keyMat := req.PrivateKey
+		if req.AuthType == "key" && strings.TrimSpace(keyMat) != "" {
+			resolved, err := keyref.ResolveKeyMaterial(keyMat)
+			if err != nil {
+				core.Err(c, 400, err.Error())
+				return
+			}
+			keyMat = resolved
+		}
 		h := SSHHost{
 			Name: req.Name, Host: strings.TrimSpace(req.Host), Port: req.Port,
 			Username: req.Username, AuthType: req.AuthType,
-			Password: encrypt(req.Password), PrivateKey: encrypt(req.PrivateKey), Passphrase: encrypt(req.Passphrase),
+			Password: encrypt(req.Password), PrivateKey: encrypt(keyMat), Passphrase: encrypt(req.Passphrase),
 			Sort: 9999,
 		}
 		if err := db.Create(&h).Error; err != nil {
@@ -229,8 +239,13 @@ func RegisterHosts(api gin.IRouter, db *gorm.DB, cfg *config.Config) {
 		if req.Password != nil && *req.Password != "" {
 			h.Password = encrypt(*req.Password)
 		}
-		if req.PrivateKey != nil && *req.PrivateKey != "" {
-			h.PrivateKey = encrypt(*req.PrivateKey)
+		if req.PrivateKey != nil && *req.PrivateKey != "" && h.AuthType == "key" {
+			resolved, err := keyref.ResolveKeyMaterial(*req.PrivateKey)
+			if err != nil {
+				core.Err(c, 400, err.Error())
+				return
+			}
+			h.PrivateKey = encrypt(resolved)
 		}
 		if req.Passphrase != nil && *req.Passphrase != "" {
 			h.Passphrase = encrypt(*req.Passphrase)

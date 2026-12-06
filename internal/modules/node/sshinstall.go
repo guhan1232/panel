@@ -23,6 +23,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/keyref"
 	"cnb.cool/hanyuxin/panel/internal/sshfp"
 )
 
@@ -183,11 +184,16 @@ func (m *Module) sshInstall(c *gin.Context) {
 	sshfp.EnsureTable(m.db) // B3：TOFU 指纹表
 	var auths []gossh.AuthMethod
 	if req.AuthType == "key" {
+		material, kerr := keyref.ResolveKeyMaterial(req.PrivateKey)
+		if kerr != nil {
+			core.Err(c, 400, kerr.Error())
+			return
+		}
 		var signer gossh.Signer
 		if req.Passphrase != "" {
-			signer, err = gossh.ParsePrivateKeyWithPassphrase([]byte(req.PrivateKey), []byte(req.Passphrase))
+			signer, err = gossh.ParsePrivateKeyWithPassphrase([]byte(material), []byte(req.Passphrase))
 		} else {
-			signer, err = gossh.ParsePrivateKey([]byte(req.PrivateKey))
+			signer, err = gossh.ParsePrivateKey([]byte(material))
 		}
 		if err != nil {
 			core.Err(c, 400, "私钥解析失败: "+err.Error())
