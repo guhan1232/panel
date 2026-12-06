@@ -1,5 +1,5 @@
-import { act, renderHook, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { apiMock } = vi.hoisted(() => ({ apiMock: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
 vi.mock('../../src/api', () => ({ default: apiMock }))
@@ -27,9 +27,10 @@ const checkData: CheckData = {
   config: { kvm: { cpu: 8, mem_gb: 16, disk_gb: 200 }, lxc: { cpu: 8, mem_gb: 6, disk_gb: 100 }, tier_cpu: 8, tier_mem_gb: 16, base_reserve_gb: 4, overhead: { kvm: 0.5, lxc: 0.25, incus: 1 }, storage_dir: '', image_remote: 'https://images.linuxcontainers.org' },
   running_vm_mem_gb: 0
 }
-const inst = (over: Partial<InstItem>): InstItem => ({
+const inst = (over: Partial<InstItem> = {}): InstItem => ({
   id: 1, engine: 'lxc', engine_name: 'LXC 容器', type: 'container', name: 'web1', uuid: '',
-  vcpu: 2, memory_mb: 1024, disk_gb: 10, status: 'stopped', ips: [], os: 'debian 12', updated_at: ''
+  vcpu: 2, memory_mb: 1024, disk_gb: 10, status: 'stopped', ips: [], os: 'debian 12', updated_at: '',
+  ...over
 })
 
 beforeEach(() => {
@@ -53,6 +54,11 @@ async function mounted() {
   await waitFor(() => expect(hook.result.current.checkLoading).toBe(false))
   return hook
 }
+
+// 本项目 vitest 未开 globals:true，testing-library 的自动 cleanup 不生效；
+// 本 hook 挂有轮询 interval，测试结束后必须显式卸载，否则定时器在环境销毁后
+// 触发 setState → "window is not defined" unhandled rejection（CI 上直接失败）。
+afterEach(() => { cleanup() })
 
 describe('Virtualization', () => {
   it('loads check report, instances and images on mount', async () => {

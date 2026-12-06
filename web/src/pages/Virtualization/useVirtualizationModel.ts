@@ -52,6 +52,14 @@ export const fmtTime = (v?: string) => v ? String(v).replace('T', ' ').slice(0, 
 export const statusTone = (s: string) => (s === 'running' ? 'ok' : s === 'stopped' ? 'neutral' : 'info') as 'ok' | 'neutral' | 'info'
 export const statusLabel = (s: string) => ({ running: '运行中', stopped: '已停止', paused: '已暂停', other: '其它', unknown: '未知' }[s] || s)
 
+// sameTasks 任务列表浅比较（id/状态/进度/步骤均未变视为相同）：轮询 2s 一次，
+// 无变化时复用旧引用，避免每 2s 触发整页无谓重渲染。
+const sameTasks = (a: TaskItem[], b: TaskItem[]) =>
+  a.length === b.length && a.every((x, i) => {
+    const y = b[i]
+    return x.id === y.id && x.status === y.status && x.step === y.step && x.progress === y.progress && x.err === y.err
+  })
+
 // 创建向导的镜像别名（Incus simplestreams 常用云镜像）
 export const incusAliases = [
   { value: 'debian/12/cloud', label: 'Debian 12（容器/VM）' },
@@ -134,12 +142,18 @@ export function useVirtualizationModel() {
     } catch { /* 拦截器已提示 */ } finally { setCheckLoading(false) }
   }, [])
 
-  const loadInstances = useCallback(async () => {
-    setInstLoading(true)
+  const loadInstances = useCallback(async (silent = false) => {
+    // 静默刷新（轮询）不切换 loading：DataTable 的 loading 会在「表格+遮罩 ↔ 空态」
+    // 之间整块切换，轮询反复置 true/false 会造成列表每 2 秒闪一次（页面闪烁）。
+    if (!silent) setInstLoading(true)
     try {
       const list = await api.get('/virt/instances') as unknown as InstItem[]
       setInsts(engineFilter ? list.filter((x) => x.engine === engineFilter) : list)
-    } catch { setInsts([]) } finally { setInstLoading(false) }
+    } catch {
+      if (!silent) setInsts([])
+    } finally {
+      if (!silent) setInstLoading(false)
+    }
   }, [engineFilter])
 
   const loadImages = useCallback(async () => {
@@ -151,8 +165,14 @@ export function useVirtualizationModel() {
   }, [])
 
   const loadTasks = useCallback(async () => {
-    try { setTasks(await api.get('/virt/tasks') as unknown as TaskItem[]) } catch { /* 忽略 */ }
-  }, [])
+    try {
+      const list = await api.get('/virt/tasks') as unknown as TaskItem[]
+      // 无变化时复用旧引用，避免每 2s 的无谓全页重渲染
+      setTasks((prev) => sameTasks(prev, list) ? prev : list)
+      // 有进行中的任务（创建/安装/下载）时实例状态可能刚变化：静默刷新实例
+      if (list.some((x) => x.status === 'running')) void loadInstances(true)
+    } catch { /* 忽略 */ }
+  }, [loadInstances])
 
   const syncNow = useCallback(async () => {
     setBusy('sync')
@@ -358,20 +378,16 @@ export function useVirtualizationModel() {
   }, [])
   const closeConsole = useCallback(() => setConsoleInst(null), [])
 
-  // 初始化加载 + 轮询（任务 running 时 2s 轮询任务与实例；实例与检测 15s 轮询）。
+  // 初始化加载 + 轮询（2s 轮任务，任务回调内决定是否顺带刷新实例；15s 轮实例与检测）。
   // 初始化套 setTimeout(0)：与 Dns 页同款，避免 effect 同步 setState 的级联渲染。
   useEffect(() => {
     const init = window.setTimeout(() => {
       void loadCheck(); void loadInstances(); void loadImages(); void loadTasks()
     }, 0)
-    const t1 = window.setInterval(() => {
-      void loadTasks()
-      const hasRunning = tasks.some((x) => x.status === 'running')
-      if (hasRunning) void loadInstances()
-    }, 2000)
-    const t2 = window.setInterval(() => { void loadInstances(); void loadCheck() }, 15000)
+    const t1 = window.setInterval(() => { void loadTasks() }, 2000)
+    const t2 = window.setInterval(() => { void loadInstances(true); void loadCheck() }, 15000)
     return () => { window.clearTimeout(init); window.clearInterval(t1); window.clearInterval(t2) }
-  }, [loadCheck, loadInstances, loadImages, loadTasks, tasks])
+  }, [loadCheck, loadInstances, loadImages, loadTasks])
 
   const activeTasks = tasks.filter((x) => x.status === 'running')
   const usableEngines = (check?.engines || []).filter((e) => e.display)
