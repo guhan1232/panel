@@ -69,14 +69,15 @@ export function useCertsModel() {
   ]
 
   const loadCAs = async () => {
-    try { setCas(await api.get('/certs/cas') as CertCA[]) } catch { setCas([]) }
+    // || []：接口 code=0 但 data 可能为 null（空库 gorm nil slice），直接 set 会引发渲染期 .filter/.map 崩溃
+    try { setCas((await api.get('/certs/cas') as CertCA[]) || []) } catch { setCas([]) }
   }
   const loadDnsProviders = async () => {
-    try { setDnsProviders(await api.get('/certs/dns-providers') as CertDNSProvider[]) } catch { setDnsProviders([]) }
+    try { setDnsProviders((await api.get('/certs/dns-providers') as CertDNSProvider[]) || []) } catch { setDnsProviders([]) }
   }
   const load = async () => {
     setLoading(true)
-    try { setCerts(await api.get('/certs') as CertRow[]) } finally { setLoading(false) }
+    try { setCerts((await api.get('/certs') as CertRow[]) || []) } finally { setLoading(false) }
   }
 
   useEffect(() => {

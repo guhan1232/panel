@@ -9,7 +9,15 @@ const panelTarget = process.env.WM_PANEL_URL || 'http://127.0.0.1:24443'
 export default defineConfig({
   plugins: [react({ include: /\.tsx$/ }), tailwindcss()],
   server: {
-    proxy: { '/api': { target: panelTarget, changeOrigin: true, secure: false, ws: true } }
+    // /s/<entrance> 必须一并代理：安全入口 Cookie（wm_entrance）由后端 HandleEntrance
+    // 下发（HttpOnly），vite 吞掉该路径会导致 dev 下所有 /api 被 EntranceRequired 拦截，
+    // 表现为登录页验证码永远转圈。localhost 属受信来源，后端附加的 Secure 标志可正常落 Cookie。
+    proxy: {
+      '/api': { target: panelTarget, changeOrigin: true, secure: false, ws: true },
+      // 必须用 ^/s/ 正则而非 '/s' 前缀：前缀写法会误伤 /src/**（vite proxy 是前缀匹配），
+      // 导致 main.tsx 等模块被代理到后端返回 text/html，dev 页面整体白屏
+      '^/s/': { target: panelTarget, changeOrigin: true, secure: false }
+    }
   },
   build: {
     // 字体禁止内联为 data: URI：CSP font-src 'self' 不放行 data:，默认 <4KB 内联
