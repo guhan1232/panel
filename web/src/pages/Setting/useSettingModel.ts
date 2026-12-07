@@ -217,7 +217,8 @@ export function useSettingModel() {
 
   const loadSessions = async () => {
     try {
-      setSessions((await api.get('/auth/sessions')) as any)
+      // 空库时接口返回 data=null，必须兜底数组
+      setSessions((((await api.get('/auth/sessions')) as any) || []) as any)
     } catch {
       setSessions([])
     }
@@ -369,7 +370,7 @@ export function useSettingModel() {
 
   const loadBg = async () => {
     try {
-      setBgCfg((await api.get('/setting/bg')) as any)
+      setBgCfg(((await api.get('/setting/bg')) as any) || { mode: 'none' })
     } catch {
       setBgCfg({ mode: 'none' })
     }
@@ -438,7 +439,7 @@ export function useSettingModel() {
   const loadNavHidden = async () => {
     try {
       const d: any = await api.get('/setting/nav')
-      setNavHidden(d.hidden || [])
+      setNavHidden(d?.hidden || [])
     } catch {
       setNavHidden([])
     }
@@ -453,7 +454,7 @@ export function useSettingModel() {
     setNavSaving(true)
     try {
       const d: any = await api.post('/setting/nav', { hidden: navHiddenRef.current })
-      setNavHidden(d.hidden || [])
+      setNavHidden(d?.hidden || [])
       toast.success('侧边栏显示设置已保存，刷新导航后生效')
     } finally {
       setNavSaving(false)
@@ -706,7 +707,7 @@ export function useSettingModel() {
 
   const loadProxy = async () => {
     try {
-      setNginx(await api.get('/sites/nginx/status'))
+      setNginx((await api.get('/sites/nginx/status')) || { installed: false })
     } catch {
       setNginx({ installed: false })
     }
@@ -716,7 +717,8 @@ export function useSettingModel() {
       setProxySite(null)
     }
     try {
-      setCertList((await api.get('/certs')) as any)
+      // 空库时 /certs 返回 data=null，必须兜底数组（证书下拉 map 崩溃）
+      setCertList((((await api.get('/certs')) as any) || []) as any)
     } catch {
       setCertList([])
     }
@@ -1054,18 +1056,19 @@ export function useSettingModel() {
     setOauthLoading(true)
     try {
       const d: any = await api.get('/auth/oauth/config')
-      setOauthProvs((d.providers || []).map((p: any) => ({ ...p })))
-      setOauthGlobal({ auto_register: !!d.global?.auto_register, auto_role: d.global?.auto_role || 'viewer' })
+      setOauthProvs((d?.providers || []).map((p: any) => ({ ...p })))
+      setOauthGlobal({ auto_register: !!d?.global?.auto_register, auto_role: d?.global?.auto_role || 'viewer' })
     } catch {
       /* 非 admin 忽略 */
     }
     try {
-      setOauthEnabled((await api.get('/auth/oauth/providers')) as any)
+      // 空库时列表接口返回 data=null，必须兜底数组（IntegrationsTab map 崩溃）
+      setOauthEnabled((((await api.get('/auth/oauth/providers')) as any) || []) as any)
     } catch {
       setOauthEnabled([])
     }
     try {
-      setOauthBinds((await api.get('/auth/oauth/binds')) as any)
+      setOauthBinds((((await api.get('/auth/oauth/binds')) as any) || []) as any)
     } catch {
       setOauthBinds([])
     }
@@ -1219,7 +1222,7 @@ export function useSettingModel() {
 
   const loadCdnStatus = async () => {
     try {
-      setCdnStatus((await api.get('/cdn/status')) as any)
+      setCdnStatus(((await api.get('/cdn/status')) as any) || {})
     } catch {
       setCdnStatus({})
     }
