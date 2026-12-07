@@ -102,9 +102,21 @@ func probeNative() (string, bool) {
 	if out, code, err := runFirewall("firewall", 8*time.Second, "sh", "-c", "nft list ruleset 2>/dev/null"); err == nil && code == 0 && strings.Contains(out, "table ") {
 		return "nftables", true
 	}
-	// iptables：存在 -A 规则行才视为在用（仅默认 ACCEPT 策略等于裸表，不构成防火墙）
-	if out, code, err := runFirewall("firewall", 8*time.Second, "sh", "-c", "iptables -S 2>/dev/null"); err == nil && code == 0 && strings.Contains(out, "-A ") {
+	// iptables：存在 -A 规则行，或默认策略为 DROP/REJECT（无规则也全量拒绝，
+	// 不能误判成端口直通）即视为在用；仅默认 ACCEPT 策略等于裸表，不构成防火墙
+	if out, code, err := runFirewall("firewall", 8*time.Second, "sh", "-c", "iptables -S 2>/dev/null"); err == nil && code == 0 && (strings.Contains(out, "-A ") || iptablesDefaultDeny(out)) {
 		return "iptables", true
 	}
 	return "", false
+}
+
+// iptablesDefaultDeny 识别默认拒绝策略（-P INPUT DROP / -P FORWARD REJECT 等）。
+func iptablesDefaultDeny(dump string) bool {
+	for _, line := range strings.Split(dump, "\n") {
+		f := strings.Fields(strings.TrimSpace(line))
+		if len(f) == 3 && f[0] == "-P" && (f[2] == "DROP" || f[2] == "REJECT") {
+			return true
+		}
+	}
+	return false
 }

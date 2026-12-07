@@ -165,7 +165,10 @@ func status(c *gin.Context) {
 			"message":       err.Error(),
 			"native_tool":   native,
 			"native_active": nativeOn,
-			"cloud":         detectCloud(),
+			// 本机无任何生效防火墙规则 → 所有端口在本机层面直接放行（直通）。
+			// 这是未装防火墙云机的常态，前端据此展示正常态而非红色警示。
+			"direct_open": !nativeOn,
+			"cloud":       detectCloud(),
 		})
 		return
 	}

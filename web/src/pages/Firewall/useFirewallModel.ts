@@ -21,6 +21,8 @@ export interface FirewallStatus {
   /** 系统原生防火墙（nftables/iptables），仅 tool=none 时返回 */
   native_tool?: string
   native_active?: boolean
+  /** 本机无任何生效防火墙规则 → 端口层面直接放行，仅 tool=none 时返回 */
+  direct_open?: boolean
   /** 云服务商（华为云/阿里云/腾讯云等），仅 tool=none 时返回 */
   cloud?: string
 }
@@ -88,6 +90,7 @@ export function useFirewallModel() {
         message: status.message || '',
         native_tool: status.native_tool || '',
         native_active: !!status.native_active,
+        direct_open: !!status.direct_open,
         cloud: status.cloud || ''
       })
       setRules(Array.isArray(ruleRows) ? ruleRows : [])
@@ -242,12 +245,22 @@ export function useFirewallModel() {
   // 云场景语义：云服务器的出入站由平台层安全组控制，本机没装 ufw/firewalld
   // 不等于"没有防火墙"——状态标签降级为 warn 并区分表述
   const onCloud = fw.tool === 'none' && !!fw.cloud
+  // 端口直通：本机无任何生效防火墙规则，端口层面直接放行——未装防火墙云机的
+  // 常态，展示为正常状态而非红色警示
+  const directOpen = fw.tool === 'none' && fw.direct_open === true
   const toolLabel = (() => {
-    if (fw.tool === 'none') return onCloud ? `${fw.cloud}未装系统防火墙` : '未检测到防火墙'
-    if (fw.tool === 'firewalld') return fw.enabled ? 'firewalld 运行中' : 'firewalld 未运行'
-    return fw.enabled ? 'ufw 已启用' : 'ufw 未启用'
+    if (fw.tool !== 'none') {
+      if (fw.tool === 'firewalld') return fw.enabled ? 'firewalld 运行中' : 'firewalld 未运行'
+      return fw.enabled ? 'ufw 已启用' : 'ufw 未启用'
+    }
+    if (directOpen) return onCloud ? '端口直通 · 云安全组管控' : '端口直通 · 未安装防火墙'
+    return onCloud ? `${fw.cloud}未装系统防火墙` : '未检测到防火墙'
   })()
-  const statusTone: 'info' | 'ok' | 'warn' | 'danger' | 'neutral' = fw.tool === 'none' ? (onCloud ? 'warn' : 'danger') : fw.enabled ? 'ok' : 'warn'
+  const statusTone: 'info' | 'ok' | 'warn' | 'danger' | 'neutral' = (() => {
+    if (fw.tool !== 'none') return fw.enabled ? 'ok' : 'warn'
+    if (directOpen) return onCloud ? 'ok' : 'neutral'
+    return onCloud ? 'warn' : 'danger'
+  })()
 
   const backendNote = fw.tool === 'ufw'
     ? 'ufw（Debian/Ubuntu）'
@@ -265,6 +278,7 @@ export function useFirewallModel() {
     antiScanning,
     toolLabel,
     statusTone,
+    directOpen,
     backendNote,
     addOpen,
     setAddOpen,

@@ -81,6 +81,7 @@ func TestDetectNative(t *testing.T) {
 		{"nftables有规则", "table inet filter {\nchain input {\n}\n}\n", false, "", "nftables", true},
 		{"nft空表-iptables有规则", "", false, "-P INPUT ACCEPT\n-A INPUT -p tcp --dport 22 -j ACCEPT", "iptables", true},
 		{"nft不可用-iptables有规则", "", true, "-A FORWARD -j DOCKER", "iptables", true},
+		{"iptables默认DROP策略", "", false, "-P INPUT DROP\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT", "iptables", true},
 		{"两者皆无规则", "", false, "-P INPUT ACCEPT\n-P FORWARD ACCEPT", "", false},
 		{"命令全部失败", "", true, "", "", false},
 	}
@@ -182,6 +183,7 @@ func TestStatusNoneReportsCloudAndNative(t *testing.T) {
 			Cloud        string `json:"cloud"`
 			NativeTool   string `json:"native_tool"`
 			NativeActive bool   `json:"native_active"`
+			DirectOpen   bool   `json:"direct_open"`
 			Message      string `json:"message"`
 			AntiScan     bool   `json:"anti_scan"`
 		} `json:"data"`
@@ -198,7 +200,68 @@ func TestStatusNoneReportsCloudAndNative(t *testing.T) {
 	if resp.Data.NativeTool != "nftables" || !resp.Data.NativeActive {
 		t.Fatalf("原生防火墙探测错误: %q %v", resp.Data.NativeTool, resp.Data.NativeActive)
 	}
+	if resp.Data.DirectOpen {
+		t.Fatal("nftables 规则在生效时不应判定端口直通")
+	}
 	if resp.Data.Message == "" || !strings.Contains(resp.Data.Message, "安全组") {
 		t.Fatalf("message 未提示云安全组: %q", resp.Data.Message)
+	}
+}
+
+// 本机无任何生效防火墙规则（nftables/iptables 均空）→ 端口层面直接放行，
+// direct_open=true——未装防火墙云机的常态，前端据此展示正常态而非红色警示。
+func TestStatusNoneDirectOpen(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&FirewallRule{}); err != nil {
+		t.Fatal(err)
+	}
+	oldDB, oldRunner, oldDMI := dbh, runFirewall, dmiDir
+	t.Cleanup(func() { dbh, runFirewall, dmiDir = oldDB, oldRunner, oldDMI; resetDetect(); resetNative() })
+	dbh = db
+	dmiDir = writeDMI(t, map[string]string{"sys_vendor": "Alibaba Cloud"})
+	resetDetect()
+	resetNative()
+	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case joined == "--version":
+			return "", 1, fmt.Errorf("not installed")
+		case strings.Contains(joined, "nft list ruleset"), strings.Contains(joined, "iptables -S"):
+			return "", 0, nil // 无任何规则 → 端口直通
+		}
+		return "", 0, nil
+	}
+	router := gin.New()
+	router.GET("/status", status)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/status", nil))
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			Tool       string `json:"tool"`
+			Cloud      string `json:"cloud"`
+			DirectOpen bool   `json:"direct_open"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Code != 0 || resp.Data.Tool != "none" {
+		t.Fatalf("响应异常: %s", w.Body.String())
+	}
+	if !resp.Data.DirectOpen {
+		t.Fatalf("无防火墙规则时端口应为直通态: %s", w.Body.String())
+	}
+	if resp.Data.Cloud != "阿里云" {
+		t.Fatalf("云厂商识别错误: %q", resp.Data.Cloud)
 	}
 }

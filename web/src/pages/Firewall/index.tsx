@@ -59,7 +59,11 @@ export default function FirewallPage() {
           <>
             {model.fw.cloud ? (
               <Alert tone="info" title={`已识别云服务商：${model.fw.cloud}`}>
-                云服务器的出入站由平台层「安全组」控制（相当于云防火墙），面板探测不到属于正常现象。端口若无法访问，请先在 {model.fw.cloud} 控制台的安全组中放行；下方一键安装针对的是系统层防火墙（ufw/firewalld），与安全组互不影响。
+                云服务器的出入站由平台层「安全组」控制（相当于云防火墙），面板探测不到属于正常现象。
+                {model.directOpen
+                  ? `本机端口当前直接放行；若外部访问端口不通，请在 ${model.fw.cloud} 控制台的安全组中放行。`
+                  : `端口若无法访问，请先在 ${model.fw.cloud} 控制台的安全组中放行。`}
+                下方一键安装针对的是系统层防火墙（ufw/firewalld），与安全组互不影响。
               </Alert>
             ) : null}
             {model.fw.native_active ? (
@@ -67,11 +71,21 @@ export default function FirewallPage() {
                 本机 {model.fw.native_tool} 有规则在生效（可能含 Docker 等组件写入的规则），面板暂不托管其规则。
               </Alert>
             ) : null}
-            <Alert tone="warn" title={model.fw.cloud ? '未安装面板托管的系统防火墙' : '未检测到受支持的防火墙'}>
-              {model.fw.message || '当前系统未检测到 ufw 或 firewalld。'}
-              <div className="mt-3"><Button type="primary" loading={model.installing} onClick={() => void model.installFw()}>一键安装防火墙（默认安装）</Button></div>
-              <p className="mt-2 text-xs text-muted">自动识别发行版：Debian/Ubuntu 安装 ufw，RHEL 系安装 firewalld。启用前会自动放行 SSH(22/tcp) 与面板端口，防止锁死远程访问。</p>
-            </Alert>
+            {model.directOpen ? (
+              <Alert tone="info" title="本机端口直接放行（未安装系统防火墙）">
+                本机没有生效中的防火墙规则，所有端口在本机层面直接放行。
+                {model.fw.cloud ? '' : '外部访问是否可达取决于上游网络策略。'}
+                如需加强防护，可一键安装系统防火墙（启用前自动放行 SSH 与面板端口）。
+                <div className="mt-3"><Button size="sm" loading={model.installing} onClick={() => void model.installFw()}>一键安装防火墙</Button></div>
+                <p className="mt-2 text-xs text-muted">自动识别发行版：Debian/Ubuntu 安装 ufw，RHEL 系安装 firewalld。</p>
+              </Alert>
+            ) : (
+              <Alert tone="warn" title={model.fw.cloud ? '未安装面板托管的系统防火墙' : '未检测到受支持的防火墙'}>
+                {model.fw.message || '当前系统未检测到 ufw 或 firewalld。'}
+                <div className="mt-3"><Button type="primary" loading={model.installing} onClick={() => void model.installFw()}>一键安装防火墙（默认安装）</Button></div>
+                <p className="mt-2 text-xs text-muted">自动识别发行版：Debian/Ubuntu 安装 ufw，RHEL 系安装 firewalld。启用前会自动放行 SSH(22/tcp) 与面板端口，防止锁死远程访问。</p>
+              </Alert>
+            )}
           </>
         ) : (
           <>

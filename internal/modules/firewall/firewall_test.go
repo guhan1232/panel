@@ -203,6 +203,7 @@ func indexOf(s, sub string) int {
 	}
 	return -1
 }
+
 // detect 探测结果应缓存：重复调用不再执行 --version 探测命令；resetDetect 后重新探测。
 func TestDetectCacheAndReset(t *testing.T) {
 	oldRunner := runFirewall

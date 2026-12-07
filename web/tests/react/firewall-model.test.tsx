@@ -78,4 +78,19 @@ describe('useFirewallModel（云服务器防火墙状态）', () => {
     expect(result.current.fw.native_tool).toBe('')
     expect(result.current.toolLabel).toBe('未检测到防火墙')
   })
+
+  it('云服务器端口直通：绿色正常态，不再红色警示', async () => {
+    setup({ tool: 'none', enabled: false, anti_scan: false, cloud: '华为云', direct_open: true })
+    const { result } = await boot()
+    expect(result.current.directOpen).toBe(true)
+    expect(result.current.toolLabel).toBe('端口直通 · 云安全组管控')
+    expect(result.current.statusTone).toBe('ok')
+  })
+
+  it('非云环境端口直通：中性正常态', async () => {
+    setup({ tool: 'none', enabled: false, anti_scan: false, direct_open: true })
+    const { result } = await boot()
+    expect(result.current.toolLabel).toBe('端口直通 · 未安装防火墙')
+    expect(result.current.statusTone).toBe('neutral')
+  })
 })
