@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -78,14 +79,52 @@ func Register(api gin.IRouter, listen string, gdb *gorm.DB) {
 	g.POST("/install", install)
 }
 
+// detect 结果缓存：防火墙工具在面板运行期不变，缓存避免每次状态查询/规则操作
+// 都重复执行 --version 探测命令（开关与刷新延迟的主要来源之一）。TTL 兜底，
+// 一键安装成功后 resetDetect 立即失效，让新装工具被识别。
+var (
+	detectMu   sync.RWMutex
+	detectTool string
+	detectErr  error
+	detectAt   time.Time
+)
+
+const detectTTL = 5 * time.Minute
+
 func detect() (string, error) {
+	detectMu.RLock()
+	if detectTool != "" || detectErr != nil {
+		tool, err, at := detectTool, detectErr, detectAt
+		detectMu.RUnlock()
+		if at.Add(detectTTL).After(time.Now()) {
+			return tool, err
+		}
+	} else {
+		detectMu.RUnlock()
+	}
+	detectMu.Lock()
+	defer detectMu.Unlock()
+	// 双重检查：并发探测时另一协程可能已完成
+	if (detectTool != "" || detectErr != nil) && detectAt.Add(detectTTL).After(time.Now()) {
+		return detectTool, detectErr
+	}
 	if out, _, err := runFirewall("firewall", 10*time.Second, "ufw", "--version"); err == nil && strings.Contains(out, "ufw") {
+		detectTool, detectErr, detectAt = "ufw", nil, time.Now()
 		return "ufw", nil
 	}
 	if _, _, err := runFirewall("firewall", 10*time.Second, "firewall-cmd", "--version"); err == nil {
+		detectTool, detectErr, detectAt = "firewalld", nil, time.Now()
 		return "firewalld", nil
 	}
-	return "", fmt.Errorf("未检测到 ufw 或 firewalld（面板需部署在 Linux 上）")
+	detectTool, detectErr, detectAt = "", fmt.Errorf("未检测到 ufw 或 firewalld（面板需部署在 Linux 上）"), time.Now()
+	return "", detectErr
+}
+
+// resetDetect 清除探测缓存（安装防火墙后调用，使新工具立即被识别）。
+func resetDetect() {
+	detectMu.Lock()
+	detectTool, detectErr, detectAt = "", nil, time.Time{}
+	detectMu.Unlock()
 }
 
 // detectPM 探测包管理器（debian→apt，rhel→dnf/yum）。
@@ -160,10 +199,15 @@ func switchFw(c *gin.Context) {
 		} else {
 			out, code, err = runFirewall("firewall", 60*time.Second, "sh", "-c", "systemctl enable --now firewalld")
 			if err == nil && code == 0 {
+				// 防自锁端口一次性批量放行（一条 firewall-cmd 携带全部 --add-port + 单次 reload），
+				// 逐条串行会为每个端口各起一次进程并各等一次锁，是开关卡顿的主要来源。
+				args := make([]string, 0, len(sshPorts)+2)
+				args = append(args, "--permanent")
 				for _, p := range sshPorts {
-					_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
+					args = append(args, "--add-port="+p+"/tcp")
 				}
-				_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
+				args = append(args, "--add-port="+panelPort()+"/tcp")
+				_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", args...)
 				_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 			}
 		}
@@ -798,6 +842,7 @@ func install(c *gin.Context) {
 		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
 	slog.Info("防火墙安装完成", "tool", tool, "panel_port", panelPort(), "ssh_ports", strings.Join(sshPorts, "/"))
+	resetDetect() // 新装的工具立即被识别，无需等探测缓存过期
 	core.OK(c, gin.H{"ok": true, "tool": tool, "ssh_ports": sshPorts,
 		"message": "安装完成，已放行 SSH(" + strings.Join(sshPorts, "/") + "/tcp) 与面板端口 " + panelPort() + "/tcp"})
 }

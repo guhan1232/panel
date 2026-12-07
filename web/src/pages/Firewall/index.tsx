@@ -27,7 +27,7 @@ export default function FirewallPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <StatusPill label={model.toolLabel} tone={model.fw.tool === 'none' ? 'danger' : model.fw.enabled ? 'ok' : 'warn'} />
-            {model.fw.tool !== 'none' ? <Switch isSelected={model.fw.enabled} onChange={(value) => void model.switchFw(value)} aria-label="启用防火墙"><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control></Switch.Content></Switch> : null}
+            {model.fw.tool !== 'none' ? <Switch isSelected={model.fw.enabled} isDisabled={model.switching} onChange={(value) => void model.switchFw(value)} aria-label="启用防火墙"><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control></Switch.Content></Switch> : null}
             {model.backendNote ? <span className="text-xs text-muted">{model.backendNote}</span> : null}
           </div>
           <div className="flex items-center gap-2">
@@ -39,7 +39,7 @@ export default function FirewallPage() {
                     { id: 'import', label: '导入规则' },
                     { id: 'export', label: '导出规则' },
                     { id: 'sync', label: '同步规则', disabled: model.syncing },
-                    { id: 'anti-scan', label: model.fw.anti_scan ? '关闭端口防扫描' : '开启端口防扫描' }
+                    { id: 'anti-scan', label: model.fw.anti_scan ? '关闭端口防扫描' : '开启端口防扫描', disabled: model.antiScanning }
                   ]}
                   onAction={(action) => {
                     if (action === 'import') model.setImportOpen(true)

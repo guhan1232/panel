@@ -57,32 +57,34 @@ export function useFirewallModel() {
   const [loading, setLoading] = useState(false)
   const [installing, setInstalling] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const [antiScanning, setAntiScanning] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
   const [form, setForm] = useState<FirewallForm>(emptyForm)
   const [errors, setErrors] = useState({ ports: '', source: '' })
-  const reloadTimers = useRef<number[]>([])
-
-  useEffect(() => () => {
-    for (const timer of reloadTimers.current) window.clearTimeout(timer)
-  }, [])
+  // load 竞态保护：操作后快速连点/并发刷新时，仅允许最新一次请求回填状态
+  const loadSeq = useRef(0)
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current
     setLoading(true)
     try {
-      const status = await api.get('/firewall/status') as FirewallStatus
+      const [status, ruleRows] = await Promise.all([
+        api.get('/firewall/status') as Promise<FirewallStatus>,
+        api.get('/firewall/rules') as Promise<FirewallRule[]>
+      ])
+      if (seq !== loadSeq.current) return
       setFw({
         tool: status.tool,
         enabled: !!status.enabled,
         anti_scan: !!status.anti_scan,
         message: status.message || ''
       })
-      if (status.tool !== 'none') {
-        setRules(await api.get('/firewall/rules') as FirewallRule[])
-      }
+      setRules(Array.isArray(ruleRows) ? ruleRows : [])
     } finally {
-      setLoading(false)
+      if (seq === loadSeq.current) setLoading(false)
     }
   }, [])
 
@@ -193,15 +195,29 @@ export function useFirewallModel() {
   }
 
   const toggleAntiScan = async () => {
+    if (antiScanning) return
     const enable = !fw.anti_scan
-    const r: any = await api.post('/firewall/anti-scan', { enabled: enable }, { timeout: 300000 })
-    toast.success(r?.message || (enable ? '防扫描已开启' : '防扫描已关闭'))
-    void load()
+    setAntiScanning(true)
+    try {
+      const r: any = await api.post('/firewall/anti-scan', { enabled: enable }, { timeout: 300000 })
+      toast.success(r?.message || (enable ? '防扫描已开启' : '防扫描已关闭'))
+    } finally {
+      setAntiScanning(false)
+      void load()
+    }
   }
 
   const switchFw = async (value: boolean) => {
-    await api.post('/firewall/switch', { enabled: value })
-    toast.success(value ? '防火墙已启用' : '防火墙已关闭')
+    if (switching) return
+    setSwitching(true)
+    setFw((cur) => ({ ...cur, enabled: value })) // 乐观更新：开关立即翻转，不等后端命令跑完
+    try {
+      const r: any = await api.post('/firewall/switch', { enabled: value }, { timeout: 180000 })
+      toast.success(r?.message || (value ? '防火墙已启用' : '防火墙已关闭'))
+    } finally {
+      setSwitching(false)
+      void load() // 以服务器真实状态为准回填；失败时命令可能已部分生效，同样刷新
+    }
   }
 
   const installFw = async () => {
@@ -233,6 +249,8 @@ export function useFirewallModel() {
     loading,
     installing,
     syncing,
+    switching,
+    antiScanning,
     toolLabel,
     backendNote,
     addOpen,

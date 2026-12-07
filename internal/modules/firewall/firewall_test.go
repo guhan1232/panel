@@ -82,7 +82,7 @@ func TestFirewalldHandlersPreflightOutbound(t *testing.T) {
 			}
 			oldDB, oldRunner := dbh, runFirewall
 			dbh = db
-			t.Cleanup(func() { dbh, runFirewall = oldDB, oldRunner })
+			t.Cleanup(func() { dbh, runFirewall = oldDB, oldRunner; resetDetect() })
 			writes := 0
 			runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
 				if reflect.DeepEqual(args, []string{"--version"}) {
@@ -202,4 +202,106 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+// detect 探测结果应缓存：重复调用不再执行 --version 探测命令；resetDetect 后重新探测。
+func TestDetectCacheAndReset(t *testing.T) {
+	oldRunner := runFirewall
+	t.Cleanup(func() { runFirewall = oldRunner; resetDetect() })
+	resetDetect()
+	probes := 0
+	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
+		if strings.Join(args, " ") == "--version" {
+			probes++
+			if name == "ufw" {
+				return "ufw 0.36", 0, nil
+			}
+		}
+		return "", 0, nil
+	}
+	for i := 0; i < 3; i++ {
+		tool, err := detect()
+		if err != nil || tool != "ufw" {
+			t.Fatalf("detect %d: %s %v", i, tool, err)
+		}
+	}
+	if probes != 1 {
+		t.Fatalf("缓存未生效：探测命令执行了 %d 次", probes)
+	}
+	resetDetect()
+	if _, err := detect(); err != nil {
+		t.Fatal(err)
+	}
+	if probes != 2 {
+		t.Fatalf("resetDetect 未清除缓存：探测命令执行了 %d 次", probes)
+	}
+}
+
+// 双工具都探测失败时，错误结果同样缓存，避免每次操作都白跑两条探测命令。
+func TestDetectCacheCachesFailure(t *testing.T) {
+	oldRunner := runFirewall
+	t.Cleanup(func() { runFirewall = oldRunner; resetDetect() })
+	resetDetect()
+	probes := 0
+	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
+		if strings.Join(args, " ") == "--version" {
+			probes++
+		}
+		return "", 1, fmt.Errorf("not installed")
+	}
+	for i := 0; i < 3; i++ {
+		tool, err := detect()
+		if err == nil || tool != "" || !strings.Contains(err.Error(), "未检测到") {
+			t.Fatalf("detect %d: %s %v", i, tool, err)
+		}
+	}
+	if probes != 2 {
+		t.Fatalf("失败结果未缓存：探测命令执行了 %d 次（期望 2：ufw+firewall-cmd 各一次）", probes)
+	}
+}
+
+// firewalld 开关启用：防自锁端口须一次性批量放行（一条 --permanent 多 --add-port）+ 单次 reload，
+// 不再逐端口串行起进程。
+func TestSwitchFwFirewalldBatchAllow(t *testing.T) {
+	oldRunner, oldPanel := runFirewall, panelListen
+	t.Cleanup(func() { runFirewall, panelListen = oldRunner, oldPanel; resetDetect() })
+	panelListen = ":27958"
+	resetDetect()
+	var calls [][]string
+	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case name == "ufw" && joined == "--version":
+			return "", 1, fmt.Errorf("not installed")
+		case name == "firewall-cmd" && joined == "--version":
+			return "firewalld 1.2", 0, nil
+		case name == "sh" && (strings.Contains(joined, "ss -tlnp") || strings.Contains(joined, "sshd_config")):
+			return "", 0, nil // 探测不到 SSH 端口 → 回退 22
+		}
+		calls = append(calls, append([]string{name}, args...))
+		return "", 0, nil
+	}
+	router := gin.New()
+	router.POST("/switch", switchFw)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/switch", strings.NewReader(`{"enabled":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || resp.Code != 0 {
+		t.Fatalf("启用失败: %d %s", w.Code, w.Body.String())
+	}
+	want := [][]string{
+		{"sh", "-c", "systemctl enable --now firewalld"},
+		{"firewall-cmd", "--permanent", "--add-port=22/tcp", "--add-port=27958/tcp"},
+		{"firewall-cmd", "--reload"},
+	}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("调用序列不符（应为批量放行）:\n got: %v\nwant: %v", calls, want)
+	}
 }
