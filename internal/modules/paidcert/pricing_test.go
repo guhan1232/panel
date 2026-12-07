@@ -359,7 +359,14 @@ func TestInviteRedeemRejects(t *testing.T) {
 	good, _ := generateCode(testKey(t), 7)
 	tampered := func() string {
 		b := []byte(good)
-		b[20] ^= 0x01 // 翻转签名区一位（Base32 编码下对应字符必然变化）
+		// 签名区一个字符替换为不同合法字符；不能用位翻转：'A'^1='@'、'Z'^1='[' 落出
+		// Base32 字母表，会命中"字符无效"而非"兑换码无效"分支（原位恰为 A/Z 概率 2/32，
+		// 曾致 CI 概率性红灯）。原位恰为 'B' 时换 'C'，保证篡改必然生效且字符合法。
+		if good[20] == 'B' {
+			b[20] = 'C'
+		} else {
+			b[20] = 'B'
+		}
 		return string(b)
 	}()
 	wrongKey, _ := generateCode(otherKey(t), 7)
