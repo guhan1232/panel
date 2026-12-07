@@ -58,6 +58,15 @@ func TestDecodeTampered(t *testing.T) {
 	code, _ := generateCode(key, 7)
 	mutate := func(pos int, to byte) string {
 		b := []byte(code)
+		// 原位恰好已是目标字符（随机 ID/签名命中，概率 1/32）时换一个不同的合法字符，
+		// 保证确实发生篡改；否则"篡改"等于原码，验签通过属正常行为（曾致 CI 概率性红灯）。
+		if b[pos] == to {
+			if to == 'B' {
+				to = 'C'
+			} else {
+				to = 'B'
+			}
+		}
 		b[pos] = to
 		return string(b)
 	}
