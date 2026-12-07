@@ -221,6 +221,38 @@ func TestEnsureFallsBackToSelfSignedWithoutOpenSSL(t *testing.T) {
 	}
 }
 
+// 迁移失败（无 openssl 时无法用内置 CA 重签）必须保留现有证书继续运行，不得返回错误
+// （曾因裸错误返回致 serve() os.Exit(1)，服务器陷入崩溃重启循环）。
+func TestEnsureKeepsExistingCertWhenMigrationFails(t *testing.T) {
+	old := opensslBin
+	opensslBin = "hanyuxin-missing-openssl-for-test"
+	t.Cleanup(func() { opensslBin = old })
+	dir := t.TempDir()
+	oldCert, oldKey := issueTestSelfSigned(t)
+	certPath := filepath.Join(dir, "panel.crt")
+	keyPath := filepath.Join(dir, "panel.key")
+	if err := os.WriteFile(certPath, oldCert, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, oldKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotCert, gotKey, err := Ensure(dir)
+	if err != nil {
+		t.Fatalf("Ensure 迁移失败应保留现有证书而不是报错: %v", err)
+	}
+	if gotCert != certPath || gotKey != keyPath {
+		t.Fatalf("路径不符: %s %s", gotCert, gotKey)
+	}
+	got, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, oldCert) {
+		t.Fatal("现有证书被意外替换")
+	}
+}
+
 func issueTestSelfSigned(t *testing.T) ([]byte, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

@@ -144,11 +144,17 @@ func ensure(dir string, force bool, extraDNS []string, extraIPs []net.IP) (strin
 	certPath := filepath.Join(dir, "panel.crt")
 	keyPath := filepath.Join(dir, "panel.key")
 	if !force {
-		changed, err := ReplaceSelfSigned(certPath, keyPath)
-		if err != nil {
-			return "", "", err
-		}
-		if !changed {
+		changed, migErr := ReplaceSelfSigned(certPath, keyPath)
+		if migErr != nil {
+			// 迁移失败（如老系统 OpenSSL<3.5 无法用内置 ML-DSA CA 重签自签证书）不阻断启动：
+			// 保留现有证书直接运行，与 serve() 的迁移降级语义一致（迁移失败不落新证书）；
+			// 现有证书缺失才继续走下方签发（含自签兜底）。
+			if _, err := os.Stat(certPath); err == nil {
+				if _, err2 := os.Stat(keyPath); err2 == nil {
+					return certPath, keyPath, nil
+				}
+			}
+		} else if !changed {
 			if _, err := os.Stat(certPath); err == nil {
 				if _, err2 := os.Stat(keyPath); err2 == nil {
 					return certPath, keyPath, nil
