@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react'
 import {
-  BadgeCheck, Bell, Box, Coins, Connection, Cpu, Crosshair, FileText, Folder, Gauge, Monitor,
+  BadgeCheck, Bell, Box, Coins, Connection, Cpu, Crosshair, FileText, Folder, Gauge, KeyRound, Monitor,
   Network, Rocket, Server, Settings, Share2, Shield, Store, Timer, Users
 } from '../icons'
 import { t } from '../i18n'
@@ -46,6 +46,8 @@ export function allNavGroups(role: string): NavGroup[] {
         { path: '/proc', label: t('进程管理'), icon: Cpu },
         { path: '/tunnel', label: t('隧道穿透'), icon: Network },
         { path: '/nodes', label: t('节点管理'), icon: Share2 },
+        // SSH 管理：后端与终端同权限门槛（Admin/Operator），viewer 隐藏
+        ...(role !== 'viewer' ? [{ path: '/ssh', label: t('SSH 管理'), icon: KeyRound } satisfies NavItem] : []),
         { path: '/security', label: t('安全中心'), icon: Shield },
         { path: '/certs', label: t('SSL 证书'), icon: BadgeCheck }
       ]

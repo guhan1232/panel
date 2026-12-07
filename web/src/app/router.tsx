@@ -21,6 +21,7 @@ const Terminal = lazy(() => import('../pages/Terminal'))
 const Proc = lazy(() => import('../pages/Proc'))
 const Tunnel = lazy(() => import('../pages/Tunnel'))
 const Nodes = lazy(() => import('../pages/Nodes'))
+const SshOps = lazy(() => import('../pages/SshOps'))
 const SoftStore = lazy(() => import('../pages/SoftStore'))
 const McServer = lazy(() => import('../pages/McServer'))
 const DockerStore = lazy(() => import('../pages/DockerStore'))
@@ -132,6 +133,7 @@ export function AppRoutes() {
             <Route path="proc" element={<RoutedPage page={Proc} />} />
             <Route path="tunnel" element={<RoutedPage page={Tunnel} />} />
             <Route path="nodes" element={<RoutedPage page={Nodes} />} />
+            <Route path="ssh" element={<RoutedPage page={SshOps} />} />
             <Route path="softstore" element={<RoutedPage page={SoftStore} />} />
             <Route path="mcserver" element={<RoutedPage page={McServer} />} />
             <Route path="dockerstore" element={<RoutedPage page={DockerStore} />} />

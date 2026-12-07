@@ -20,6 +20,7 @@ const dictionaries: Record<string, Record<string, string>> = {
     '进程管理': 'Processes',
     '隧道穿透': 'Tunnel',
     '节点管理': 'Nodes',
+    'SSH 管理': 'SSH Admin',
     '安全中心': 'Security',
     'SSL 证书': 'SSL Certs',
     '审计日志': 'Audit Log',

@@ -64,5 +64,6 @@ export {
   Bot,
   Globe,
   ListChecks,
-  ScanLine
+  ScanLine,
+  KeyRound
 } from 'lucide-react'
