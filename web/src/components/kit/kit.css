@@ -30,3 +30,4 @@
 @import "@heroui/styles/components/radio.css" layer(components);
 @import "@heroui/styles/components/pagination.css" layer(components);
 @import "@heroui/styles/components/textarea.css" layer(components);
+@import "@heroui/styles/components/progress-bar.css" layer(components);

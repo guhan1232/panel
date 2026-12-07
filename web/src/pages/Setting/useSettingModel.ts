@@ -546,6 +546,8 @@ export function useSettingModel() {
   const [upChecking, setUpChecking] = useState(false)
   const [upgrading, setUpgrading] = useState(false)
   const [upApplying, setUpApplying] = useState(false)
+  const [upProgress, setUpProgress] = useState<any>(null)
+  const progressTimerRef = useRef<number | null>(null)
   const [upInfo, upInfoRef, setUpInfo] = useRefState<any>({ current: '', remote: '', arch: '', binary_url: '', sha256: '', notes: '', has_update: false, reachable: undefined, err: '' })
 
   const checkUpgrade = async () => {
@@ -555,6 +557,79 @@ export function useSettingModel() {
       setUpInfo((await api.post('/setting/upgrade/check', {})) as any)
     } finally {
       setUpChecking(false)
+    }
+  }
+
+  const stopProgressPoll = () => {
+    if (progressTimerRef.current != null) {
+      window.clearInterval(progressTimerRef.current)
+      progressTimerRef.current = null
+    }
+  }
+
+  // 面板已进入重启阶段：关掉按钮 loading，转入「轮询恢复后自动刷新」的等待流程
+  const beginWaitRecovery = () => {
+    setUpApplying(false)
+    setUpgrading(true)
+    toast.info('面板正在重启，恢复后自动刷新页面…')
+    void (async () => {
+      for (let i = 0; i < 40 && !disposedRef.current; i++) {
+        await new Promise((r) => setTimeout(r, 3000))
+        if (disposedRef.current) return
+        try {
+          await api.get('/setting/brand', { silent: true } as any)
+          toast.success('面板已升级至 v' + (upInfoRef.current.remote || '') + ' 并重启完成')
+          setTimeout(() => location.reload(), 1200)
+          return
+        } catch {
+          /* 尚未恢复，继续等 */
+        }
+      }
+      if (!disposedRef.current) toast.warning('面板重启时间较长，请稍后手动刷新页面核对版本')
+    })()
+  }
+
+  // 轮询升级进度（800ms 一次）：error 停轮询并报错；restart/done 转入重启等待
+  const startProgressPoll = () => {
+    stopProgressPoll()
+    progressTimerRef.current = window.setInterval(() => {
+      if (disposedRef.current) {
+        stopProgressPoll()
+        return
+      }
+      void (async () => {
+        try {
+          const d: any = await api.get('/setting/upgrade/progress', { silent: true } as any)
+          if (disposedRef.current) return
+          setUpProgress(d)
+          if (d?.stage === 'error') {
+            stopProgressPoll()
+            toast.error(d?.err || '升级失败')
+          } else if (d?.stage === 'restart' || d?.stage === 'done') {
+            stopProgressPoll()
+            beginWaitRecovery()
+          }
+        } catch {
+          /* 单次失败忽略（网络抖动），下次继续 */
+        }
+      })()
+    }, 800)
+  }
+
+  // 页面刷新 / 首次进入时恢复进行中的升级进度（apply 受理后刷新页面不丢进度条）
+  const resumeUpgradeProgress = async () => {
+    try {
+      const d: any = await api.get('/setting/upgrade/progress', { silent: true } as any)
+      if (disposedRef.current || !d) return
+      if (d.running) {
+        setUpProgress(d)
+        startProgressPoll()
+      } else if (d.stage === 'restart' || d.stage === 'done') {
+        setUpProgress(d)
+        beginWaitRecovery()
+      }
+    } catch {
+      /* 忽略 */
     }
   }
 
@@ -570,29 +645,16 @@ export function useSettingModel() {
     }
     setUpApplying(true)
     try {
+      // 受理即返回：后续进度（下载/校验/备份/替换/重启）走进度条轮询展示
       await api.post('/setting/upgrade/apply', {
         binary_url: upInfoRef.current.binary_url,
         urls: upInfoRef.current.urls && upInfoRef.current.urls.length ? upInfoRef.current.urls : [upInfoRef.current.binary_url],
         sha256: upInfoRef.current.sha256 || '',
         encoding: upInfoRef.current.encoding || ''
-      }, { timeout: 900000 })
-      // 面板正在替换重启：轮询恢复后自动刷新（silent：重启期间的失败不逐次弹窗）
+      }, { timeout: 30000 })
       setUpApplying(false)
-      setUpgrading(true)
-      toast.info('面板正在重启，恢复后自动刷新页面…')
-      for (let i = 0; i < 40 && !disposedRef.current; i++) {
-        await new Promise((r) => setTimeout(r, 3000))
-        if (disposedRef.current) return
-        try {
-          await api.get('/setting/brand', { silent: true } as any)
-          toast.success('面板已升级至 v' + (upInfoRef.current.remote || '') + ' 并重启完成')
-          setTimeout(() => location.reload(), 1200)
-          return
-        } catch {
-          /* 尚未恢复，继续等 */
-        }
-      }
-      toast.warning('面板重启时间较长，请稍后手动刷新页面核对版本')
+      setUpProgress({ running: true, stage: 'download', percent: 0, downloaded: 0, total: 0, message: '升级任务已受理…' })
+      startProgressPoll()
     } finally {
       setUpApplying(false)
     }
@@ -1289,6 +1351,7 @@ export function useSettingModel() {
     loadOAuth()
     handleOauthBoundQuery()
     checkUpgrade().catch(() => {})
+    resumeUpgradeProgress()
     try {
       await loadBrand()
       if (disposedRef.current) return
@@ -1307,6 +1370,7 @@ export function useSettingModel() {
     return () => {
       window.clearTimeout(boot)
       disposedRef.current = true
+      stopProgressPoll()
     }
   }, [])
 
@@ -1314,7 +1378,7 @@ export function useSettingModel() {
     /* 总览与共享 */
     auth, isAdmin, panelOrigin, tab, onTab,
     panelInfo, loadInfo,
-    upInfo, upChecking, upgrading, upApplying, checkUpgrade, applyUpgrade,
+    upInfo, upChecking, upgrading, upApplying, upProgress, checkUpgrade, applyUpgrade,
     /* 外观与导航 */
     bgCfg, bgPreview, bgUrl, setBgUrl, bgUploading, bgSaving, checkBgFile, uploadBg, saveBgUrl, clearBg, loadBg,
     navHidden, navSaving, toggleNav, saveNavHidden, resetNavHidden, loadNavHidden,

@@ -1,11 +1,48 @@
 import type { ReactNode } from 'react'
 import { Database, RefreshCw, Rocket, Save, Server, Upload } from 'lucide-react'
 import {
-  Alert, Button, CodeBlock, Descriptions, Dialog, FormField, PageHeader, Panel,
+  Alert, Button, CodeBlock, Descriptions, Dialog, FormField, PageHeader, Panel, Progress,
   SelectField, StatusPill
 } from '../../components/kit'
 import { FilePick } from './FilePick'
 import { restoreItemOptions, type SettingModel } from './useSettingModel'
+
+/* 升级阶段文案（与后端 upgradeProgressState 的 stage 对应） */
+const UP_STAGE_LABEL: Record<string, string> = {
+  download: '下载升级包',
+  verify: '校验 SHA256',
+  backup: '备份当前二进制',
+  replace: '替换面板文件',
+  restart: '重启面板',
+  done: '升级完成',
+  error: '升级失败'
+}
+
+const fmtMB = (n: number) => `${(n / 1048576).toFixed(1)} MB`
+
+function UpgradeProgressBox({ progress }: { progress: any }) {
+  const totalKnown = Number(progress.total) > 0
+  const sizeText = totalKnown
+    ? `${fmtMB(Number(progress.downloaded))} / ${fmtMB(Number(progress.total))}`
+    : `${fmtMB(Number(progress.downloaded))}（大小未知）`
+  const failed = progress.stage === 'error'
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-separator p-3">
+      <div className="flex items-baseline justify-between gap-2 text-[13px]">
+        <span className="font-medium">{UP_STAGE_LABEL[progress.stage] || '升级中'}</span>
+        <span className="min-w-0 text-right font-mono text-xs text-muted">
+          {failed ? '已中止' : progress.percent >= 0 ? `${progress.percent}% · ${sizeText}` : sizeText}
+        </span>
+      </div>
+      <Progress
+        value={progress.percent}
+        color={failed ? 'danger' : progress.stage === 'restart' || progress.stage === 'done' ? 'success' : 'accent'}
+      />
+      {progress.message && !failed ? <p className="text-xs text-muted">{progress.message}</p> : null}
+      {failed ? <Alert tone="danger">升级失败：{progress.err || '未知原因'}</Alert> : null}
+    </div>
+  )
+}
 
 function KvRow({ label, mono, children }: { label: string; mono?: boolean; children: ReactNode }) {
   return (
@@ -96,7 +133,8 @@ export default function OpsTab({ model }: { model: SettingModel }) {
           {model.upInfo.notes ? <p className="text-xs text-muted">{model.upInfo.notes}</p> : null}
           {model.upInfo.err ? <p className="text-xs text-muted">清单不可达：{model.upInfo.err}（可在配置 upgrade_manifest_url 更换升级源）</p> : null}
 
-          {model.upgrading ? <Alert tone="warn">正在下载校验并替换二进制，面板将自动重启（约 10~30 秒不可访问），页面会在恢复后自动刷新…</Alert> : null}
+          {model.upProgress ? <UpgradeProgressBox progress={model.upProgress} /> : null}
+          {!model.upProgress && model.upgrading ? <Alert tone="warn">正在下载校验并替换二进制，面板将自动重启（约 10~30 秒不可访问），页面会在恢复后自动刷新…</Alert> : null}
           <Alert tone="warn">升级前自动备份当前二进制为 *.bak；SHA256 不符的包将被拒绝安装。</Alert>
         </Panel>
       </div>

@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,6 +42,7 @@ type Module struct {
 	cfg            *config.Config
 	cert           *cert.Module
 	restoreCommand func(string, time.Duration, string, ...string) (string, int, error)
+	upProgress     upgradeProgressState // 在线自升级任务进度（内存态，重启后自然清零）
 }
 
 func New(db *gorm.DB, cfg *config.Config, certMod *cert.Module) *Module {
@@ -57,6 +59,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/panel-restore/rollback", m.panelRestoreRollback)
 	g.POST("/upgrade/check", m.upgradeCheck)
 	g.POST("/upgrade/apply", m.upgradeApply)
+	g.GET("/upgrade/progress", m.upgradeProgress)
 	// 移动 APP（docs/APP.md §7 F3）：对外地址 / APK 分发 / 自更新元数据
 	g.GET("/app-config", m.appConfigGet)
 	g.POST("/app-config", m.appConfigSet)
@@ -792,14 +795,127 @@ func gunzipIfNeeded(r io.Reader, enc string) (io.Reader, func(), error) {
 	return gz, func() { gz.Close() }, nil
 }
 
-// upgradeApply 执行自升级：多地址下载（gzip 自动解压）→ SHA256 校验 → 备份 → 原子替换 → 重启。
-func (m *Module) upgradeApply(c *gin.Context) {
-	var req struct {
-		BinaryURL string   `json:"binary_url"` // 旧字段，兼容
-		URLs      []string `json:"urls"`       // 回退地址列表
-		SHA256    string   `json:"sha256"`
-		Encoding  string   `json:"encoding"`
+// ---- 在线升级进度（内存态；同一时刻仅允许一个任务，前端轮询 /upgrade/progress 渲染进度条） ----
+
+// upgradeProgressState 自升级任务进度。stage 取值：
+// download → verify → backup → replace → restart（面板即将重启）| done | error。
+// percent 为整体百分比（0~100）；下载总量未知时为 -1，前端改以已下载字节量展示。
+type upgradeProgressState struct {
+	mu         sync.Mutex
+	running    bool
+	stage      string
+	percent    int
+	downloaded int64
+	total      int64
+	message    string
+	err        string
+}
+
+// tryStart 抢占升级任务（互斥），成功时重置状态并进入 download 阶段。
+func (p *upgradeProgressState) tryStart() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.running {
+		return false
 	}
+	p.running = true
+	p.stage = "download"
+	p.percent = 0
+	p.downloaded = 0
+	p.total = 0
+	p.message = ""
+	p.err = ""
+	return true
+}
+
+func (p *upgradeProgressState) set(stage string, percent int, message string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stage, p.percent, p.message = stage, percent, message
+}
+
+func (p *upgradeProgressState) setTotal(total int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.total = total
+	if total <= 0 {
+		p.percent = -1 // 总量未知：前端展示已下载字节量而非百分比
+	}
+}
+
+// addDownloaded 下载计数：下载阶段映射到整体 0~95%，后续校验/备份/替换在 96~100 推进。
+func (p *upgradeProgressState) addDownloaded(n int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.downloaded += n
+	if p.total > 0 {
+		percent := int(p.downloaded * 95 / p.total)
+		if percent > 95 {
+			percent = 95
+		}
+		if percent < 0 {
+			percent = 0
+		}
+		p.percent = percent
+	} else {
+		p.percent = -1
+	}
+}
+
+// fail 任务失败（running 复位，stage=error 供前端展示错误原因）。
+func (p *upgradeProgressState) fail(err string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.running = false
+	p.stage = "error"
+	p.err = err
+}
+
+// finish 进入终态阶段（restart/done）：running 复位、percent 置满。
+func (p *upgradeProgressState) finish(stage, message string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.running = false
+	p.stage = stage
+	p.percent = 100
+	p.message = message
+}
+
+func (p *upgradeProgressState) snapshot() gin.H {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return gin.H{
+		"running": p.running, "stage": p.stage, "percent": p.percent,
+		"downloaded": p.downloaded, "total": p.total,
+		"message": p.message, "err": p.err,
+	}
+}
+
+// progressBody 下载计数包装：统计原始（gzip 前）字节，与 HTTP Content-Length 口径一致。
+type progressBody struct {
+	r io.Reader
+	p *upgradeProgressState
+}
+
+func (b *progressBody) Read(buf []byte) (int, error) {
+	n, err := b.r.Read(buf)
+	if n > 0 {
+		b.p.addDownloaded(int64(n))
+	}
+	return n, err
+}
+
+type upgradeApplyReq struct {
+	BinaryURL string   `json:"binary_url"` // 旧字段，兼容
+	URLs      []string `json:"urls"`       // 回退地址列表
+	SHA256    string   `json:"sha256"`
+	Encoding  string   `json:"encoding"`
+}
+
+// upgradeApply 受理自升级：参数校验通过后异步执行（下载 → SHA256 校验 → 备份 → 原子替换 → 重启），
+// 立即返回受理结果；进度通过 GET /upgrade/progress 轮询获取。
+func (m *Module) upgradeApply(c *gin.Context) {
+	var req upgradeApplyReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
@@ -827,14 +943,31 @@ func (m *Module) upgradeApply(c *gin.Context) {
 			return
 		}
 	}
+	if !m.upProgress.tryStart() {
+		core.Err(c, 409, "已有升级任务在进行中，请等待其完成后再试")
+		return
+	}
+	go m.runUpgrade(req)
+	core.OK(c, gin.H{"ok": true, "started": true})
+}
+
+// upgradeProgress GET /upgrade/progress：当前（或最近一次）自升级任务进度。
+func (m *Module) upgradeProgress(c *gin.Context) {
+	core.OK(c, m.upProgress.snapshot())
+}
+
+// runUpgrade 执行自升级任务（upgradeApply 受理后异步运行）：
+// 多地址下载（gzip 自动解压）→ SHA256 校验 → 备份 → 原子替换 → 重启，全程更新进度。
+func (m *Module) runUpgrade(req upgradeApplyReq) {
 	tmp, err := os.CreateTemp("", "hanyuxin-upgrade-*")
 	if err != nil {
-		core.Err(c, 500, err.Error())
+		m.upProgress.fail(err.Error())
 		return
 	}
 	defer tmp.Close()
 	defer os.Remove(tmp.Name())
 
+	m.upProgress.set("download", 0, "连接升级源…")
 	// 多地址依次尝试：非 200 / 下载中断都切下一个
 	var lastErr error
 	downloaded := false
@@ -855,7 +988,8 @@ func (m *Module) upgradeApply(c *gin.Context) {
 			if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 				return err
 			}
-			body, closer, err := gunzipIfNeeded(resp.Body, req.Encoding)
+			m.upProgress.setTotal(resp.ContentLength)
+			body, closer, err := gunzipIfNeeded(&progressBody{r: resp.Body, p: &m.upProgress}, req.Encoding)
 			if err != nil {
 				return err
 			}
@@ -878,61 +1012,62 @@ func (m *Module) upgradeApply(c *gin.Context) {
 		slog.Warn("升级下载地址失败，尝试下一个", "url", u, "err", err.Error())
 	}
 	if !downloaded {
-		core.Err(c, 500, "下载失败: "+lastErr.Error())
+		m.upProgress.fail("下载失败: " + lastErr.Error())
 		return
 	}
+	m.upProgress.set("verify", 96, "校验 SHA256…")
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		core.Err(c, 500, err.Error())
+		m.upProgress.fail(err.Error())
 		return
 	}
 	h := sha256.New()
 	size, err := io.Copy(h, tmp)
 	if err != nil {
-		core.Err(c, 500, "校验失败: "+err.Error())
+		m.upProgress.fail("校验失败: " + err.Error())
 		return
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	if !strings.EqualFold(got, strings.TrimSpace(req.SHA256)) {
-		core.Err(c, 400, "SHA256 校验失败: got "+got)
+		m.upProgress.fail("SHA256 校验失败: got " + got)
 		return
 	}
 	n := size
 
 	exe, err := os.Executable()
 	if err != nil {
-		core.Err(c, 500, err.Error())
+		m.upProgress.fail(err.Error())
 		return
 	}
 	exePath, _ := filepath.Abs(exe)
 	// 备份当前二进制（流式拷贝，避免把二进制整体读入内存——GOMEMLIMIT 64MiB 下 amd64 包约 100MB 会顶爆）
+	m.upProgress.set("backup", 98, "备份当前二进制…")
 	if err := copyFile(exePath, exePath+".bak", 0o755); err != nil {
-		core.Err(c, 500, "备份当前二进制失败: "+err.Error())
+		m.upProgress.fail("备份当前二进制失败: " + err.Error())
 		return
 	}
 	// 赋权 + 原子替换（下载临时文件已完成下载与 SHA256 校验）
+	m.upProgress.set("replace", 99, "写入并替换面板二进制…")
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		core.Err(c, 500, err.Error())
+		m.upProgress.fail(err.Error())
 		return
 	}
 	if err := copyFile(tmp.Name(), exePath+".new", 0o755); err != nil {
-		core.Err(c, 500, "写入新二进制失败: "+err.Error())
+		m.upProgress.fail("写入新二进制失败: " + err.Error())
 		return
 	}
 	if err := os.Rename(exePath+".new", exePath); err != nil {
-		core.Err(c, 500, "替换二进制失败: "+err.Error())
+		m.upProgress.fail("替换二进制失败: " + err.Error())
 		return
 	}
 	slog.Info("面板二进制已替换，准备重启", "from", core.Version, "size", n)
+	m.upProgress.finish("restart", "升级包已就位，正在重启面板…")
 
-	// 响应先行，随后异步重启（systemd 环境由守护进程拉起；否则 exec 自身）
-	core.OK(c, gin.H{"ok": true, "restarting": true})
-	go func() {
-		time.Sleep(800 * time.Millisecond)
-		if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart hanyuxin || systemctl restart digong 2>/dev/null"); err != nil {
-			slog.Warn("systemctl 重启不可用，改用 exec 自重启")
-			_ = syscall.Exec(exePath, os.Args, os.Environ())
-		}
-	}()
+	// 异步重启（systemd 环境由守护进程拉起；否则 exec 自身）
+	time.Sleep(800 * time.Millisecond)
+	if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart hanyuxin || systemctl restart digong 2>/dev/null"); err != nil {
+		slog.Warn("systemctl 重启不可用，改用 exec 自重启")
+		_ = syscall.Exec(exePath, os.Args, os.Environ())
+	}
 }
 
 // shQuote POSIX 单引号转义（恢复脚本路径含空格/特殊字符时防注入）。
