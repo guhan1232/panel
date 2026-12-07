@@ -3,6 +3,7 @@ import api from '../../api'
 import { authStore } from '../../app/stores/auth'
 import { useStore } from '../../app/stores/react'
 import { confirmBox, toast } from '../../feedback'
+import { readTextFile } from '../../utils'
 
 export interface NodeInfo { id: number; name: string; hostname: string; os: string; arch: string; ip: string; last_seen?: string; version: string }
 export interface NodeRow { node: NodeInfo; online: boolean }
@@ -63,6 +64,11 @@ export function useNodesModel() {
   }
   const openSSH = () => { setSSHForm(emptySSHForm()); setSDlg(true) }
   const updateSSH = <K extends keyof ReturnType<typeof emptySSHForm>>(key: K, value: ReturnType<typeof emptySSHForm>[K]) => setSSHForm((current) => ({ ...current, [key]: value }))
+  const pickKeyFile = (picked: File | File[]) => {
+    const file = Array.isArray(picked) ? picked[0] : picked
+    if (!file) return
+    void readTextFile(file).then((text) => { if (text.trim()) updateSSH('private_key', text) }).catch(() => toast.warning('读取私钥文件失败'))
+  }
   const runSSHInstall = async () => {
     if (!sshForm.host.trim()) return toast.warning('请填写目标主机')
     if (sshForm.auth_type === 'password' && !sshForm.password) return toast.warning('请填写 SSH 密码')
@@ -167,7 +173,7 @@ export function useNodesModel() {
 
   return {
     auth, nodes, loading, token, onlineCount, agentCmd, load, copyCmd, regenToken,
-    sDlg, setSDlg, sRunning, sshForm, updateSSH, openSSH, runSSHInstall,
+    sDlg, setSDlg, sRunning, sshForm, updateSSH, pickKeyFile, openSSH, runSSHInstall,
     mDlg, closeMetrics, mRange, changeRange, loadMetrics, mNode, metricHistory, metricLoading, openMetrics,
     eDlg, setEDlg, eNode, eScript, setEScript, eTimeout, setETimeout, eResult, eRunning, openExec, runExec, del,
     fDlg, setFDlg, fNode, fPath, setFPath, files, fLoading, openFiles, loadFiles, enterDir, fUp, downloadFile, deleteFile, uploadFile,

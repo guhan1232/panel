@@ -63,6 +63,16 @@ export function codeBg(): string {
   return getComputedStyle(document.documentElement).getPropertyValue('--ui-code-bg').trim() || '#141a22'
 }
 
+/** 读取本地文本文件内容（UTF-8）：供"从本地选择私钥/证书文件"后填入表单等场景。 */
+export function readTextFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'))
+    reader.readAsText(file)
+  })
+}
+
 export function fmtTime(t?: string | number | null): string {
   if (!t) return '-'
   const d = new Date(t)

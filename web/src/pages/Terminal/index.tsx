@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
-import { ArrowDown, ArrowUp, Link2, Monitor, Plus, Server, Settings, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Link2, Monitor, Plus, Server, Settings, Upload, X } from 'lucide-react'
+import { FilePick } from '../Setting/FilePick'
 import { Alert, Button, DataTable, Dialog, Drawer, EmptyState, FormField, Input, NumberField, PageHeader, Panel, PasswordInput, RadioGroup, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
 import type { HostInfo, TermTab } from './term-session'
 import { useTerminalModel, type HostForm } from './useTerminalModel'
@@ -67,7 +68,13 @@ export default function TerminalPage() {
         </Panel>
         <Panel title="认证" dense>
           <FormField label="认证方式"><RadioGroup label="认证方式" value={model.dlg.authType} onChange={(value) => model.updateDlg('authType', value as HostForm['authType'])} options={[{ value: 'password', label: '密码' }, { value: 'key', label: '私钥' }]} /></FormField>
-          {model.dlg.authType === 'password' ? <FormField label="密码"><PasswordInput value={model.dlg.password} onChange={(value) => model.updateDlg('password', value)} placeholder={model.dlg.mode === 'edit' ? '留空表示不修改' : ''} /></FormField> : <><FormField label="私钥" help="支持粘贴 PEM 私钥、私钥链接（http(s):// 直链）或面板机路径（如 ~/.ssh/id_rsa），保存或连接时自动获取。"><TextAreaField value={model.dlg.privateKey} onChange={(value) => model.updateDlg('privateKey', value)} rows={4} className="font-mono" placeholder="粘贴 PEM，或填私钥链接 / 面板机路径" /></FormField><FormField label="私钥口令（可选）"><PasswordInput value={model.dlg.passphrase} onChange={(value) => model.updateDlg('passphrase', value)} /></FormField></>}
+          {model.dlg.authType === 'password' ? <FormField label="密码"><PasswordInput value={model.dlg.password} onChange={(value) => model.updateDlg('password', value)} placeholder={model.dlg.mode === 'edit' ? '留空表示不修改' : ''} /></FormField> : <>
+            <FormField label="私钥" help="支持从本地选择私钥文件、粘贴 PEM 私钥、私钥链接（http(s):// 直链）或面板机路径（如 ~/.ssh/id_rsa），保存或连接时自动获取。">
+              <FilePick size="sm" icon={Upload} ariaLabel="选择本地私钥文件" onSelect={model.pickKeyFile}>选择私钥文件…</FilePick>
+              <TextAreaField value={model.dlg.privateKey} onChange={(value) => model.updateDlg('privateKey', value)} rows={4} className="mt-2 font-mono" placeholder="粘贴 PEM，或填私钥链接 / 面板机路径" />
+            </FormField>
+            <FormField label="私钥口令（可选）"><PasswordInput value={model.dlg.passphrase} onChange={(value) => model.updateDlg('passphrase', value)} /></FormField>
+          </>}
           {model.dlg.mode === 'quick' ? <Alert tone="warn" title="临时连接">临时连接的凭据只在本次会话内存中使用，不落库、不保存。</Alert> : null}
         </Panel>
       </Drawer>

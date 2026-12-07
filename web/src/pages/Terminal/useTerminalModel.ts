@@ -3,6 +3,7 @@ import api from '../../api'
 import { usePage } from '../../app/page'
 import { confirmBox, toast } from '../../feedback'
 import { TermTab, THEMES, type HostInfo, type TabMsg } from './term-session'
+import { readTextFile } from '../../utils'
 
 export interface TerminalTab { id: number; title: string; status: 'connecting' | 'connected' | 'closed' }
 export interface HostForm { mode: 'quick' | 'new' | 'edit'; id: number; name: string; host: string; port: number; username: string; authType: 'password' | 'key'; password: string; privateKey: string; passphrase: string }
@@ -92,6 +93,11 @@ export function useTerminalModel() {
     setDlgOpen(false)
     toast.success('已保存')
     void loadHosts()
+  }
+  const pickKeyFile = (picked: File | File[]) => {
+    const file = Array.isArray(picked) ? picked[0] : picked
+    if (!file) return
+    void readTextFile(file).then((text) => { if (text.trim()) updateDlg('privateKey', text) }).catch(() => toast.warning('读取私钥文件失败'))
   }
   const moveHost = async (index: number, direction: number) => {
     if (index < 0) return
@@ -190,7 +196,7 @@ export function useTerminalModel() {
   const dlgTitle = dlg.mode === 'edit' ? '编辑主机' : dlg.mode === 'quick' ? '快速连接（不保存）' : '新增收藏主机'
   return {
     hosts, hostRows, tabs, activeId, sessions, themeName, fontSize, fullscreen, keysOpen, keysDraft, keyItems, dlgOpen, dlg, dlgTitle,
-    activate, closeTab, openHost, openLocal, openQuick, openAdd, openEdit, updateDlg, setDlgOpen, dlgOk, moveHost, removeHost,
+    activate, closeTab, openHost, openLocal, openQuick, openAdd, openEdit, updateDlg, setDlgOpen, dlgOk, pickKeyFile, moveHost, removeHost,
     copySelection, pasteClipboard, clearTerminal, changeFont, applyTheme, setFullscreen, sendKey, openKeys, setKeysOpen, setKeysDraft, saveKeys,
     themeOptions: Object.entries(THEMES).map(([value, theme]) => ({ value, label: theme.name })),
     paneBg: (THEMES[themeName] || THEMES.dark).bg,
