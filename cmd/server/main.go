@@ -362,8 +362,8 @@ func serve(srv *http.Server, cfg *config.Config, dataDir string) {
 			}
 			slog.Info("已生成中间 CA 证书", "cert", cert)
 		} else if changed, migrateErr := selfcert.ReplaceSelfSigned(cert, key); migrateErr != nil {
-			slog.Error("迁移旧自签证书失败", "err", migrateErr)
-			os.Exit(1)
+			// 迁移失败不阻断启动：老系统 OpenSSL<3.5 无法用内置 ML-DSA CA 重签，保留现有证书继续跑
+			slog.Warn("旧自签证书迁移失败，保留现有证书继续运行（内置 ML-DSA CA 签发需系统 OpenSSL 3.5+）", "err", migrateErr)
 		} else if changed {
 			slog.Info("旧自签证书已迁移到内置面板中间 CA", "cert", cert)
 		}

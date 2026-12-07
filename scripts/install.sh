@@ -16,7 +16,8 @@
 #   --no-firewall     跳过防火墙端口自动放行
 #   --force           非升级模式下忽略「已安装」检查强制重装
 #
-# 说明：默认使用内置面板中间 CA（ML-DSA-65，需 OpenSSL 3.5+）；也可用 --ca-cert/--ca-key 指定自定义经典 CA。
+# 说明：默认由面板首次启动自动签发 HTTPS 证书（内置面板 ML-DSA-65 CA 需系统 OpenSSL 3.5+；
+# 老 OpenSSL 系统面板会自动降级本地自签，面板/FRP 两条 CA 链不混用）。也可用 --ca-cert/--ca-key 指定自定义经典 CA。
 set -euo pipefail
 
 REPO="https://cnb.cool/hanyuxin/panel"
@@ -55,10 +56,9 @@ case "$ARCH" in
   *) die "暂不支持架构: $ARCH" ;;
 esac
 
-# 依赖预检：默认内置 ML-DSA CA 签发与配置改写依赖 python3/openssl，提前报错避免装到一半失败
+# 依赖预检：默认模式证书由面板自身签发（纯 Go 兜底），脚本仅需 curl；
+# python3/openssl 仅 --ca-cert/--ca-key 自定义 CA 模式需要，进入该分支时再检查
 command -v curl >/dev/null || die "需要 curl"
-command -v python3 >/dev/null || die "需要 python3（用于写配置）"
-command -v openssl >/dev/null || die "需要 openssl（内置 ML-DSA CA 需 OpenSSL 3.5+）"
 
 # 升级语义：已安装且未显式 --upgrade 时提示用 --upgrade（--force 覆盖此检查）
 if [[ -x "$INSTALL_DIR/hanyuxin" && "$UPGRADE" == "0" && "$FORCE" == "0" && -z "$BIN_ARG" ]]; then
@@ -142,29 +142,24 @@ log_level: info
 EOF
 fi
 
-# ---- 3. 证书：内置面板中间 CA 优先；已有自定义证书保留，由面板迁移旧自签 ----
+# ---- 3. 证书：默认由面板首启自动签发（内置 ML-DSA CA）；--ca-cert/--ca-key 自定义 CA 由脚本签发 ----
+CA_RAW_BASE="$REPO/-/git/raw/main/internal/selfcert/pki"
 CERT_MODE=existing
 if [[ -n "$CA_CERT_ARG" && -n "$CA_KEY_ARG" ]]; then
   CERT_MODE=custom
 elif [[ "$CONFIG_EXISTED" == "0" ]] || ! grep -qE '^\s+cert:\s*\S+' "$INSTALL_DIR/config.yaml"; then
-  CERT_MODE=builtin
+  CERT_MODE=panel
 fi
 
-if [[ "$CERT_MODE" != "existing" ]]; then
+if [[ "$CERT_MODE" == "custom" ]]; then
+  command -v openssl >/dev/null || die "自定义 CA 脚本签发需要 openssl"
+  command -v python3 >/dev/null || die "自定义 CA 模式写配置需要 python3"
   CA_DIR="$INSTALL_DIR/certs/ca"
   mkdir -p "$CA_DIR"
-  if [[ "$CERT_MODE" == "custom" ]]; then
-    log "使用自定义中间 CA 签发面板证书（有效期跟随 CA）..."
-    openssl x509 -in "$CA_CERT_ARG" -noout >/dev/null 2>&1 || die "CA 证书无效"
-    cp -f "$CA_CERT_ARG" "$CA_DIR/ca.crt"
-    cp -f "$CA_KEY_ARG" "$CA_DIR/ca.key"
-  else
-    log "使用内置面板中间 CA 签发证书（ML-DSA-65，有效期跟随 CA）..."
-    CA_RAW_BASE="$REPO/-/git/raw/main/internal/selfcert/pki"
-    curl -fsSL "$CA_RAW_BASE/mianbanzjg.crt" -o "$CA_DIR/ca.crt" || die "下载内置面板 CA 证书失败"
-    curl -fsSL "$CA_RAW_BASE/mianbanzjg.key" -o "$CA_DIR/ca.key" || die "下载内置面板 CA 私钥失败"
-    curl -fsSL "$CA_RAW_BASE/rootcag.crt" -o "$CA_DIR/rootcag.crt" || die "下载面板根证书失败"
-  fi
+  log "使用自定义中间 CA 签发面板证书（有效期跟随 CA）..."
+  openssl x509 -in "$CA_CERT_ARG" -noout >/dev/null 2>&1 || die "CA 证书无效"
+  cp -f "$CA_CERT_ARG" "$CA_DIR/ca.crt"
+  cp -f "$CA_KEY_ARG" "$CA_DIR/ca.key"
   chmod 600 "$CA_DIR/ca.key"
   openssl x509 -in "$CA_DIR/ca.crt" -noout >/dev/null 2>&1 || die "CA 证书无效"
   mkdir -p "$INSTALL_DIR/certs"
@@ -184,7 +179,7 @@ EOF
   openssl req -new -key "$INSTALL_DIR/certs/panel.key" -subj "/CN=${PANEL_IP}/O=mianban" -out "$INSTALL_DIR/certs/panel.csr"
   openssl x509 -req -in "$INSTALL_DIR/certs/panel.csr" -CA "$CA_DIR/ca.crt" -CAkey "$CA_DIR/ca.key" \
     -CAserial "$CA_DIR/ca.srl" -CAcreateserial -days "$CA_DAYS" -extfile "$INSTALL_DIR/certs/panel.ext" \
-    -out "$INSTALL_DIR/certs/panel.crt" 2>/dev/null || die "CA 签发失败（内置 ML-DSA CA 需 OpenSSL 3.5+，或检查自定义 CA 证书与私钥是否匹配）"
+    -out "$INSTALL_DIR/certs/panel.crt" 2>/dev/null || die "CA 签发失败（检查自定义 CA 证书与私钥是否匹配；ML-DSA CA 需 OpenSSL 3.5+）"
   rm -f "$INSTALL_DIR/certs/panel.csr"
   cat "$INSTALL_DIR/certs/panel.crt" "$CA_DIR/ca.crt" > "$INSTALL_DIR/certs/panel.chain.crt"
   chmod 600 "$INSTALL_DIR/certs/panel.key"
@@ -199,6 +194,15 @@ else:
     s = s.replace('server:\n', f'server:\n  tls:\n    enabled: true\n    cert: {d}/certs/panel.chain.crt\n    key: {d}/certs/panel.key\n', 1)
 open(p, 'w').write(s)
 PY
+elif [[ "$CERT_MODE" == "panel" ]]; then
+  # 配置里 tls.enabled=true 且不写 cert/key：面板首启 serve() 自动 Ensure 签发
+  # （OpenSSL>=3.5 走内置 ML-DSA CA；老 OpenSSL/无 openssl 环境面板纯 Go 兜底自签，两条 CA 链不混用）
+  log "证书将由面板首次启动自动签发（内置 ML-DSA-65 CA；系统 OpenSSL<3.5 时自动降级本地自签）..."
+  mkdir -p "$INSTALL_DIR/certs/ca"
+  # 根证书仅用于客户端导入信任（可选资源，下载失败不阻断安装）
+  curl -fsSL "$CA_RAW_BASE/rootcag.crt" -o "$INSTALL_DIR/certs/ca/rootcag.crt" \
+    || log "面板根证书下载失败（不影响运行，可手动获取: $CA_RAW_BASE/rootcag.crt）"
+  ok "证书签发将在面板启动时完成（SAN 含公网 IP/localhost）"
 else
   log "保留现有证书配置；旧自签证书将在面板启动时自动迁移并备份"
 fi
@@ -289,11 +293,14 @@ echo " 寒语馨面板${UPGRADE:+升级}完成"
 echo " 访问地址: $URL"
 if [[ "$SCHEME" == "https" ]]; then
   case "$CERT_MODE" in
-    builtin) echo " 证书说明: 内置面板中间 CA 签发（ML-DSA-65，有效期跟随 CA）" ;;
+    panel)
+      echo " 证书说明: 面板首启自动签发（内置 ML-DSA-65 CA；系统 OpenSSL<3.5 时自动降级本地自签）"
+      echo " 根证书: $INSTALL_DIR/certs/ca/rootcag.crt（内置 CA 签发成功时，客户端可导入信任）"
+      echo " 签发结果确认: journalctl -u $SERVICE -n 20"
+      ;;
     custom) echo " 证书说明: 自定义中间 CA 签发（有效期跟随 CA）" ;;
     *) echo " 证书说明: 保留现有证书；旧自签证书由面板自动迁移并备份" ;;
   esac
-  [[ "$CERT_MODE" == "builtin" ]] && echo " 根证书: $INSTALL_DIR/certs/ca/rootcag.crt（客户端需导入信任）"
 fi
 if [[ "$UPGRADE" == "1" ]]; then
   echo " 升级模式: 配置与数据未变动；异常回滚: cp $INSTALL_DIR/hanyuxin.bak-* $INSTALL_DIR/hanyuxin"

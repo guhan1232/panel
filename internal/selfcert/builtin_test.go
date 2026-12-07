@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,29 @@ func requireOpenSSL(t *testing.T) {
 	if _, err := exec.LookPath("openssl"); err != nil {
 		t.Skip("openssl unavailable")
 	}
+}
+
+// mlDSAOpenSSL 系统 openssl 是否支持 ML-DSA（3.5+，面板内置 CA 签发的前提）。
+func mlDSAOpenSSL(t *testing.T) bool {
+	t.Helper()
+	out, err := exec.Command("openssl", "version").CombinedOutput()
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) < 2 {
+		return false
+	}
+	parts := strings.Split(fields[1], ".")
+	if len(parts) < 2 {
+		return false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return major > 3 || (major == 3 && minor >= 5)
 }
 
 func runOpenSSL(t *testing.T, args ...string) []byte {
@@ -46,6 +70,14 @@ func TestIssueFromBuiltinCA(t *testing.T) {
 		{name: "frp", ca: BuiltinFRPCA, root: "pki/frp-classic-ca.crt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.ca == BuiltinPanelCA && !mlDSAOpenSSL(t) {
+				// OpenSSL<3.5：面板 ML-DSA 签发必须失败——不回退其它 CA，防止面板/FRP 两条 CA 链混用
+				_, _, err := IssueFromBuiltinCA(tc.ca, "test.example", []net.IP{net.ParseIP("127.0.0.1")}, []string{"test.example"}, x509.ExtKeyUsageServerAuth)
+				if err == nil {
+					t.Fatal("OpenSSL<3.5 时面板 ML-DSA 签发应失败（不得回退其它 CA）")
+				}
+				return
+			}
 			certPEM, keyPEM, err := IssueFromBuiltinCA(tc.ca, "test.example", []net.IP{net.ParseIP("127.0.0.1")}, []string{"test.example"}, x509.ExtKeyUsageServerAuth)
 			if err != nil {
 				t.Fatal(err)
@@ -86,7 +118,9 @@ func TestIssueFromBuiltinCA(t *testing.T) {
 }
 
 func TestReplaceSelfSigned(t *testing.T) {
-	requireOpenSSL(t)
+	if !mlDSAOpenSSL(t) {
+		t.Skip("openssl lacks ML-DSA (need 3.5+); no-openssl fallback covered by TestEnsureFallsBackToSelfSignedWithoutOpenSSL")
+	}
 	dir := t.TempDir()
 	oldCert, oldKey := issueTestSelfSigned(t)
 	certPath := filepath.Join(dir, "panel.crt")
@@ -133,6 +167,57 @@ func TestReplaceSelfSigned(t *testing.T) {
 	changed, err = ReplaceSelfSigned(certPath, keyPath)
 	if err != nil || changed {
 		t.Fatalf("second migration changed=%v err=%v", changed, err)
+	}
+}
+
+// 无 openssl 环境（老系统 OpenSSL<3.5 / Windows 桌面版）下，面板首启 Ensure 必须兜底自签保证可用。
+func TestEnsureFallsBackToSelfSignedWithoutOpenSSL(t *testing.T) {
+	old := opensslBin
+	opensslBin = "hanyuxin-missing-openssl-for-test"
+	t.Cleanup(func() { opensslBin = old })
+	dir := t.TempDir()
+	certPath, keyPath, err := EnsureForce(dir)
+	if err != nil {
+		t.Fatalf("EnsureForce: %v", err)
+	}
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		t.Fatal("invalid certificate PEM")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(cert.RawIssuer, cert.RawSubject) {
+		t.Fatal("兜底证书应为本地自签（issuer==subject）")
+	}
+	if _, err := tls.X509KeyPair(certPEM, mustReadFile(t, keyPath)); err != nil {
+		t.Fatalf("兜底证书无法被 Go TLS 加载: %v", err)
+	}
+	hasIP := false
+	for _, ip := range cert.IPAddresses {
+		if ip.Equal(net.ParseIP("127.0.0.1")) {
+			hasIP = true
+		}
+	}
+	if !hasIP {
+		t.Fatalf("SAN 缺少 127.0.0.1: %v", cert.IPAddresses)
+	}
+	hasDNS := false
+	for _, name := range cert.DNSNames {
+		if name == "localhost" {
+			hasDNS = true
+		}
+	}
+	if !hasDNS {
+		t.Fatalf("SAN 缺少 localhost: %v", cert.DNSNames)
+	}
+	if cert.NotAfter.Sub(cert.NotBefore) < 9*365*24*time.Hour {
+		t.Fatalf("兜底证书有效期应约 10 年: %v", cert.NotAfter.Sub(cert.NotBefore))
 	}
 }
 

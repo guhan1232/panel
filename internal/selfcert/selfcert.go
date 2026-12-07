@@ -164,7 +164,14 @@ func ensure(dir string, force bool, extraDNS []string, extraIPs []net.IP) (strin
 	ips = append(ips, extraIPs...)
 	certPEM, keyPEM, err := IssueFromBuiltinCA(BuiltinPanelCA, "hanyuxin-panel", ips, dns, x509.ExtKeyUsageServerAuth)
 	if err != nil {
-		return "", "", err
+		// 系统 OpenSSL<3.5（ML-DSA 签发不可用）或无 openssl 环境（如 Windows 桌面版）：
+		// 降级为本地自签证书保证面板可用（自签不属于任何内置 CA，避免 CA 混用）；
+		// 待环境支持 ML-DSA 后由 ReplaceSelfSigned 自动迁移到内置面板 CA 链。
+		fallbackPEM, fallbackKey, fbErr := selfSignedFallback(ips, dns)
+		if fbErr != nil {
+			return "", "", fmt.Errorf("内置面板 CA 签发失败: %w；自签兜底也失败: %v", err, fbErr)
+		}
+		certPEM, keyPEM = fallbackPEM, fallbackKey
 	}
 	if err := writeCertPair(certPath, keyPath, certPEM, keyPEM); err != nil {
 		return "", "", err
@@ -205,6 +212,17 @@ func parseKeyPair(caCertPEM, caKeyPEM []byte) (*x509.Certificate, crypto.Private
 // IssueFromCA 用经典中间 CA 给指定 IP/域名签发叶子证书，有效期跟随 CA。
 // 返回值 certPEM 已拼好证书链（叶子 + CA）。
 func IssueFromCA(caCertPEM, caKeyPEM []byte, ips []net.IP, dns []string) (certPEM, keyPEM []byte, err error) {
+	return issueWithUsage(caCertPEM, caKeyPEM, "", ips, dns, x509.ExtKeyUsageServerAuth)
+}
+
+// issueWithUsage IssueFromCA 的 EKU/CN 参数化版本（frp 客户端证书需要 clientAuth）。
+// cn 为空时按"首个 IP → 首个域名 → hanyuxin-panel"推导。
+func issueWithUsage(caCertPEM, caKeyPEM []byte, cn string, ips []net.IP, dns []string, usage x509.ExtKeyUsage) (certPEM, keyPEM []byte, err error) {
+	// SAN 合法性校验（非法 DNS 名如含空格一律拒绝，与 ML-DSA openssl 路径行为一致）
+	ips, dns, err = cleanSANs(ips, dns)
+	if err != nil {
+		return nil, nil, err
+	}
 	ca, caKey, err := parseKeyPair(caCertPEM, caKeyPEM)
 	if err != nil {
 		return nil, nil, err
@@ -213,14 +231,15 @@ func IssueFromCA(caCertPEM, caKeyPEM []byte, ips []net.IP, dns []string) (certPE
 	if err != nil {
 		return nil, nil, err
 	}
-	cn := ""
-	if len(ips) > 0 {
-		// 面板以 IP 访问为主，CN 优先取第一个 IP
-		cn = ips[0].String()
-	} else if len(dns) > 0 {
-		cn = dns[0]
-	} else {
-		cn = "hanyuxin-panel"
+	if cn == "" {
+		if len(ips) > 0 {
+			// 面板以 IP 访问为主，CN 优先取第一个 IP
+			cn = ips[0].String()
+		} else if len(dns) > 0 {
+			cn = dns[0]
+		} else {
+			cn = "hanyuxin-panel"
+		}
 	}
 	// 正常 CA 签发：有效期跟随 CA（不设固定上限），留 24h 余量避免链校验边界问题
 	notAfter := ca.NotAfter.Add(-24 * time.Hour)
@@ -230,7 +249,7 @@ func IssueFromCA(caCertPEM, caKeyPEM []byte, ips []net.IP, dns []string) (certPE
 		NotBefore:             time.Now().Add(-1 * time.Hour),
 		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		ExtKeyUsage:           []x509.ExtKeyUsage{usage},
 		BasicConstraintsValid: true,
 		IPAddresses:           ips,
 		DNSNames:              dns,
@@ -246,6 +265,43 @@ func IssueFromCA(caCertPEM, caKeyPEM []byte, ips []net.IP, dns []string) (certPE
 		return nil, nil, err
 	}
 	return chain, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), nil
+}
+
+// selfSignedFallback 纯 Go 生成 10 年期 ECDSA P-256 本地自签证书。
+// 仅作为内置 ML-DSA CA 签发不可用时的兜底（OpenSSL<3.5 或无 openssl 环境）：
+// 不经过任何内置 CA，保证面板/FRP 两条 CA 链不混用；环境支持后由迁移逻辑自动换成内置 CA 链。
+func selfSignedFallback(ips []net.IP, dns []string) (certPEM, keyPEM []byte, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	cn := "hanyuxin-panel"
+	if len(ips) > 0 {
+		cn = ips[0].String()
+	} else if len(dns) > 0 {
+		cn = dns[0]
+	}
+	tmpl := x509.Certificate{
+		SerialNumber:          bigSerial(),
+		Subject:               pkix.Name{CommonName: cn, Organization: []string{"mianban"}},
+		NotBefore:             time.Now().Add(-1 * time.Hour),
+		NotAfter:              time.Now().AddDate(10, 0, 0),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           ips,
+		DNSNames:              dns,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("本地自签失败: %w", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), nil
 }
 
 // Inspect 读取证书 PEM 的主题与有效期（用于状态展示）。

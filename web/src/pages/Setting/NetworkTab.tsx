@@ -52,7 +52,7 @@ export default function NetworkTab({ model }: { model: SettingModel }) {
             默认使用内置面板中间 CA，证书有效期跟随 CA；旧自签证书会在升级后自动迁移并保留备份。云服务器 NAT 下公网 IP 不在网卡上，请在上方显式填写访问 IP 以保证证书 SAN 匹配。应用后面板自动重启为 HTTPS。
           </p>
           <Alert tone="info">
-            内置 CA 使用 ML-DSA-65 后量子签名。Go 标准客户端暂不能验证该证书链；Agent/APP 指纹连接不受影响，桌面端与普通 API 客户端需使用支持 ML-DSA 的客户端或导入信任根。
+            内置 CA 使用 ML-DSA-65 后量子签名。Go 标准客户端暂不能验证该证书链；Agent/APP 指纹连接不受影响，桌面端与普通 API 客户端需使用支持 ML-DSA 的客户端或导入信任根。系统 OpenSSL 低于 3.5 时无法用内置 CA 签发，面板会自动降级为本地自签证书（功能不受影响），升级 OpenSSL 后重新签发即可回到内置 CA 链。
           </Alert>
         </Panel>
 

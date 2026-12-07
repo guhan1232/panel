@@ -52,8 +52,27 @@ func BuiltinRootCert() ([]byte, error) {
 	return builtinPKI.ReadFile("pki/rootcag.crt")
 }
 
+// opensslBin 便于测试注入替身（无 openssl 环境走自签兜底时需要模拟不可用）。
+var opensslBin = "openssl"
+
+// IssueFromBuiltinCA 用内置 CA 签发叶子证书，证书链已拼好（叶子 + CA）。
+//   - FRP（frp-classic-ca，ECDSA P-384）：纯 Go 签发，无 openssl 依赖，任何系统可用；
+//   - 面板（mianbanzjg，ML-DSA-65）：Go x509 尚不支持 ML-DSA，签发依赖系统 OpenSSL 3.5+。
+//     老系统签发失败时由调用方降级本地自签——不回退其它 CA，保证面板/FRP 两条 CA 链不混用。
 func IssueFromBuiltinCA(caName, cn string, ips []net.IP, dns []string, usage x509.ExtKeyUsage) (certPEM, keyPEM []byte, err error) {
-	caCertPEM, caKeyPEM, err := BuiltinCA(caName)
+	if caName != BuiltinPanelCA {
+		caCertPEM, caKeyPEM, err := BuiltinCA(caName)
+		if err != nil {
+			return nil, nil, err
+		}
+		return issueWithUsage(caCertPEM, caKeyPEM, cn, ips, dns, usage)
+	}
+	return issuePanelViaOpenSSL(cn, ips, dns, usage)
+}
+
+// issuePanelViaOpenSSL 调系统 openssl 用内置面板 ML-DSA CA 签发面板叶子证书。
+func issuePanelViaOpenSSL(cn string, ips []net.IP, dns []string, usage x509.ExtKeyUsage) (certPEM, keyPEM []byte, err error) {
+	caCertPEM, caKeyPEM, err := BuiltinCA(BuiltinPanelCA)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -62,7 +81,7 @@ func IssueFromBuiltinCA(caName, cn string, ips []net.IP, dns []string, usage x50
 		return nil, nil, err
 	}
 	if cn == "" {
-		cn = caName
+		cn = BuiltinPanelCA
 	}
 	usageName := ""
 	switch usage {
@@ -85,7 +104,7 @@ func IssueFromBuiltinCA(caName, cn string, ips []net.IP, dns []string, usage x50
 	if days < 1 {
 		return nil, nil, errors.New("内置 CA 剩余有效期不足 1 天")
 	}
-	openssl, err := exec.LookPath("openssl")
+	openssl, err := exec.LookPath(opensslBin)
 	if err != nil {
 		return nil, nil, errors.New("签发证书需要 openssl（ML-DSA CA 需 OpenSSL 3.5+）")
 	}
