@@ -22,7 +22,7 @@ export const PAGE_META: Record<string, PageMeta> = {
   '/proc': { title: '进程管理', group: '系统运维', desc: '进程与 systemd 服务的实时状态和控制。' },
   '/tunnel': { title: '隧道穿透', group: '系统运维', desc: 'ReTunnel 专属管理（一键安装/配置校验/重启），兼容接管 FRP 等第三方穿透工具。' },
   '/nodes': { title: '节点管理', group: '系统运维', desc: 'Agent 反连接入、远程指标与命令执行。' },
-  '/ssh': { title: 'SSH 管理', group: '系统运维', desc: '在线修改 SSH 密码、生成密钥对并部署公钥、密码与密钥认证自由切换、生成连接配置。' },
+  '/ssh': { title: 'SSH 管理', group: '系统运维', desc: '管理面板所在服务器的 SSH：修改本机登录密码、部署密钥启用密钥登录、密码/密钥认证切换（防自锁）、生成连接配置。' },
   '/softstore': { title: '软件商店', group: '站点与服务', desc: '浏览软件模板、安装多版本运行时，并在统一工作区管理已部署实例与下载来源。' },
   '/mcserver': { title: 'MC开服', group: '站点与服务', desc: 'Minecraft 开服器：镜像源一键下载服务端核心、自动 Java 环境、进程守护与 Web 控制台，联动防火墙、计划任务、文件与隧道。' },
   '/dockerstore': { title: 'Docker 容器管理', group: '站点与服务', desc: '统一管理容器模板、运行状态、镜像、网络、存储卷和 Compose 编排。' },

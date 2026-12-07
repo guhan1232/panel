@@ -144,8 +144,8 @@ func main() {
 	// SSH 多标签终端：主机收藏 CRUD + SSH 拨号 WS（凭据加密落库）
 	term.RegisterHosts(termGrp, db, cfg)
 	term.RegisterSSH(termGrp, db, cfg)
-	// SSH 运维：在线改密码、生成密钥对、部署公钥并切换认证方式
-	term.RegisterSSHOps(termGrp, db, cfg)
+	// SSH 运维：本机 SSH 服务管理（改密码、密钥登录、认证开关、连接配置）
+	term.RegisterLocalSSH(termGrp)
 	proc.Register(protected)
 	certMod := cert.New(db, cfg.DataDir)
 	settingMod := setting.New(db, cfg, certMod)

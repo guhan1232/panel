@@ -81,9 +81,18 @@ func maskSecretToken(m string) string {
 // RunContext 执行单个命令，返回合并输出、退出码与错误；ctx 控制超时/取消。
 // 输出经有限写入器（64KB 上限）；超时按进程组整组终止（含派生子进程）。
 func RunContext(ctx context.Context, caller string, name string, args ...string) (string, int, error) {
+	return runContext(ctx, caller, name, args, "")
+}
+
+// runContext 内部执行核心：stdin 非空时经管道传入（口令等敏感数据不进命令行参数、
+// 不落命令行日志；输出日志本身仍走 maskCmdline 脱敏）。
+func runContext(ctx context.Context, caller, name string, args []string, stdin string) (string, int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	setPgid(cmd) // 平台相关：unix 以独立进程组启动，超时时整组终止
 	cmd.WaitDelay = 5 * time.Second
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var w limitedWriter
 	cmd.Stdout = &w
 	cmd.Stderr = &w
@@ -154,6 +163,17 @@ func RunShellContext(ctx context.Context, caller, script string) (string, int, e
 		return RunContext(ctx, caller, "cmd", "/c", script)
 	}
 	return RunContext(ctx, caller, "/bin/bash", "-c", script)
+}
+
+// RunStdin 带超时与标准输入的命令执行：stdin 经管道传入，口令等敏感数据
+// 不进命令行参数、不落日志（如 chpasswd 改密码）。stdin 为空时等价 Run。
+func RunStdin(caller string, timeout time.Duration, stdin string, name string, args ...string) (string, int, error) {
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return runContext(ctx, caller, name, args, stdin)
 }
 
 // RunShell 带超时的 shell 执行。
