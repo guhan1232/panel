@@ -82,7 +82,10 @@ type certMeta struct {
 	DNSAPIKey    string             `json:"dns_api_key,omitempty"`
 	DNSAPISecret string             `json:"dns_api_secret,omitempty"`
 	DNSFields    map[string]string  `json:"dns_fields,omitempty"`
-	IssuedAt     time.Time          `json:"issued_at"`
+	// PanelTLS 该证书是面板 HTTPS 当前使用的证书（系统设置页签发）：自动续期成功后
+	// 经 panelHook 回写面板证书文件，TLS 握手按 mtime 动态加载，无需重启即生效。
+	PanelTLS bool      `json:"panel_tls,omitempty"`
+	IssuedAt time.Time `json:"issued_at"`
 }
 
 // Info 对外展示的证书信息。
@@ -101,10 +104,30 @@ type Module struct {
 	db      *gorm.DB
 	dataDir string
 	alerted map[string]time.Time
+	// panelHook 面板 HTTPS 证书续期成功后的回写回调（cmd/server 装配时注入 setting 模块），
+	// 把续期出的新证书写到面板证书路径；面板 TLS 握手按 mtime 动态加载，免重启生效。
+	panelHook func(certPEM, keyPEM []byte)
 }
 
 func New(db *gorm.DB, dataDir string) *Module {
 	return &Module{db: db, dataDir: dataDir, alerted: map[string]time.Time{}}
+}
+
+// SetPanelCertHook 注入面板证书续期回写回调。
+func (m *Module) SetPanelCertHook(fn func(certPEM, keyPEM []byte)) {
+	m.panelHook = fn
+}
+
+// PanelManagedCert 面板 HTTPS 正在使用的 ACME 托管证书（meta.panel_tls 标记）；
+// 不存在时返回 nil。系统设置页据此展示"公共 CA 自动续期中"状态。
+func (m *Module) PanelManagedCert() *Info {
+	infos, metas := m.scan()
+	for i := range metas {
+		if metas[i].PanelTLS && i < len(infos) {
+			return &infos[i]
+		}
+	}
+	return nil
 }
 
 func (m *Module) Register(api gin.IRouter) {
@@ -758,17 +781,40 @@ func (m *Module) saveAccount(ca string, u *acmeUser) {
 	}
 }
 
-// IssuePublicCert 面板 HTTPS 用：HTTP-01 给域名签发公共免费 CA 证书（Let's Encrypt），返回证书/私钥目录。
+// IssuePublicCert 面板 HTTPS 用：HTTP-01 给域名或 IP 签发公共免费 CA 证书（Let's Encrypt），
+// 返回证书/私钥目录。签发标记 panel_tls：自动续期成功后经 panelHook 回写面板证书文件（免重启）。
 // 独立于「SSL 证书」页的常规签发（那边支持多 CA/DNS-01/泛域名/测试环境）。
+// IP 证书走 LE shortlived profile（约 6 天有效期），面板自动续期。
 func (m *Module) IssuePublicCert(domain, email string) (string, error) {
-	return m.issueDomains("letsencrypt", []string{domain}, email, false, nil, "", "", "http01")
+	return m.issueDomains("letsencrypt", []string{domain}, email, false, nil, "", "", "http01", true)
+}
+
+// nginxMu 串行化 HTTP-01 签发期间的 nginx 让位（stop→签发→start），避免并发续期交错启停。
+var nginxMu sync.Mutex
+
+// yieldNginx80 nginx 正在运行时临时停止以释放 80 端口（HTTP-01 挑战需要）；
+// 返回恢复函数（未运行或停止失败时返回 nil，无需恢复）。
+func yieldNginx80(tag string) func() {
+	out, _, err := execx.RunShell(tag, 10*time.Second, "systemctl is-active --quiet nginx")
+	if err != nil || strings.TrimSpace(out) != "active" {
+		return nil
+	}
+	if _, _, err := execx.RunShell(tag, 30*time.Second, "systemctl stop nginx"); err != nil {
+		return nil
+	}
+	slog.Info("ACME HTTP-01：临时停止 nginx 释放 80 端口")
+	return func() {
+		_, _, _ = execx.RunShell(tag, 30*time.Second, "systemctl start nginx")
+		slog.Info("ACME HTTP-01 完成，nginx 已恢复")
+	}
 }
 
 // issueDomains 申请证书（阻塞，HTTP-01 需 80 端口可达面板所在服务器）。
 // ca 为空默认 Let's Encrypt；EAB（kid/hmac）仅注册新账户时使用，已注册账户自动忽略。
 // challenge：http01（默认，占 80）/ tlsalpn01（占 443）/ dns01（仅域名，不支持 IP）。
 // IP 证书：仅 Let's Encrypt，强制 shortlived profile（短有效期 ~6 天），不支持 DNS 验证。
-func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac, challenge string) (string, error) {
+// panelTLS：面板 HTTPS 用证书（自动续期后回写面板证书文件）。
+func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac, challenge string, panelTLS bool) (string, error) {
 	spec := FindCA(ca)
 	ipCert := hasIPCert(domains)
 	if ipCert {
@@ -777,6 +823,20 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 		}
 		if dns != nil && dns.Provider != "" {
 			return "", fmt.Errorf("IP 证书不支持 DNS 验证，请使用 HTTP-01（80 端口）或 TLS-ALPN-01（443 端口）")
+		}
+	}
+	// HTTP-01 挑战占 80：nginx 反代 vhost 若正占用则临时让位（含自动续期路径——IP 证书
+	// 短期续期必然走 http01，nginx 不让位时续期必然失败）。
+	if dns == nil && challenge != "tlsalpn01" {
+		nginxMu.Lock()
+		restore := yieldNginx80("cert:http01")
+		if restore != nil {
+			defer func() {
+				restore()
+				nginxMu.Unlock()
+			}()
+		} else {
+			nginxMu.Unlock()
 		}
 	}
 	u, err := m.ensureAccount(spec.ID, email, eabKid, eabHmac)
@@ -846,7 +906,7 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	}
 	primary := domains[0]
 	meta := certMeta{Domains: domains, Source: "acme", Email: email, Staging: staging,
-		CA: spec.ID, EABKid: eabKid, EABHmac: eabHmac}
+		CA: spec.ID, EABKid: eabKid, EABHmac: eabHmac, PanelTLS: panelTLS}
 	if dns != nil && dns.Provider != "" {
 		meta.Challenge = "dns01"
 		meta.DNSProvider = dns.Provider
@@ -861,6 +921,10 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	certDir, err := m.saveCert(primary, res.Certificate, res.PrivateKey, meta)
 	if err != nil {
 		return "", err
+	}
+	// 面板 HTTPS 证书：续期出的新证书立即回写面板路径（TLS 握手按 mtime 动态加载，免重启）
+	if meta.PanelTLS && m.panelHook != nil {
+		m.panelHook(res.Certificate, res.PrivateKey)
 	}
 	slog.Info("证书签发成功", "ca", spec.ID, "domains", strings.Join(domains, ","), "staging", staging)
 	return certDir, nil
@@ -924,7 +988,7 @@ func (m *Module) issue(c *gin.Context) {
 		if req.Challenge == `dns01` {
 			dns = &dnsCfg{Provider: req.DNSProvider, APIKey: req.DNSAPIKey, APISecret: req.DNSAPISecret, Fields: req.DNSFields}
 		}
-		dir, issueErr = m.issueDomains(req.CA, req.Domains, req.Email, req.Staging, dns, req.EABKid, req.EABHmac, req.Challenge)
+		dir, issueErr = m.issueDomains(req.CA, req.Domains, req.Email, req.Staging, dns, req.EABKid, req.EABHmac, req.Challenge, false)
 	}()
 	select {
 	case <-done:
@@ -1026,7 +1090,7 @@ func (m *Module) issueAccount(c *gin.Context) {
 	var issueErr error
 	go func() {
 		defer close(done)
-		dir, issueErr = m.issueDomains("letsencrypt", domains, strings.TrimSpace(req.Email), false, dns, "", "", "dns01")
+		dir, issueErr = m.issueDomains("letsencrypt", domains, strings.TrimSpace(req.Email), false, dns, "", "", "dns01", false)
 	}()
 	select {
 	case <-done:
@@ -1075,7 +1139,7 @@ func (m *Module) checkExpiry() {
 			if meta.DNSProvider != "" {
 				dns = &dnsCfg{Provider: meta.DNSProvider, APIKey: meta.DNSAPIKey, APISecret: meta.DNSAPISecret, Fields: meta.DNSFields}
 			}
-			if _, err := m.issueDomains(meta.CA, meta.Domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge); err != nil {
+			if _, err := m.issueDomains(meta.CA, meta.Domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge, meta.PanelTLS); err != nil {
 				slog.Warn("证书自动续期失败", "domain", info.Domain, "err", err)
 				// N13：失败通知同样 24h 去重，避免每轮扫描重复推送
 				if last, ok := m.alerted["fail:"+info.Domain]; ok && time.Since(last) < 24*time.Hour {

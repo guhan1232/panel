@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -149,6 +151,9 @@ func main() {
 	proc.Register(protected)
 	certMod := cert.New(db, cfg.DataDir)
 	settingMod := setting.New(db, cfg, certMod)
+	// 面板 HTTPS 证书 ACME 自动续期回写：续期出的新证书直接覆盖面板证书路径，
+	// TLS 握手按 mtime 动态加载（免重启热生效），IP 短期证书续期依赖此链路
+	certMod.SetPanelCertHook(settingMod.SyncPanelCert)
 	settingMod.Register(protected)
 	// 面板备份下载（含明文凭据）：仅 admin，POST 方式
 	settingMod.RegisterAdmin(protectedAdmin)
@@ -350,6 +355,36 @@ func securityHeaders(tlsEnabled bool) gin.HandlerFunc {
 	}
 }
 
+// certLoader 面板证书文件动态加载器：TLS 握手时按证书文件 mtime 缓存加载，
+// 续期/重签覆盖 panel.crt 后新握手自动使用新证书（免重启）。IP 证书（Let's Encrypt
+// shortlived，约 6 天有效期）的自动续期依赖此机制热生效。重新加载失败时沿用已加载
+// 证书，避免证书文件短暂异常导致服务中断。
+type certLoader struct {
+	certPath, keyPath string
+	mu                sync.Mutex
+	loaded            *tls.Certificate
+	mtime             time.Time
+}
+
+func (l *certLoader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fi, err := os.Stat(l.certPath)
+	if err != nil && l.loaded == nil {
+		return nil, err // 首次加载即读不到证书：必须报错
+	}
+	if err == nil && (l.loaded == nil || !fi.ModTime().Equal(l.mtime)) {
+		if c, loadErr := tls.LoadX509KeyPair(l.certPath, l.keyPath); loadErr == nil {
+			l.loaded, l.mtime = &c, fi.ModTime()
+		} else if l.loaded == nil {
+			return nil, loadErr // 首次加载即失败：必须报错
+		} else {
+			slog.Warn("面板证书重新加载失败，沿用已加载证书", "err", loadErr)
+		}
+	}
+	return l.loaded, nil
+}
+
 func serve(srv *http.Server, cfg *config.Config, dataDir string) {
 	var err error
 	if cfg.Server.TLS.Enabled {
@@ -367,8 +402,15 @@ func serve(srv *http.Server, cfg *config.Config, dataDir string) {
 		} else if changed {
 			slog.Info("旧自签证书已迁移到内置面板中间 CA", "cert", cert)
 		}
+		// 证书动态加载：握手时按 mtime 检测证书文件变化，自动续期（含 IP 短期证书）免重启生效。
+		// NextProtos 与原 ListenAndServeTLS(cert, key) 默认行为一致（h2 + http/1.1）。
+		srv.TLSConfig = &tls.Config{
+			MinVersion:     tls.VersionTLS12,
+			NextProtos:     []string{"h2", "http/1.1"},
+			GetCertificate: (&certLoader{certPath: cert, keyPath: key}).get,
+		}
 		slog.Info("HTTPS 服务已启动", "addr", cfg.Server.Listen)
-		err = srv.ListenAndServeTLS(cert, key)
+		err = srv.ListenAndServeTLS("", "")
 	} else {
 		slog.Warn("HTTPS 未启用（可在 config.yaml 中开启 server.tls.enabled）", "addr", cfg.Server.Listen)
 		slog.Warn("TLS 关闭期间会话 Cookie 不携带 Secure 标志，凭据可能随明文请求泄露；建议尽快启用 HTTPS")

@@ -6,6 +6,7 @@ import { authStore } from '../../app/stores/auth'
 import { applyBg, brandStore, DEFAULT_PANEL_NAME, loadBrand } from '../../app/stores/brand'
 import { useStore } from '../../app/stores/react'
 import { confirmBox, promptBox, toast } from '../../feedback'
+import { isIPStr } from '../Certs/useCertsModel'
 
 /* ================= 类型 ================= */
 
@@ -883,6 +884,8 @@ export function useSettingModel() {
   const [acmeDlg, setAcmeDlg] = useState(false)
   const [acmeForm, setAcmeForm] = useState<any>({ domain: '', email: '' })
   const [caForm, setCaForm] = useState<any>({ cert: '', key: '' })
+  /* 当前签发目标是 IP（Let's Encrypt shortlived 短期证书，约 6 天，自动续期）还是域名 */
+  const acmeIsIP = isIPStr(String(acmeForm.domain || ''))
 
   const updateAcmeForm = (patch: Record<string, any>) => setAcmeForm((current: any) => ({ ...current, ...patch }))
   const updateCaForm = (patch: Record<string, any>) => setCaForm((current: any) => ({ ...current, ...patch }))
@@ -893,7 +896,7 @@ export function useSettingModel() {
 
   const acmeApply = async () => {
     if (!acmeForm.domain.trim()) {
-      toast.warning('请填写域名（需已解析到本服务器公网 IP）')
+      toast.warning('请填写域名或公网 IP（IP 将签发短期证书并自动续期）')
       return
     }
     setAcmeDlg(false)
@@ -1402,7 +1405,7 @@ export function useSettingModel() {
     /* 网络与证书 */
     tls, tlsBusy, loadTls, applyTls,
     caDlg, setCaDlg, caForm, updateCaForm, readPemFile, openCaDlg,
-    acmeDlg, setAcmeDlg, acmeForm, updateAcmeForm, openAcmeDlg, acmeApply,
+    acmeDlg, setAcmeDlg, acmeForm, updateAcmeForm, openAcmeDlg, acmeApply, acmeIsIP,
     extraIps, setExtraIps,
     nginx, nginxInstalling, proxySite, certList, proxyForm, updateProxyForm, proxySaving,
     loadProxy, installNginx, applyProxy, toggleProxy, removeProxy,

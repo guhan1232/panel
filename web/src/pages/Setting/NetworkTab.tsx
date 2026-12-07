@@ -40,7 +40,16 @@ export default function NetworkTab({ model }: { model: SettingModel }) {
               {
                 label: '中间 CA',
                 value: <StatusPill label={model.tls.ca_source === 'custom' ? '自定义 CA 已保存' : '内置面板 CA 可用'} tone={model.tls.has_ca ? 'ok' : 'neutral'} />
-              }
+              },
+              ...(model.tls.acme_managed ? [{
+                label: '公共 CA 续期',
+                value: (
+                  <StatusPill
+                    label={`Let's Encrypt 自动续期 · ${model.tls.acme_managed.domain}（剩 ${model.tls.acme_managed.days_left} 天）`}
+                    tone="ok"
+                  />
+                )
+              }] : [])
             ]}
           />
 
@@ -145,10 +154,10 @@ export default function NetworkTab({ model }: { model: SettingModel }) {
         onOk={() => void model.acmeApply()}
       >
         <div className="flex min-w-0 flex-col gap-3">
-          <FormField label="域名" required>
+          <FormField label="域名或公网 IP" required>
             <Input
               value={model.acmeForm.domain}
-              placeholder="如 panel.example.com（需已解析到本服务器公网 IP）"
+              placeholder="如 panel.example.com（需已解析到本服务器）或 203.0.113.10"
               className="font-mono"
               onChange={(value) => model.updateAcmeForm({ domain: value })}
             />
@@ -156,7 +165,11 @@ export default function NetworkTab({ model }: { model: SettingModel }) {
           <FormField label="联系邮箱（可选，到期提醒用）">
             <Input value={model.acmeForm.email} placeholder="admin@example.com" onChange={(value) => model.updateAcmeForm({ email: value })} />
           </FormField>
-          <Alert tone="warn">签发通过 HTTP-01 挑战：本服务器需占用 80 端口约 10 秒，且域名必须已解析到本服务器公网 IP。证书 90 天有效，面板自动续期。</Alert>
+          <Alert tone="warn">
+            {model.acmeIsIP
+              ? '填 IP 将签发 Let\'s Encrypt 短期证书（约 6 天有效），签发后面板自动续期、免重启热生效。签发走 HTTP-01 验证：本服务器需占用 80 端口约 10 秒，且 80 端口需外网可达。'
+              : '签发通过 HTTP-01 挑战：本服务器需占用 80 端口约 10 秒，且域名必须已解析到本服务器公网 IP。证书 90 天有效，面板自动续期。'}
+          </Alert>
         </div>
       </Dialog>
 

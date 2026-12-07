@@ -174,7 +174,16 @@ func (m *Module) tlsStatus(c *gin.Context) {
 		"has_cert":  m.cfg.Server.TLS.Cert != "",
 		"has_ca":    true,
 		"ca_source": "builtin",
-		"acme_ip":   gin.H{"supported": false, "reason": "Let's Encrypt 的 IP 证书目前仅提供 6 天短期证书且需占用 443 端口自动续期，与长期证书诉求冲突；建议使用内置中间 CA 或 Let's Encrypt 域名证书"},
+		"acme_ip":   gin.H{"supported": true, "reason": "填 IP 即签发 Let's Encrypt 短期证书（约 6 天有效），签发后面板自动续期无需人工干预；签发走 HTTP-01 验证需 80 端口外网可达"},
+	}
+	// 面板 HTTPS 正在使用的公共 CA 托管证书（自动续期状态；测试用零值 Module 无 cert 模块，需判空）
+	if m.cert != nil {
+		if pc := m.cert.PanelManagedCert(); pc != nil {
+			out["acme_managed"] = gin.H{
+				"domain": pc.Domain, "not_after": pc.NotAfter.Format("2006-01-02"),
+				"days_left": pc.DaysLeft, "auto_renew": true,
+			}
+		}
 	}
 	// CA 是否已就位
 	caDir := filepath.Join(m.cfg.DataDir, "certs", "ca")
@@ -213,7 +222,8 @@ func (m *Module) tlsStatus(c *gin.Context) {
 // tlsApply 签发证书并启用 HTTPS。三种模式：
 //   - builtin：使用内置面板中间 CA，有效期跟随 CA。
 //   - ca：使用自定义中间 CA，有效期跟随 CA。
-//   - acme：公共免费 CA（Let's Encrypt）签发域名证书（HTTP-01，需 80 端口与域名解析）。
+//   - acme：公共免费 CA（Let's Encrypt）签发域名或 IP 证书（HTTP-01，需 80 端口与域名解析）。
+//     IP 证书为 shortlived 短期证书（约 6 天），签发后面板自动续期（免重启热生效）。
 //
 // extra_ips/extra_dns：显式指定的访问地址写入 SAN。成功后写 config.yaml 并自动重启面板。
 func (m *Module) tlsApply(c *gin.Context) {
@@ -235,10 +245,10 @@ func (m *Module) tlsApply(c *gin.Context) {
 	var certPEM, keyPEM []byte
 
 	if req.Mode == "acme" {
-		// 公共免费 CA（Let's Encrypt）：域名必须已解析到本服务器（HTTP-01 占 80）
+		// 公共免费 CA（Let's Encrypt）：域名必须已解析到本服务器（HTTP-01 占 80）；也可直接填公网 IP
 		dom := strings.TrimSpace(req.AcmeDomain)
 		if dom == "" {
-			core.Err(c, 400, "请填写要签发的域名")
+			core.Err(c, 400, "请填写要签发的域名或 IP")
 			return
 		}
 		certPath, keyPath, err := m.acmeIssue(dom, strings.TrimSpace(req.AcmeEmail))
@@ -319,31 +329,52 @@ func (m *Module) tlsApply(c *gin.Context) {
 	core.OK(c, gin.H{"ok": true, "restarting": true, "mode": req.Mode})
 }
 
-// acmeIssue 用公共免费 CA（Let's Encrypt，HTTP-01）给域名签发证书，返回证书/私钥路径。
-// 前提：域名已解析到本服务器公网 IP，且 80 端口可从外网访问（面板与 nginx 都不占用 80）。
+// acmeEmailDefault LE 注册邮箱默认值（仅用于到期提醒，需合法邮箱格式）：填了透传；
+// 域名场景 admin@域名；IP 场景无域名可挂，用保留域 panel.local 占位。
+func acmeEmailDefault(domain, email string) string {
+	if email != "" {
+		return email
+	}
+	if net.ParseIP(domain) != nil {
+		return "admin@panel.local"
+	}
+	return "admin@" + domain
+}
+
+// acmeIssue 用公共免费 CA（Let's Encrypt，HTTP-01）给域名或 IP 签发证书，返回证书/私钥路径。
+// 前提：域名已解析到本服务器公网 IP（或直接填公网 IP），且 80 端口可从外网访问（面板不占 80；
+// nginx 占 80 时由 cert 模块签发路径统一临时让位）。IP 证书为 LE shortlived 短期证书（约 6 天），
+// 签发标记 panel_tls，后续自动续期免重启热生效。
 func (m *Module) acmeIssue(domain, email string) (string, string, error) {
-	if email == "" {
-		email = "admin@" + domain
-	}
-	// nginx 占 80（面板反代 vhost）时临时让位：停 nginx → 签发 → defer 恢复（C8：
-	// 签发过程中面板异常退出前 defer 也会尝试拉起 nginx，避免全部站点中断）
-	nginxWasRunning := false
-	if out, _, err := execx.RunShell("setting:acme", 10*time.Second, "systemctl is-active --quiet nginx"); err == nil && strings.TrimSpace(out) == "active" {
-		nginxWasRunning = true
-		_, _, _ = execx.RunShell("setting:acme", 30*time.Second, "systemctl stop nginx")
-		slog.Info("ACME 签发：临时停止 nginx 释放 80 端口")
-	}
-	if nginxWasRunning {
-		defer func() {
-			_, _, _ = execx.RunShell("setting:acme", 30*time.Second, "systemctl start nginx")
-			slog.Info("ACME 签发完成，nginx 已恢复")
-		}()
-	}
-	dir, err := m.cert.IssuePublicCert(domain, email)
+	isIP := net.ParseIP(domain) != nil
+	dir, err := m.cert.IssuePublicCert(domain, acmeEmailDefault(domain, email))
 	if err != nil {
+		if isIP {
+			return "", "", fmt.Errorf("公共 CA 签发失败（IP 证书走 HTTP-01 验证，确认 80 端口外网可达且未被占用）: %w", err)
+		}
 		return "", "", fmt.Errorf("公共 CA 签发失败（确认域名已解析到本服务器且 80 端口外网可达）: %w", err)
 	}
 	return filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem"), nil
+}
+
+// SyncPanelCert ACME 续期成功后的面板证书回写（cert 模块 panelHook 调用）：把续期出的新
+// 证书写到面板证书路径，TLS 握手按 mtime 动态加载，无需重启即生效。仅落盘不改配置不重启
+//（首次签发仍走 writePanelCertAndRestart 完成配置写入与面板重启）。
+func (m *Module) SyncPanelCert(certPEM, keyPEM []byte) {
+	panelDir := filepath.Join(m.cfg.DataDir, "certs", "panel")
+	if err := os.MkdirAll(panelDir, 0o700); err != nil {
+		slog.Error("面板证书续期回写：创建目录失败", "err", err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(panelDir, "panel.crt"), certPEM, 0o644); err != nil {
+		slog.Error("面板证书续期回写失败", "err", err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(panelDir, "panel.key"), keyPEM, 0o600); err != nil {
+		slog.Error("面板私钥续期回写失败", "err", err)
+		return
+	}
+	slog.Info("面板 HTTPS 证书已自动续期并回写（免重启生效）")
 }
 
 // writePanelCertAndRestart 落盘证书 → 写 config.yaml → 异步重启面板。

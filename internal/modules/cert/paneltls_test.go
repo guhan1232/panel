@@ -1,0 +1,97 @@
+package cert
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"cnb.cool/hanyuxin/panel/internal/selfcert"
+)
+
+// panelCertFixture 用内置 FRP 经典 ECDSA CA 纯 Go 签一对测试证书并按托管证书目录结构落盘。
+// 不用面板 ML-DSA 链（签发需系统 OpenSSL 3.5+，CI 镜像版本不定）。
+func panelCertFixture(t *testing.T, dir, name string, panelTLS bool) {
+	t.Helper()
+	caPEM, caKeyPEM, err := selfcert.BuiltinCA(selfcert.BuiltinFRPCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM, err := selfcert.IssueFromCA(caPEM, caKeyPEM, nil, []string{"test.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	certDir := filepath.Join(dir, "certs-managed", name)
+	if err := os.MkdirAll(certDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "fullchain.pem"), certPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "privkey.pem"), keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta := certMeta{
+		Domains: []string{"test.example.com"}, Source: "acme", CA: "letsencrypt",
+		Challenge: "http01", PanelTLS: panelTLS, IssuedAt: time.Now(),
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "meta.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 面板 HTTPS 托管证书识别：仅 panel_tls 标记的证书算面板证书（IP/域名证书自动续期
+// 状态展示与续期回写的依据）。
+func TestPanelManagedCert(t *testing.T) {
+	dir := t.TempDir()
+	panelCertFixture(t, dir, "203.0.113.10", true)
+	panelCertFixture(t, dir, "panel.example.com", false)
+	m := New(nil, dir)
+	pc := m.PanelManagedCert()
+	if pc == nil {
+		t.Fatal("未识别出 panel_tls 标记的面板托管证书")
+	}
+	if pc.Domain != "203.0.113.10" {
+		t.Fatalf("面板托管证书主域=%s，期望 203.0.113.10", pc.Domain)
+	}
+}
+
+func TestPanelManagedCertNone(t *testing.T) {
+	dir := t.TempDir()
+	panelCertFixture(t, dir, "panel.example.com", false)
+	if pc := New(nil, dir).PanelManagedCert(); pc != nil {
+		t.Fatalf("无 panel_tls 标记时不应返回面板证书，got %s", pc.Domain)
+	}
+}
+
+// 续期回写 hook 注入与调用（issueDomains 签发成功且 meta.PanelTLS 时触发）。
+func TestSetPanelCertHook(t *testing.T) {
+	m := New(nil, t.TempDir())
+	if m.panelHook != nil {
+		t.Fatal("默认不应有 hook")
+	}
+	called := 0
+	m.SetPanelCertHook(func(certPEM, keyPEM []byte) { called++ })
+	m.panelHook(nil, nil)
+	if called != 1 {
+		t.Fatalf("hook 调用次数=%d，期望 1", called)
+	}
+}
+
+// N13：续期阈值随有效期缩放——短期证书（IP 证书 ≈6 天）按 2/3 有效期，普通证书固定 30 天。
+func TestRenewThresholdShortLived(t *testing.T) {
+	now := time.Now()
+	short := Info{NotBefore: now.Add(-2 * 24 * time.Hour), NotAfter: now.Add(4 * 24 * time.Hour)} // 有效期 6 天
+	if got := renewThresholdDays(short); got != 4 {
+		t.Fatalf("短期证书续期阈值=%d，期望 4", got)
+	}
+	normal := Info{NotBefore: now.Add(-60 * 24 * time.Hour), NotAfter: now.Add(30 * 24 * time.Hour)} // 有效期 90 天
+	if got := renewThresholdDays(normal); got != 30 {
+		t.Fatalf("普通证书续期阈值=%d，期望 30", got)
+	}
+}
