@@ -850,6 +850,12 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	}
 	cfg.CADirURL = dir
 	cfg.Certificate.KeyType = certcrypto.EC256
+	// LE 的 IP 证书拒绝 CSR 的 CommonName 含 IP（badCSR: "CSR contains IP address in
+	// Common Name"，finalize 阶段才报、挑战已通过）——IP 证书置空 CN（IP 只进 SAN）；
+	// 域名证书保持 CN=主域 不变，不影响存量签发。
+	if ipCert {
+		cfg.Certificate.DisableCommonName = true
+	}
 	client, err := lego.NewClient(cfg)
 	if err != nil {
 		return "", err
