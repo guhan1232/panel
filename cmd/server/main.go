@@ -155,6 +155,9 @@ func main() {
 	// TLS 握手按 mtime 动态加载（免重启热生效），IP 短期证书续期依赖此链路
 	certMod.SetPanelCertHook(settingMod.SyncPanelCert)
 	settingMod.Register(protected)
+	// 在线升级残留自动清理：新版本启动并稳定运行 10 分钟（观察窗口）后删除
+	// 旧二进制备份等升级残留；窗口内新版本若崩溃循环，备份保留可回滚
+	settingMod.ScheduleResidualCleanup()
 	// 面板备份下载（含明文凭据）：仅 admin，POST 方式
 	settingMod.RegisterAdmin(protectedAdmin)
 	// 开放 API Token 管理（独立于 MCP Token，见 docs/API.md）

@@ -3,8 +3,11 @@ package setting
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -120,5 +123,55 @@ func TestUpgradeApplyValidation(t *testing.T) {
 	}
 	if rec := post(`{"urls":["https://example.com/panel.gz"],"sha256":"abc"}`); !strings.Contains(rec.Body.String(), "已有升级任务") {
 		t.Fatalf("任务运行中应返回 409 提示: %s", rec.Body.String())
+	}
+}
+// 升级残留清理：面板内升级备份/半成品与 install.sh 带时间戳备份全删，
+// 真身保留；临时目录陈旧下载残留删、新近残留保留；幂等（重复执行不误删）。
+func TestCleanupUpgradeResiduals(t *testing.T) {
+	dir, tmp := t.TempDir(), t.TempDir()
+	exe := filepath.Join(dir, "hanyuxin")
+	residuals := []string{"hanyuxin.bak", "hanyuxin.new", "hanyuxin.bak-20260101120000", "hanyuxin.bak-20260202130000"}
+	for _, f := range append([]string{"hanyuxin"}, residuals...) {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cleanupUpgradeResiduals(dir, "hanyuxin", tmp)
+
+	// 真身必须保留，残留全删
+	if _, err := os.Stat(exe); err != nil {
+		t.Fatalf("二进制真身被误删: %v", err)
+	}
+	for _, f := range residuals {
+		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
+			t.Fatalf("升级残留未清理: %s", f)
+		}
+	}
+
+	// 临时目录下载残留：mtime 超 24h 删，新近（进行中任务）保留
+	oldTmp := filepath.Join(tmp, "hanyuxin-upgrade-old")
+	newTmp := filepath.Join(tmp, "hanyuxin-upgrade-new")
+	for _, p := range []string{oldTmp, newTmp} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(oldTmp, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	cleanupUpgradeResiduals(dir, "hanyuxin", tmp)
+	if _, err := os.Stat(oldTmp); !os.IsNotExist(err) {
+		t.Fatal("陈旧下载临时文件应被清理")
+	}
+	if _, err := os.Stat(newTmp); err != nil {
+		t.Fatal("新近下载临时文件不应被清理（可能正在进行升级）")
+	}
+
+	// 幂等：重复执行不报错、不再误删真身
+	cleanupUpgradeResiduals(dir, "hanyuxin", tmp)
+	if _, err := os.Stat(exe); err != nil {
+		t.Fatalf("幂等重复清理误删真身: %v", err)
 	}
 }

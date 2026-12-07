@@ -1095,10 +1095,12 @@ func (m *Module) runUpgrade(req upgradeApplyReq) {
 		return
 	}
 	if err := copyFile(tmp.Name(), exePath+".new", 0o755); err != nil {
+		_ = os.Remove(exePath + ".new") // 半成品不留在盘上
 		m.upProgress.fail("写入新二进制失败: " + err.Error())
 		return
 	}
 	if err := os.Rename(exePath+".new", exePath); err != nil {
+		_ = os.Remove(exePath + ".new") // rename 失败时 .new 仍残留在盘上
 		m.upProgress.fail("替换二进制失败: " + err.Error())
 		return
 	}
@@ -1110,6 +1112,75 @@ func (m *Module) runUpgrade(req upgradeApplyReq) {
 	if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart hanyuxin || systemctl restart digong 2>/dev/null"); err != nil {
 		slog.Warn("systemctl 重启不可用，改用 exec 自重启")
 		_ = syscall.Exec(exePath, os.Args, os.Environ())
+	}
+}
+
+// ---- 升级残留自动清理 ----
+
+// residualCleanupDelay 新版本启动后延迟多久清理升级残留（观察窗口）：
+// 升级替换成功即重启，若新版本无法正常运行（崩溃循环起不来），此窗口内
+// 备份文件仍在盘上可按回滚命令恢复；稳定运行窗口过后旧文件自动释放磁盘。
+const residualCleanupDelay = 10 * time.Minute
+
+// ScheduleResidualCleanup 新版本启动后延迟清理在线升级残留旧文件（异步，
+// 不阻塞启动；进程在窗口内退出则不清理——崩溃循环时备份保留可回滚）。
+func (m *Module) ScheduleResidualCleanup() {
+	time.AfterFunc(residualCleanupDelay, m.CleanupUpgradeResiduals)
+}
+
+// CleanupUpgradeResiduals 清理在线升级产生的旧文件，释放磁盘空间：
+//   - <exe>.bak             面板内在线自升级备份的旧二进制（单份约 100MB，固定名覆盖式）
+//   - <exe>.new             替换中断残留的半成品
+//   - <exeDir>/hanyuxin.bak-<时间戳>  install.sh 升级模式的备份（每次升级累积一份）
+//   - 系统临时目录内陈旧的 hanyuxin-upgrade-*  下载临时文件（进程被强杀时 defer 清理不生效）
+//
+// 全部幂等：文件不存在时静默跳过；单项失败仅记 warn，不影响面板运行。
+func (m *Module) CleanupUpgradeResiduals() {
+	exe, err := os.Executable()
+	if err != nil {
+		slog.Warn("清理升级残留失败：无法定位可执行文件", "err", err)
+		return
+	}
+	cleanupUpgradeResiduals(filepath.Dir(exe), filepath.Base(exe), os.TempDir())
+}
+
+// cleanupUpgradeResiduals 执行清理（dir/exeBase/tmpDir 可注入以便测试）。
+func cleanupUpgradeResiduals(dir, exeBase, tmpDir string) {
+	var freed int64
+	var removed []string
+	drop := func(path string) {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return // 不存在：幂等跳过
+		}
+		if err := os.Remove(path); err != nil {
+			slog.Warn("清理升级残留文件失败", "file", path, "err", err)
+			return
+		}
+		freed += fi.Size()
+		removed = append(removed, filepath.Base(path))
+	}
+	// 面板内在线升级：旧二进制备份 + 替换半成品
+	drop(filepath.Join(dir, exeBase+".bak"))
+	drop(filepath.Join(dir, exeBase+".new"))
+	// install.sh 升级模式：带时间戳备份（匹配 hanyuxin.bak-<时间戳>，
+	// 与面板内升级的固定名 hanyuxin.bak 互不干扰，两处都清无副作用）
+	if matches, err := filepath.Glob(filepath.Join(dir, "hanyuxin.bak-*")); err == nil {
+		for _, p := range matches {
+			drop(p)
+		}
+	}
+	// 系统临时目录：下载临时文件（当前版本 defer 已清；强杀残留按 mtime
+	// 超 24h 才清——下载超时上限 10 分钟，阈值留足裕量绝不误删进行中任务）
+	if matches, err := filepath.Glob(filepath.Join(tmpDir, "hanyuxin-upgrade-*")); err == nil {
+		for _, p := range matches {
+			if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) > 24*time.Hour {
+				drop(p)
+			}
+		}
+	}
+	if len(removed) > 0 {
+		slog.Info("已清理升级残留旧文件，释放磁盘空间", "files", removed, "freed_bytes", freed)
 	}
 }
 
