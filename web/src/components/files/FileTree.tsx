@@ -15,7 +15,14 @@ export const FileTree = forwardRef<FileTreeHandle, { path: string; onSelect: (pa
   const rootRef = useRef<TreeNode | null>(null)
   const sequence = useRef(0)
   const pathRef = useRef(path)
-  const commit = (node: TreeNode | null) => { rootRef.current = node; setRoot(node) }
+  const commit = useCallback((node: TreeNode | null) => { rootRef.current = node; setRoot(node) }, [])
+
+  const replaceNode = useCallback((target: TreeNode) => {
+    const update = (node: TreeNode): TreeNode => node.path === target.path ? target : { ...node, children: node.children.map(update) }
+    const current = rootRef.current
+    if (!current) return
+    commit(current.path === target.path ? target : update(current))
+  }, [commit])
 
   const loadChildren = useCallback(async (node: TreeNode) => {
     const request = ++sequence.current
@@ -27,14 +34,7 @@ export const FileTree = forwardRef<FileTreeHandle, { path: string; onSelect: (pa
       const children = (result.dirs || []).map((entry) => makeNode(entry.name, entry.path, !!entry.has_children, node.depth + 1))
       replaceNode({ ...node, path: result.path || node.path, children, loaded: true, loading: false, hasChildren: children.length > 0 })
     } catch (cause) { if (request === sequence.current) { replaceNode({ ...node, loading: false }); throw cause } }
-  }, [])
-
-  function replaceNode(target: TreeNode) {
-    const update = (node: TreeNode): TreeNode => node.path === target.path ? target : { ...node, children: node.children.map(update) }
-    const current = rootRef.current
-    if (!current) return
-    commit(current.path === target.path ? target : update(current))
-  }
+  }, [replaceNode])
 
   const init = useCallback(async () => {
     setLoading(true)
@@ -42,7 +42,7 @@ export const FileTree = forwardRef<FileTreeHandle, { path: string; onSelect: (pa
     const node = { ...makeNode('根目录', '/', true, 0), expanded: true }
     commit(node)
     try { await loadChildren(node) } catch (cause) { setError((cause as Error).message || '目录树加载失败') } finally { setLoading(false) }
-  }, [loadChildren])
+  }, [loadChildren, commit])
 
   const expandTo = useCallback(async (target: string) => {
     let node = rootRef.current
@@ -60,7 +60,7 @@ export const FileTree = forwardRef<FileTreeHandle, { path: string; onSelect: (pa
       if (!expanded.loaded) await loadChildren(expanded)
       node = expanded
     }
-  }, [loadChildren])
+  }, [loadChildren, replaceNode])
 
   const refresh = useCallback(async () => {
     if (!rootRef.current) { await init(); return }
@@ -72,7 +72,7 @@ export const FileTree = forwardRef<FileTreeHandle, { path: string; onSelect: (pa
       for (const child of updated?.children || []) if (expanded.includes(child.name)) { replaceNode({ ...child, expanded: true }); await refreshNode(child) }
     }
     try { await refreshNode(rootRef.current); await expandTo(path) } catch { /* 保留现有树 */ }
-  }, [init, loadChildren, expandTo, path])
+  }, [init, loadChildren, expandTo, replaceNode, path])
 
   useImperativeHandle(ref, () => ({ refresh }), [refresh])
   useEffect(() => { pathRef.current = path }, [path])

@@ -73,7 +73,10 @@ export function useSshOpsModel() {
     finally { setLoading(false) }
   }
 
-  useEffect(() => { void loadStatus() }, [])
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadStatus(), 0)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const submitPassword = async () => {
     if (pwForm.password.length < 6) return toast.warning('新密码至少 6 位')

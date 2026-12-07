@@ -36,7 +36,9 @@ export function VscEditor({ tabs, activePath, saving, entries = [], maximized, o
     if (!active) return ''
     if (active.content.length > 500000) return escapeHtml(active.content)
     return renderHtml(active.content, tokenize(active.content, language))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active?.content, active?.name, language])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   const outline = useMemo(() => active ? outlineOf(active.content, language) : [], [active?.content, language])
   const starts = useMemo(() => lineStarts(active?.content || ''), [active?.content])
   const lines = active?.content.split('\n').length || 1

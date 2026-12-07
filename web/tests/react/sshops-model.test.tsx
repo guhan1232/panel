@@ -11,7 +11,11 @@ vi.mock('../../src/app/page', () => ({ usePage: () => ({ route: { path: '/ssh', 
 
 import { addressLabel, buildSshConfig, useSshOpsModel, type LocalSSHStatus, type SshAddr } from '../../src/pages/SshOps/useSshOpsModel'
 
-const flush = () => act(async () => {})
+// flush 排空微任务与宏任务：模型首加载用 setTimeout(0) 包裹（规避 set-state-in-effect），须让宏任务落地
+const flush = async () => {
+  await act(async () => {})
+  await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)) })
+}
 
 const status = (over: Partial<LocalSSHStatus> = {}): LocalSSHStatus => ({
   supported: true, running: true, service_name: 'sshd', port: 22,

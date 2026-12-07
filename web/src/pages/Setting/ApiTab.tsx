@@ -1,6 +1,6 @@
 import { Copy, GitBranch, Lock, Plug, RefreshCw } from 'lucide-react'
 import {
-  Alert, Button, CodeBlock, Descriptions, FormField, Input, PageHeader, Panel,
+  Alert, Button, CodeBlock, Descriptions, FormField, PageHeader, Panel,
   Segmented, StatusPill
 } from '../../components/kit'
 import { permModeOptions, scopeOptions, type SettingModel } from './useSettingModel'

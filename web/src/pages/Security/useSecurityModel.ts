@@ -375,6 +375,7 @@ export function useSecurityModel() {
       if (auth.role === 'admin') void loadCfg()
     }, 0)
     return () => { window.clearTimeout(timer); stopPoll(); stopFixPoll() }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   return {
