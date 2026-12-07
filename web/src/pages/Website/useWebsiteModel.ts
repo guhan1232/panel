@@ -298,7 +298,7 @@ export function useWebsiteModel() {
     if (result?.errors?.length) toast.warning('部分删除失败：' + result.errors.join('；')); else toast.success('已删除 CDN 站点')
     void loadSiteCdnBindings(); void loadCdnMap()
   }
-  const goCdnSetting = () => { setDlg(false); setCdnDlg(false); void page.navigate('/setting?tab=access') }
+  const goCdnSetting = () => { setDlg(false); setCdnDlg(false); void page.navigate('/setting?tab=integrations') }
 
   const loadSiteBackups = async (site = bakSite) => {
     if (!site) return

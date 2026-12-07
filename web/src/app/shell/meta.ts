@@ -30,7 +30,7 @@ export const PAGE_META: Record<string, PageMeta> = {
   '/audit': { title: '审计日志', group: '面板', desc: '全局写操作与登录事件留痕，支持方法 / 路径 / 用户筛选与 CSV 导出。' },
   '/notify': { title: '通知与存储', group: '面板', desc: 'SMTP、IM Webhook 与 S3 兼容对象存储配置。' },
   '/users': { title: '用户管理', group: '面板', desc: '三角色 RBAC、禁用与密码重置，含防自锁保护。', admin: true },
-  '/setting': { title: '系统设置', group: '面板', desc: '集中配置账号安全、外部接入、证书、反向代理与面板维护。' },
+  '/setting': { title: '系统设置', group: '面板', desc: '集中配置外观导航、账号安全、API 与 MCP、应用集成、网络证书与面板维护。' },
   '/dev/hello': { title: 'React Hello', public: true },
   '/dev/kit': { title: 'HeroUI Kit Gallery', public: true }
 }

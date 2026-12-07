@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { useEffect, useRef, useState, type ComponentType, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { Palette, Plug, Puzzle, Shield, Stamp, Wrench } from 'lucide-react'
 import api from '../../api'
 import { usePage } from '../../app/page'
 import { authStore } from '../../app/stores/auth'
@@ -41,14 +42,30 @@ function useRefState<T>(initial: T): [T, MutableRefObject<T>, Dispatch<SetStateA
 
 /* ================= 常量 ================= */
 
-/* 设置页分组标签（?tab= 深链：account / access / network / ops） */
-export const TAB_KEYS = ['account', 'access', 'network', 'ops']
+/* 设置页分组（?tab= 深链）。信息架构：外观拆自 account，API/MCP 与应用集成拆自 access */
+export const TAB_KEYS = ['appearance', 'account', 'api', 'integrations', 'network', 'ops']
 
+/* 旧深链值映射：外部书签 /setting?tab=access 仍可打开（Website 页 CDN 引导跳转依赖此兼容） */
+const LEGACY_TAB_MAP: Record<string, string> = { access: 'api' }
+
+/* 桌面端左侧分组导航（图标 + 名称 + 一句职责描述） */
+export const SETTING_SECTIONS: { key: string; label: string; description: string; icon: ComponentType<{ className?: string }> }[] = [
+  { key: 'appearance', label: '外观与导航', description: '面板名称、背景图、侧边栏开关', icon: Palette },
+  { key: 'account', label: '账号与安全', description: '凭据、两因素验证、在线会话', icon: Shield },
+  { key: 'api', label: 'API 与 MCP', description: '开放 API、AI 客户端接入', icon: Plug },
+  { key: 'integrations', label: '应用与集成', description: '移动 APP、CDN、第三方登录', icon: Puzzle },
+  { key: 'network', label: '网络与证书', description: 'HTTPS 证书、域名反向代理', icon: Stamp },
+  { key: 'ops', label: '系统运维', description: '运行参数、升级与备份恢复', icon: Wrench }
+]
+
+/* 移动端 Segmented 短标签（≤900px 时替代左侧导航） */
 export const TAB_OPTIONS = [
-  { label: '账号与安全', value: 'account' },
-  { label: '接入与扩展', value: 'access' },
-  { label: '网络与证书', value: 'network' },
-  { label: '系统运维', value: 'ops' }
+  { label: '外观', value: 'appearance' },
+  { label: '账号', value: 'account' },
+  { label: 'API', value: 'api' },
+  { label: '集成', value: 'integrations' },
+  { label: '网络', value: 'network' },
+  { label: '运维', value: 'ops' }
 ]
 
 /* 侧边栏功能开关（隐藏导航项，全局设置；仪表盘/系统设置由后端强制保留） */
@@ -150,8 +167,10 @@ export function useSettingModel() {
   const isAdmin = auth.role === 'admin'
   const panelOrigin = location.origin
 
-  /* ---- Tab 深链（?tab=，切换时保留其余参数） ---- */
-  const tab = TAB_KEYS.includes(String(route.query.tab ?? '')) ? String(route.query.tab) : 'account'
+  /* ---- Tab 深链（?tab=，切换时保留其余参数；旧值 access 自动映射到 api） ---- */
+  const rawTab = String(route.query.tab ?? '')
+  const mappedTab = LEGACY_TAB_MAP[rawTab] || rawTab
+  const tab = TAB_KEYS.includes(mappedTab) ? mappedTab : 'account'
   const onTab = (next: string) => { void replaceQuery({ ...route.query, tab: next }) }
 
   /* ---- 面板运行参数（/setting/info） ---- */
@@ -1293,20 +1312,22 @@ export function useSettingModel() {
     auth, isAdmin, panelOrigin, tab, onTab,
     panelInfo, loadInfo,
     upInfo, upChecking, upgrading, upApplying, checkUpgrade, applyUpgrade,
+    /* 外观与导航 */
+    bgCfg, bgPreview, bgUrl, setBgUrl, bgUploading, bgSaving, checkBgFile, uploadBg, saveBgUrl, clearBg, loadBg,
+    navHidden, navSaving, toggleNav, saveNavHidden, resetNavHidden, loadNavHidden,
+    panelName, setPanelName, savingPanelName, savePanelName,
     /* 账号与安全 */
     sessions, loadSessions, revokingOthers, revokeOthers, revoke,
     newUsername, setNewUsername, savingName, saveUsername,
     pwdForm, updatePwdForm, saving, submit,
     faSecret, faURL, faCode, setFaCode, faSaving, setup2fa, confirm2fa, disable2fa,
-    bgCfg, bgPreview, bgUrl, setBgUrl, bgUploading, bgSaving, checkBgFile, uploadBg, saveBgUrl, clearBg, loadBg,
-    navHidden, navSaving, toggleNav, saveNavHidden, resetNavHidden, loadNavHidden,
     sessionPolicy, updateSessionPolicy, policySaving, savePolicy, loadPolicy,
-    panelName, setPanelName, savingPanelName, savePanelName,
-    /* 接入与扩展 */
+    /* API 与 MCP */
     apiToken, mcpToken, apiRevealed, setApiRevealed, tokenBusy, permSaving,
     apiPermForm, updateApiPermForm, mcpPermForm, updateMcpPermForm,
     apiPermLabel, mcpPermLabel, loadTokens, genToken, savePerm, clearToken,
     fwStatus, tlsEnabled, fwOk, fwLabel, promptShown, setPromptShown, mcpPrompt, guideLoading, loadAgentGuide, copyPrompt,
+    /* 应用与集成 */
     appForm, updateAppForm, appSaving, bindDlg, setBindDlg, loadAppConfig, saveAppConfig,
     cdnStatus, cdnPackages, cdnKeyForm, updateCdnKeyForm, cdnKeySaving, loadCdnStatus, saveCdnKey, clearCdnKey, pkgLabel,
     oauthLoading, oauthSaving, oauthProvs, oauthEnabled, oauthGlobal, updateOAuthGlobal, oauthSecrets, updateOAuthSecret, oauthBinds,
