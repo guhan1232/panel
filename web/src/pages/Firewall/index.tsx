@@ -26,7 +26,7 @@ export default function FirewallPage() {
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
-            <StatusPill label={model.toolLabel} tone={model.fw.tool === 'none' ? 'danger' : model.fw.enabled ? 'ok' : 'warn'} />
+            <StatusPill label={model.toolLabel} tone={model.statusTone} />
             {model.fw.tool !== 'none' ? <Switch isSelected={model.fw.enabled} isDisabled={model.switching} onChange={(value) => void model.switchFw(value)} aria-label="启用防火墙"><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control></Switch.Content></Switch> : null}
             {model.backendNote ? <span className="text-xs text-muted">{model.backendNote}</span> : null}
           </div>
@@ -56,11 +56,23 @@ export default function FirewallPage() {
         </div>
 
         {model.fw.tool === 'none' ? (
-          <Alert tone="warn" title="未检测到受支持的防火墙">
-            {model.fw.message || '当前系统未检测到 ufw 或 firewalld。'}
-            <div className="mt-3"><Button type="primary" loading={model.installing} onClick={() => void model.installFw()}>一键安装防火墙（默认安装）</Button></div>
-            <p className="mt-2 text-xs text-muted">自动识别发行版：Debian/Ubuntu 安装 ufw，RHEL 系安装 firewalld。启用前会自动放行 SSH(22/tcp) 与面板端口，防止锁死远程访问。</p>
-          </Alert>
+          <>
+            {model.fw.cloud ? (
+              <Alert tone="info" title={`已识别云服务商：${model.fw.cloud}`}>
+                云服务器的出入站由平台层「安全组」控制（相当于云防火墙），面板探测不到属于正常现象。端口若无法访问，请先在 {model.fw.cloud} 控制台的安全组中放行；下方一键安装针对的是系统层防火墙（ufw/firewalld），与安全组互不影响。
+              </Alert>
+            ) : null}
+            {model.fw.native_active ? (
+              <Alert tone="warn" title={`检测到系统防火墙 ${model.fw.native_tool}`}>
+                本机 {model.fw.native_tool} 有规则在生效（可能含 Docker 等组件写入的规则），面板暂不托管其规则。
+              </Alert>
+            ) : null}
+            <Alert tone="warn" title={model.fw.cloud ? '未安装面板托管的系统防火墙' : '未检测到受支持的防火墙'}>
+              {model.fw.message || '当前系统未检测到 ufw 或 firewalld。'}
+              <div className="mt-3"><Button type="primary" loading={model.installing} onClick={() => void model.installFw()}>一键安装防火墙（默认安装）</Button></div>
+              <p className="mt-2 text-xs text-muted">自动识别发行版：Debian/Ubuntu 安装 ufw，RHEL 系安装 firewalld。启用前会自动放行 SSH(22/tcp) 与面板端口，防止锁死远程访问。</p>
+            </Alert>
+          </>
         ) : (
           <>
             <Alert tone="warn">移除 SSH 或面板端口的放行规则可能导致失去远程访问，请谨慎操作。</Alert>

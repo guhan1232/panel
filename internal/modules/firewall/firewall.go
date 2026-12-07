@@ -116,7 +116,7 @@ func detect() (string, error) {
 		detectTool, detectErr, detectAt = "firewalld", nil, time.Now()
 		return "firewalld", nil
 	}
-	detectTool, detectErr, detectAt = "", fmt.Errorf("未检测到 ufw 或 firewalld（面板需部署在 Linux 上）"), time.Now()
+	detectTool, detectErr, detectAt = "", fmt.Errorf("未检测到 ufw 或 firewalld（可在防火墙页一键安装；云服务器的安全组在云控制台管理）"), time.Now()
 	return "", detectErr
 }
 
@@ -154,13 +154,23 @@ func panelPort() string {
 }
 
 func status(c *gin.Context) {
+	antiScan := core.GetSetting(dbh, KAntiScan) == "1"
 	tool, err := detect()
 	if err != nil {
-		core.OK(c, gin.H{"tool": "none", "enabled": false, "message": err.Error()})
+		// 云服务器场景兜底：云镜像普遍未装 ufw/firewalld，但平台层有云安全组、
+		// 系统层常有 nftables/iptables 在生效——如实上报，避免误判"服务器没有防火墙"。
+		native, nativeOn := detectNative()
+		core.OK(c, gin.H{
+			"tool": "none", "enabled": false, "anti_scan": antiScan,
+			"message":       err.Error(),
+			"native_tool":   native,
+			"native_active": nativeOn,
+			"cloud":         detectCloud(),
+		})
 		return
 	}
 	enabled := false
-	antiScan := core.GetSetting(dbh, KAntiScan) == "1"
+
 	if tool == "ufw" {
 		out, _, _ := runFirewall("firewall", 10*time.Second, "ufw", "status")
 		enabled = strings.Contains(out, "Status: active")
