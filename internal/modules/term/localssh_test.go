@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -500,4 +502,138 @@ func postGetJSON(r *gin.Engine, path string) (int, map[string]any) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w.Code, parseResp(w.Body.Bytes())
+}
+// ---- 公网 IP 探测（云元数据 + 出站兜底） ----
+
+func findAddr(list []SshAddr, ip string) *SshAddr {
+	for i := range list {
+		if list[i].IP == ip {
+			return &list[i]
+		}
+	}
+	return nil
+}
+
+func TestBuildAddressList(t *testing.T) {
+	out := buildAddressList(
+		[]string{"10.2.0.4", "10.2.0.4", "172.17.0.1", "203.0.113.7", "2402:4e00:c054:d300::1", "fe80::1"},
+		"1.2.3.4", "腾讯云", "",
+	)
+	if len(out) == 0 || out[0].IP != "1.2.3.4" || out[0].Kind != "public" || out[0].Source != "cloud-metadata" {
+		t.Fatalf("云元数据公网应排首位: %+v", out)
+	}
+	seen := map[string]bool{}
+	for _, a := range out {
+		if seen[a.IP] {
+			t.Fatalf("地址重复: %s", a.IP)
+		}
+		seen[a.IP] = true
+	}
+	if a := findAddr(out, "10.2.0.4"); a == nil || a.Kind != "private" {
+		t.Fatalf("内网地址分类异常: %+v", a)
+	}
+	if a := findAddr(out, "172.17.0.1"); a == nil || a.Kind != "private" {
+		t.Fatalf("docker 网桥应归内网: %+v", a)
+	}
+	if a := findAddr(out, "203.0.113.7"); a == nil || a.Kind != "public" || a.Source != "nic" {
+		t.Fatalf("网卡公网分类异常: %+v", a)
+	}
+	if a := findAddr(out, "2402:4e00:c054:d300::1"); a == nil || a.Kind != "ipv6" {
+		t.Fatalf("公网 IPv6 分类异常: %+v", a)
+	}
+	if findAddr(out, "fe80::1") != nil {
+		t.Fatal("链路本地地址应被排除")
+	}
+	// 出站兜底排在元数据之后、网卡之前
+	out2 := buildAddressList([]string{"10.2.0.4"}, "", "", "5.6.7.8")
+	if len(out2) < 2 || out2[0].IP != "5.6.7.8" || out2[0].Source != "egress" {
+		t.Fatalf("出站出口应排首位: %+v", out2)
+	}
+	// 无任何公网来源：仅内网/IPv6
+	out3 := buildAddressList([]string{"10.2.0.4"}, "", "", "")
+	if len(out3) != 1 || out3[0].Kind != "private" {
+		t.Fatalf("仅网卡地址: %+v", out3)
+	}
+}
+
+func TestCloudPublicIPv4(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/private", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "10.0.0.1") })
+	mux.HandleFunc("/public", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "1.2.3.4") })
+	mux.HandleFunc("/garbage", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "not-an-ip") })
+	mux.HandleFunc("/notfound", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) })
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	old := cloudMetadataEndpoints
+	t.Cleanup(func() { cloudMetadataEndpoints = old })
+
+	// 私网响应应被跳过，继续探测下一个端点
+	cloudMetadataEndpoints = []metadataProbe{{URL: srv.URL + "/private", Note: "假私网"}, {URL: srv.URL + "/public", Note: "假公网"}}
+	if ip, note := cloudPublicIPv4(); ip != "1.2.3.4" || note != "假公网" {
+		t.Fatalf("应取到公网: %q %q", ip, note)
+	}
+	// 非法响应/404/垃圾内容全部失败 → 空串
+	cloudMetadataEndpoints = []metadataProbe{{URL: srv.URL + "/garbage"}, {URL: srv.URL + "/notfound"}}
+	if ip, _ := cloudPublicIPv4(); ip != "" {
+		t.Fatalf("非法响应应返回空: %q", ip)
+	}
+	// 端点为空直接返回
+	cloudMetadataEndpoints = nil
+	if ip, note := cloudPublicIPv4(); ip != "" || note != "" {
+		t.Fatalf("无端点应返回空: %q %q", ip, note)
+	}
+}
+
+func TestAWSIMDSv2TokenFlow(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/latest/api/token", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			w.WriteHeader(405)
+			return
+		}
+		_, _ = io.WriteString(w, "TOKEN123")
+	})
+	mux.HandleFunc("/latest/meta-data/public-ipv4", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-aws-ec2-metadata-token") != "TOKEN123" {
+			w.WriteHeader(401)
+			return
+		}
+		_, _ = io.WriteString(w, "1.2.3.4")
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	old := cloudMetadataEndpoints
+	t.Cleanup(func() { cloudMetadataEndpoints = old })
+	cloudMetadataEndpoints = []metadataProbe{{URL: srv.URL + "/latest/meta-data/public-ipv4", AWSIMDS: true, Note: "AWS（IMDSv2）"}}
+	ip, note := cloudPublicIPv4()
+	if ip != "1.2.3.4" || note != "AWS（IMDSv2）" {
+		t.Fatalf("IMDSv2 流程失败: %q %q", ip, note)
+	}
+}
+
+func TestLocalSSHConfigInfoHandler(t *testing.T) {
+	r := newLocalSSHEnv(t)
+	stubLocal(t, "port 2222\npasswordauthentication yes\npubkeyauthentication yes\n")
+	// 公网来源替身：清空真实元数据端点（避免测试环境外呼），出站探测返回固定值
+	oldEps, oldEgress := cloudMetadataEndpoints, egressPublicIPv4
+	t.Cleanup(func() { cloudMetadataEndpoints, egressPublicIPv4 = oldEps, oldEgress })
+	cloudMetadataEndpoints = nil
+	egressPublicIPv4 = func() string { return "203.0.113.9" }
+	code, body := postGetJSON(r, "/api/term/localssh/config-info")
+	if code != 200 || body["code"].(float64) != 0 {
+		t.Fatalf("config-info 失败: %d %v", code, body)
+	}
+	data := body["data"].(map[string]any)
+	if data["port"].(float64) != 2222 || data["username"] == "" {
+		t.Fatalf("素材异常: %v", data)
+	}
+	addrs := data["addresses"].([]any)
+	if len(addrs) == 0 {
+		t.Fatal("地址列表为空")
+	}
+	first := addrs[0].(map[string]any)
+	if first["ip"] != "203.0.113.9" || first["source"] != "egress" || first["kind"] != "public" {
+		t.Fatalf("公网应排首位: %+v", first)
+	}
 }

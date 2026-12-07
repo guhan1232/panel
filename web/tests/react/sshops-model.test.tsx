@@ -9,7 +9,7 @@ vi.mock('../../src/api', () => ({ default: apiMock }))
 vi.mock('../../src/feedback', () => ({ toast: feedbackMock.toast, confirmBox: feedbackMock.confirmBox, promptBox: feedbackMock.promptBox }))
 vi.mock('../../src/app/page', () => ({ usePage: () => ({ route: { path: '/ssh', query: {}, params: {} }, navigate: vi.fn(), replaceQuery: vi.fn() }) }))
 
-import { buildSshConfig, useSshOpsModel, type LocalSSHStatus } from '../../src/pages/SshOps/useSshOpsModel'
+import { addressLabel, buildSshConfig, useSshOpsModel, type LocalSSHStatus, type SshAddr } from '../../src/pages/SshOps/useSshOpsModel'
 
 const flush = () => act(async () => {})
 
@@ -118,14 +118,35 @@ describe('useSshOpsModel（本机 SSH 管理）', () => {
     expect(apiMock.post).toHaveBeenCalledWith('/term/localssh/password-auth', { enable: true })
   })
 
-  it('连接配置：加载本机信息并选中首个 IP，生成配置文本', async () => {
-    apiMock.get.mockResolvedValue(status())
-    apiMock.get.mockImplementation((url: string) => url === '/term/localssh/status' ? Promise.resolve(status()) : Promise.resolve({ ips: ['10.0.0.5', '192.168.1.9'], port: 2222, username: 'root', password_auth: false, pubkey_auth: true }))
+  it('连接配置：加载本机信息并默认选中公网地址，生成配置文本', async () => {
+    apiMock.get.mockImplementation((url: string) => url === '/term/localssh/status' ? Promise.resolve(status()) : Promise.resolve({
+      addresses: [
+        { ip: '203.0.113.9', kind: 'public', source: 'egress', note: '出口探测' },
+        { ip: '10.2.0.4', kind: 'private', source: 'nic', note: '内网' },
+        { ip: '172.17.0.1', kind: 'private', source: 'nic', note: '内网' }
+      ],
+      port: 2222, username: 'root', password_auth: false, pubkey_auth: true
+    }))
     const { result } = renderHook(() => useSshOpsModel())
     await flush()
     await act(async () => { await result.current.loadConfigInfo() })
-    expect(result.current.cfgIp).toBe('10.0.0.5')
-    expect(result.current.cfgText).toContain('HostName 10.0.0.5')
+    expect(result.current.cfgIp).toBe('203.0.113.9') // 默认选中公网
+    expect(result.current.cfgOptions[0].label).toContain('出口探测')
+    expect(result.current.cfgText).toContain('HostName 203.0.113.9')
     expect(result.current.cfgText).toContain('Port 2222')
+  })
+
+  it('addressLabel：公网按来源标注，内网/IPv6 分类清晰', () => {
+    const cases: Array<[SshAddr, string]> = [
+      [{ ip: '1.2.3.4', kind: 'public', source: 'cloud-metadata', note: '腾讯云' }, '公网 · 1.2.3.4（腾讯云）'],
+      [{ ip: '1.2.3.4', kind: 'public', source: 'cloud-metadata', note: '' }, '公网 · 1.2.3.4（云元数据）'],
+      [{ ip: '5.6.7.8', kind: 'public', source: 'egress', note: '出口探测' }, '公网（出口探测） · 5.6.7.8'],
+      [{ ip: '9.9.9.9', kind: 'public', source: 'nic', note: '网卡公网' }, '公网 · 9.9.9.9'],
+      [{ ip: '10.2.0.4', kind: 'private', source: 'nic', note: '内网' }, '内网 · 10.2.0.4'],
+      [{ ip: '2402:4e00::1', kind: 'ipv6', source: 'nic', note: 'IPv6' }, 'IPv6 · 2402:4e00::1']
+    ]
+    for (const [addr, want] of cases) {
+      expect(addressLabel(addr)).toBe(want)
+    }
   })
 })

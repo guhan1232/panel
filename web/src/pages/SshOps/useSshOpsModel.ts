@@ -9,7 +9,19 @@ export interface LocalSSHStatus {
   current_user: string; home_dir: string; auth_keys: AuthKeyFP[] | null; config_path: string
 }
 export interface Keypair { public_key: string; private_key: string; fingerprint: string; key_type: string }
-export interface ConfigInfo { ips: string[] | null; port: number; username: string; password_auth: boolean; pubkey_auth: boolean }
+export interface SshAddr { ip: string; kind: 'public' | 'private' | 'ipv6'; source: 'cloud-metadata' | 'egress' | 'nic'; note: string }
+export interface ConfigInfo { addresses: SshAddr[] | null; port: number; username: string; password_auth: boolean; pubkey_auth: boolean }
+
+// addressLabel 候选地址展示标注：公网来源（云元数据/出口探测）一眼可辨。
+export function addressLabel(a: SshAddr): string {
+  if (a.kind === 'public') {
+    if (a.source === 'cloud-metadata') return `公网 · ${a.ip}（${a.note || '云元数据'}）`
+    if (a.source === 'egress') return `公网（出口探测） · ${a.ip}`
+    return `公网 · ${a.ip}`
+  }
+  if (a.kind === 'ipv6') return `IPv6 · ${a.ip}`
+  return `内网 · ${a.ip}`
+}
 
 // buildSshConfig 生成客户端连接本机的 OpenSSH 配置片段（纯函数）。
 // alias 由 label 归一（空格转短横线）；密钥认证输出 IdentityFile/IdentitiesOnly。
@@ -116,10 +128,20 @@ export function useSshOpsModel() {
       const info = await api.get('/term/localssh/config-info') as ConfigInfo | null
       if (info) {
         setCfgInfo(info)
-        if (!cfgIp) setCfgIp((Array.isArray(info.ips) && info.ips[0]) || '')
+        if (!cfgIp) {
+          const addrs = Array.isArray(info.addresses) ? info.addresses : []
+          // 后端已按"公网（云元数据>出口）>内网>IPv6"排序，默认取首个公网
+          const preferred = addrs.find((a) => a.kind === 'public') || addrs[0]
+          setCfgIp(preferred ? preferred.ip : '')
+        }
       }
     } finally { setBusy(false) }
   }
+
+  const cfgOptions = (() => {
+    const addrs = cfgInfo && Array.isArray(cfgInfo.addresses) ? cfgInfo.addresses : []
+    return addrs.map((a) => ({ value: a.ip, label: addressLabel(a) }))
+  })()
 
   const cfgText = cfgInfo ? buildSshConfig({
     label: `${cfgInfo.username}@local-ssh`,
@@ -148,7 +170,7 @@ export function useSshOpsModel() {
   }
 
   return {
-    status, loading, busy, pwUser, pwForm, keypair, pasteKey, passphrase, cfgInfo, cfgIp, cfgIdentity, cfgText,
+    status, loading, busy, pwUser, pwForm, keypair, pasteKey, passphrase, cfgInfo, cfgIp, cfgIdentity, cfgText, cfgOptions,
     setPwUser, setPwForm, setKeypair, setPasteKey, setPassphrase, setCfgIp, setCfgIdentity,
     loadStatus, submitPassword, genPair, enableKey, togglePasswordAuth, loadConfigInfo, copyText, downloadKey
   }

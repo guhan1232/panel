@@ -11,8 +11,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -28,6 +31,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/execx"
 	"cnb.cool/hanyuxin/panel/internal/keyref"
+	"cnb.cool/hanyuxin/panel/internal/selfcert"
 )
 
 // ---- 命令执行边界（离线测试使用替身，绝不触碰宿主 sshd） ----
@@ -564,8 +568,133 @@ func validateAndReload() error {
 
 // ---- 连接配置信息 ----
 
-// localIps 枚举本机非环回/非链路本地单播地址（客户端连接本机的候选地址）。
-func localIps() []string {
+// SshAddr 客户端连接本机的候选地址（分类标注，供前端展示与默认选中公网）。
+type SshAddr struct {
+	IP     string `json:"ip"`
+	Kind   string `json:"kind"`   // public | private | ipv6
+	Source string `json:"source"` // cloud-metadata | egress | nic
+	Note   string `json:"note"`   // 来源说明（如云厂商名）
+}
+
+// metadataProbe 一条云元数据公网 IP 端点（云主机公网 IPv4 经 NAT/EIP 映射，
+// 网卡上没有公网地址，必须经实例元数据服务获取；入站 IP 最准确）。
+type metadataProbe struct {
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers,omitempty"`
+	AWSIMDS bool              `json:"-"` // AWS IMDSv2：先 PUT token 再 GET
+	Note    string            `json:"note"`
+}
+
+// cloudMetadataEndpoints 各云厂商实例元数据端点（国内云优先；非云机上
+// 链路本地地址不可达会快速失败，全局超时兜底）。
+var cloudMetadataEndpoints = []metadataProbe{
+	{URL: "http://metadata.tencentyun.com/latest/meta-data/public-ipv4", Note: "腾讯云"},
+	{URL: "http://100.100.100.200/latest/meta-data/eipv4", Note: "阿里云（EIP）"},
+	{URL: "http://100.100.100.200/latest/meta-data/public-ipv4", Note: "阿里云"},
+	{URL: "http://169.254.169.254/latest/meta-data/public-ipv4", Note: "通用（腾讯/华为/AWS）"},
+	{URL: "http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip", Headers: map[string]string{"Metadata-Flavor": "Google"}, Note: "Google Cloud"},
+	{URL: "http://169.254.169.254/metadata/instance/network/interface/0/ipv4/ipAddress/0/publicIpAddress?api-version=2021-02-01&format=text", Headers: map[string]string{"Metadata": "true"}, Note: "Azure"},
+	{URL: "http://169.254.169.254/latest/meta-data/public-ipv4", AWSIMDS: true, Note: "AWS（IMDSv2）"},
+}
+
+// metadataHTTPClient 元数据探测专用短超时客户端（config-info 为手动触发，可控总耗时）。
+var metadataHTTPClient = &http.Client{Timeout: 2 * time.Second}
+
+// isRoutableIPv4 是否可路由的公网 IPv4（排除环回/私网/链路本地/未指定）。
+func isRoutableIPv4(ip net.IP) bool {
+	v4 := ip.To4()
+	if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() || v4.IsUnspecified() {
+		return false
+	}
+	return !(v4[0] == 10 || (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) || (v4[0] == 192 && v4[1] == 168))
+}
+
+// cloudPublicIPv4 依次探测云元数据端点，返回首个合法公网 IPv4 与来源说明。
+// 全局 5s 截止（非云机全部快速失败或超时），失败返回空串。
+func cloudPublicIPv4() (string, string) {
+	deadline := time.Now().Add(5 * time.Second)
+	for _, ep := range cloudMetadataEndpoints {
+		if time.Now().After(deadline) {
+			return "", ""
+		}
+		ip, ok := probeMetadataIP(ep)
+		if ok && isRoutableIPv4(ip) {
+			return ip.String(), ep.Note
+		}
+	}
+	return "", ""
+}
+
+// probeMetadataIP 请求单个元数据端点（AWSIMDS 端点先 PUT 获取 IMDSv2 token）。
+func probeMetadataIP(ep metadataProbe) (net.IP, bool) {
+	var token string
+	if ep.AWSIMDS {
+		// token 与数据端点同源（IMDSv2：PUT /latest/api/token 取 token，GET 时携带）
+		u, perr := url.Parse(ep.URL)
+		if perr != nil || u.Host == "" {
+			return nil, false
+		}
+		req, err := http.NewRequest(http.MethodPut, u.Scheme+"://"+u.Host+"/latest/api/token", nil)
+		if err != nil {
+			return nil, false
+		}
+		req.Header.Set("X-aws-ec2-metadata-token-ttl-seconds", "300")
+		resp, err := metadataHTTPClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return nil, false
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
+		resp.Body.Close()
+		token = strings.TrimSpace(string(b))
+		if token == "" {
+			return nil, false
+		}
+	}
+	req, err := http.NewRequest(http.MethodGet, ep.URL, nil)
+	if err != nil {
+		return nil, false
+	}
+	for k, v := range ep.Headers {
+		req.Header.Set(k, v)
+	}
+	if token != "" {
+		req.Header.Set("X-aws-ec2-metadata-token", token)
+	}
+	resp, err := metadataHTTPClient.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return nil, false
+	}
+	ip := net.ParseIP(strings.TrimSpace(string(b)))
+	if ip == nil {
+		return nil, false
+	}
+	return ip, true
+}
+
+// egressPublicIPv4 出站探测公网出口 IPv4 兜底（selfcert.PublicIPs 含外部服务
+// 出口探测；NAT 网关场景出口与入站可能不同，前端标注提示）。可测试替身。
+var egressPublicIPv4 = func() string {
+	for _, ip := range selfcert.PublicIPs() {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String()
+		}
+	}
+	return ""
+}
+
+// localNicAddrs 本机网卡非环回/非链路本地地址（可测试替身）。
+var localNicAddrs = func() []string {
 	var out []string
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
@@ -573,13 +702,41 @@ func localIps() []string {
 	}
 	for _, a := range addrs {
 		ipn, ok := a.(*net.IPNet)
-		if !ok || ipn.IP.IsLoopback() || ipn.IP.IsLinkLocalUnicast() {
+		if !ok || ipn.IP.IsLoopback() || ipn.IP.IsLinkLocalUnicast() || ipn.IP.IsUnspecified() {
 			continue
 		}
-		if v4 := ipn.IP.To4(); v4 != nil {
-			out = append(out, v4.String())
-		} else {
-			out = append(out, ipn.IP.String())
+		out = append(out, ipn.IP.String())
+	}
+	return out
+}
+
+// buildAddressList 汇总连接候选地址：云元数据公网 > 出站出口 > 网卡地址，
+// 分类标注并去重（网卡多地址/多网卡重复 IP 只保留一条）。
+func buildAddressList(nicIPs []string, cloudIP, cloudNote, egressIP string) []SshAddr {
+	out := []SshAddr{}
+	seen := map[string]bool{}
+	add := func(ip, kind, source, note string) {
+		if ip == "" || seen[ip] {
+			return
+		}
+		seen[ip] = true
+		out = append(out, SshAddr{IP: ip, Kind: kind, Source: source, Note: note})
+	}
+	add(cloudIP, "public", "cloud-metadata", cloudNote)
+	add(egressIP, "public", "egress", "出口探测")
+	for _, s := range nicIPs {
+		ip := net.ParseIP(s)
+		if ip == nil {
+			continue
+		}
+		if v4 := ip.To4(); v4 != nil {
+			if isRoutableIPv4(v4) {
+				add(v4.String(), "public", "nic", "网卡公网")
+			} else {
+				add(v4.String(), "private", "nic", "内网")
+			}
+		} else if !ip.IsPrivate() && !ip.IsLinkLocalUnicast() {
+			add(ip.String(), "ipv6", "nic", "IPv6")
 		}
 	}
 	return out
@@ -604,8 +761,14 @@ func localSSHConfigInfo(c *gin.Context) {
 	if cur, uerr := user.Current(); uerr == nil && cur.Username != "" {
 		username = cur.Username
 	}
+	// 公网 IPv4：云元数据优先（NAT/EIP 映射的入站公网 IP，最准确），失败出站探测兜底
+	cloudIP, cloudNote := cloudPublicIPv4()
+	egressIP := ""
+	if cloudIP == "" {
+		egressIP = egressPublicIPv4()
+	}
 	core.OK(c, gin.H{
-		"ips":           localIps(),
+		"addresses":     buildAddressList(localNicAddrs(), cloudIP, cloudNote, egressIP),
 		"port":          port,
 		"username":      username,
 		"password_auth": m["passwordauthentication"] != "no",

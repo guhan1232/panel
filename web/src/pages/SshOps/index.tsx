@@ -107,9 +107,9 @@ export default function SshOpsPage() {
             actions={<Button size="sm" onClick={() => void model.loadConfigInfo()} disabled={model.busy}>加载本机信息</Button>}>
             {model.cfgInfo ? (
               <div className="flex flex-col gap-3">
-                <FormField label="本机地址" help="多网卡时选择客户端可达的 IP">
-                  <SelectField className="w-72" ariaLabel="本机 IP" value={model.cfgIp || undefined}
-                    options={(model.cfgInfo.ips || []).map((ip) => ({ value: ip, label: ip }))}
+                <FormField label="本机地址" help="公网地址来自云实例元数据（腾讯云/阿里云/AWS 等，NAT/EIP 映射的真实入站 IP）或出站探测；云主机网卡上通常只有内网 IP。NAT 网关场景入站与出站可能不同，如连接不通请直填弹性公网 IP。">
+                  <SelectField className="w-80" ariaLabel="本机地址" value={model.cfgIp || undefined}
+                    options={model.cfgOptions}
                     onChange={(value) => model.setCfgIp(String(value))} />
                 </FormField>
                 <FormField label="本机私钥路径（密钥认证时）">
@@ -120,7 +120,7 @@ export default function SshOpsPage() {
                 </FormField>
                 <div><Button type="primary" icon={Copy} onClick={() => void model.copyText(model.cfgText, '配置')}>复制配置</Button></div>
               </div>
-            ) : <p className="text-sm text-muted">点右上角「加载本机信息」获取 IP / 端口并生成连接配置。</p>}
+            ) : <p className="text-sm text-muted">点右上角「加载本机信息」获取本机地址 / 端口并生成连接配置。</p>}
           </Panel>
         </>
       )}
