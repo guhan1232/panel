@@ -117,7 +117,7 @@ func (m *Module) createOrder(c *gin.Context) {
 		OrderID: orderID, ProductID: req.ProductID, ProductName: req.ProductName,
 		Brand: req.Brand, AuditType: req.AuditType, Domains: string(domJSON),
 		Months: req.Months, Validate: req.Validate, Status: status,
-		Amount: amount, SaleAmount: salePriceOf(amount), InviteCode: m.lastRedeemedCode(uid),
+		Amount: amount, SaleAmount: amount, InviteCode: m.lastRedeemedCode(uid),
 	}
 	if err := m.db.Create(&row).Error; err != nil {
 		// 本地已存在（历史重复下单）：更新并继续
@@ -168,8 +168,9 @@ func (m *Module) syncOrder(c *gin.Context) {
 	if a := asString(dm, "amount", "price", "total"); a != "" && row.Amount == "" {
 		updates["amount"] = a
 		row.Amount = a
-		updates["sale_amount"] = salePriceOf(a)
-		row.SaleAmount = salePriceOf(a)
+		// 成交口径：签发按官方价（不加价）；sale_amount 仅作展示价溯源历史字段保留
+		updates["sale_amount"] = a
+		row.SaleAmount = a
 	}
 	if ch, err := cl.GetChallenge(row.OrderID); err == nil {
 		if raw, err := json.Marshal(ch); err == nil {

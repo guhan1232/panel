@@ -1,4 +1,4 @@
-import { Ban, CheckCircle2, Copy, CreditCard, Download, RefreshCw, Search, Settings2, Ticket, TrendingUp } from 'lucide-react'
+import { Ban, CheckCircle2, Copy, CreditCard, Download, KeyRound, RefreshCw, Search, Ticket, TrendingUp } from 'lucide-react'
 import { useStore } from '../../app/stores/react'
 import { authStore } from '../../app/stores/auth'
 import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, EmptyState, FormField, Input, Panel, PasswordInput, RadioGroup, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../kit'
@@ -99,8 +99,8 @@ function OrderCard({ row, model }: { row: PaidOrder; model: ReturnType<typeof us
           {row.months ? <span>{row.months} 个月</span> : null}
           {row.sale_amount || row.amount ? (
             <span className="font-mono">
-              售价 ¥{row.sale_amount || row.amount}
-              {row.amount && row.sale_amount ? <span className="ml-1 text-muted line-through">官方 ¥{row.amount}</span> : null}
+              成交 ¥{row.sale_amount || row.amount}
+              {row.amount && row.sale_amount && row.sale_amount !== row.amount ? <span className="ml-1 text-muted line-through">官方 ¥{row.amount}</span> : null}
             </span>
           ) : null}
           {row.cert_dir ? <span className="truncate font-mono text-success">已入库 {row.cert_dir}</span> : null}
@@ -153,7 +153,7 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
         {model.inviteStatus ? <StatusPill label={eligible ? (model.inviteStatus.expires_in_days ? `签发资格 · 剩余 ${model.inviteStatus.expires_in_days} 天` : '签发资格 · 长期有效') : model.inviteStatus.expired ? '签发资格已过期' : '未验证兑换码'} tone={eligible ? 'ok' : 'warn'} /> : null}
 
         <Button size="sm" icon={Ticket} onClick={model.openInvite} title="验证兑换码">兑换码</Button>
-        <Button size="sm" icon={Settings2} onClick={() => void model.openConfig()} title="XinSSL 账户设置">账户</Button>
+        {isAdmin ? <Button size="sm" icon={KeyRound} onClick={() => void model.openInviteKey()} title="配置离线兑换码密钥">兑换码密钥</Button> : null}
         <Button size="sm" type="primary" onClick={() => model.switchTab('catalog')}>申请付费证书</Button>
         <Button size="sm" icon={RefreshCw} onClick={() => { void model.loadOrders(); void model.loadBalance(); void model.loadInviteStatus(); void model.loadPricing() }}>刷新</Button>
       </div>}
@@ -340,24 +340,21 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
 
       <Dialog open={model.inviteDlg} title="验证兑换码" width={480} confirmLoading={model.redeeming} okText="验证" onOpenChange={model.setInviteDlg} onOk={() => void model.redeemInvite()}>
         <Alert tone="neutral" title="签发资格">
-          签发付费 SSL 证书前需验证一个有效兑换码；每个兑换码仅可使用一次，验证成功即激活 7 天签发资格，到期后可验证新码开启新窗口。
+          签发付费 SSL 证书前需验证一个有效兑换码；每个兑换码仅可使用一次，验证成功即激活签发资格窗口（默认 7 天），到期后可验证新码开启新窗口。
           {model.inviteStatus?.code_formatted ? <>你当前使用的兑换码：<b className="font-mono">{model.inviteStatus.code_formatted}</b>{model.inviteStatus.expires_at ? <>（{new Date(model.inviteStatus.expires_at).toLocaleString()} 到期）</> : null}</> : null}
         </Alert>
-        <FormField label="兑换码" help="格式如 XXXX-XXXX-XXXX-XXXX（大小写与连字符可省略）">
-          <Input value={model.inviteInput} onChange={model.updateInviteInput} className="font-mono text-sm uppercase" placeholder="XXXX-XXXX-XXXX-XXXX" aria-label="兑换码" />
+        <FormField label="兑换码（48 位）" help="12 组四位字符，如 XXXX-XXXX-…-XXXX（大小写与连字符可省略）">
+          <Input value={model.inviteInput} onChange={model.updateInviteInput} className="font-mono text-sm uppercase" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" aria-label="兑换码" />
         </FormField>
       </Dialog>
 
-
-      <Dialog open={model.cfgDlg} title="XinSSL 账户设置" width={560} confirmLoading={model.savingCfg} okText="保存并校验" onOpenChange={model.setCfgDlg} onOk={() => void model.saveConfig()}>
-        <Alert tone="neutral" title="账户密钥">
-          {model.cfgInfo?.api_key_masked ? <>当前密钥 <b className="font-mono">{model.cfgInfo.api_key_masked}</b>（未内置时留空表示不修改）。保存后立即用余额接口校验连通性。</> : '填写 XinSSL 开放接口密钥（xssl_ 开头）；面板已内置默认密钥，此处仅在有自有账户时修改。'}
+      <Dialog open={model.inviteKeyDlg} title="兑换码密钥" width={560} confirmLoading={model.inviteKeySaving} okText="保存" onOpenChange={model.setInviteKeyDlg} onOk={() => void model.saveInviteKey()}>
+        <Alert tone="neutral" title="离线兑换码">
+          兑换码由配套签发工具离线生成，面板只负责解析验真。此处录入工具生成的 HMAC 密钥（64 位 hex），与工具保持一致即可验证码真伪；更换密钥后旧码全部失效。
+          {model.inviteKeyInfo?.key_masked ? <>当前密钥 <b className="font-mono">{model.inviteKeyInfo.key_masked}</b>。</> : '尚未配置：配置前兑换码无法验证。'}
         </Alert>
-        <FormField label="API Key">
-          <PasswordInput value={model.cfg.api_key} onChange={(value) => model.updateCfg('api_key', value)} className="font-mono text-xs" placeholder="xssl_…" />
-        </FormField>
-        <FormField label="接口地址" help={`留空使用默认 ${model.cfgInfo?.default_base_url || 'https://xinssl.com'}`}>
-          <Input value={model.cfg.base_url} onChange={(value) => model.updateCfg('base_url', value)} className="font-mono text-xs" placeholder={model.cfgInfo?.default_base_url || 'https://xinssl.com'} />
+        <FormField label="密钥（64 位 hex）" help="在签发工具「密钥」页复制">
+          <PasswordInput value={model.inviteKeyInput} onChange={model.updateInviteKeyInput} className="font-mono text-xs" placeholder="由签发工具复制" />
         </FormField>
       </Dialog>
     </Panel>

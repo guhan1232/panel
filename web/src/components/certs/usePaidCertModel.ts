@@ -24,7 +24,7 @@ export interface PaidOrder {
 }
 export interface PaidProduct { id: number; [key: string]: any }
 export interface DNSRecord { host: string; value: string }
-export interface XinSSLCfgInfo { has_key?: boolean; api_key_masked?: string; base_url?: string; default_base_url?: string }
+export interface InviteKeyInfo { configured?: boolean; key_masked?: string }
 export interface InviteStatus { eligible: boolean; code?: string; code_formatted?: string; redeemed_at?: string; already?: boolean; expired?: boolean; valid_days?: number; expires_at?: string | null; expires_in_days?: number }
 
 export interface PriceRow { product_id: number; official_price?: string; sale_price?: string; product_name?: string; brand?: string; audit_type?: string; currency?: string; synced_at?: string }
@@ -184,10 +184,10 @@ export function usePaidCertModel(onImported?: () => void) {
   const [curProd, setCurProd] = useState<PaidProduct | null>(null)
   const [orderForm, setOrderForm] = useState({ domains: '', months: '12', validate: 'dns' })
   const [extra, setExtra] = useState({ ...extraDefaults })
-  const [cfgDlg, setCfgDlg] = useState(false)
-  const [cfgInfo, setCfgInfo] = useState<XinSSLCfgInfo | null>(null)
-  const [cfg, setCfg] = useState({ api_key: '', base_url: '' })
-  const [savingCfg, setSavingCfg] = useState(false)
+  const [inviteKeyDlg, setInviteKeyDlg] = useState(false)
+  const [inviteKeyInfo, setInviteKeyInfo] = useState<InviteKeyInfo | null>(null)
+  const [inviteKeyInput, setInviteKeyInput] = useState('')
+  const [inviteKeySaving, setInviteKeySaving] = useState(false)
   const [chalDlg, setChalDlg] = useState(false)
   const [chalRow, setChalRow] = useState<PaidOrder | null>(null)
   const [chalData, setChalData] = useState<any>(null)
@@ -332,24 +332,24 @@ export function usePaidCertModel(onImported?: () => void) {
     void loadOrders()
   }
 
-  // ---- XinSSL 账户配置 ----
+  // ---- 离线兑换码密钥（admin） ----
 
-  const openConfig = async () => {
-    setCfgDlg(true)
-    try { setCfgInfo(await api.get('/paidcert/config') as XinSSLCfgInfo) } catch { setCfgInfo(null) }
+  const openInviteKey = async () => {
+    setInviteKeyDlg(true)
+    setInviteKeyInput('')
+    try { setInviteKeyInfo(await api.get('/paidcert/invite-key') as InviteKeyInfo) } catch { setInviteKeyInfo(null) }
   }
-  const updateCfg = (key: 'api_key' | 'base_url', value: string) => setCfg((current) => ({ ...current, [key]: value }))
-  const saveConfig = async () => {
-    setSavingCfg(true)
+  const updateInviteKeyInput = (value: string) => setInviteKeyInput(value)
+  const saveInviteKey = async () => {
+    const key = inviteKeyInput.trim()
+    if (!/^[0-9a-fA-F]{64}$/.test(key)) return toast.warning('密钥需为 64 位 hex（由配套签发工具生成并复制）')
+    setInviteKeySaving(true)
     try {
-      const result = await api.post('/paidcert/config', { api_key: cfg.api_key.trim(), base_url: cfg.base_url.trim() }) as { saved?: boolean; check?: string; check_msg?: string }
-      if (result?.check === 'failed') toast.warning('已保存，但连通性校验失败：' + (result.check_msg || '未知错误'))
-      else toast.success('XinSSL 账户配置已保存，连通性校验通过')
-      setCfg({ api_key: '', base_url: '' })
-      setCfgDlg(false)
-      void loadBalance()
-      void loadOrders()
-    } finally { setSavingCfg(false) }
+      await api.post('/paidcert/invite-key', { key })
+      toast.success('兑换码密钥已保存，离线兑换码即刻生效')
+      setInviteKeyInput('')
+      setInviteKeyDlg(false)
+    } finally { setInviteKeySaving(false) }
   }
 
   // ---- 产品目录 ----
@@ -513,7 +513,8 @@ export function usePaidCertModel(onImported?: () => void) {
 
     // 官方价格与售价
     pricing, priceMap, pricingSyncedAt, loadingPricing, syncingPricing, loadPricing, syncPricing, officialPriceFor, salePriceFor,
-    cfgDlg, setCfgDlg, cfgInfo, cfg, updateCfg, savingCfg, openConfig, saveConfig,
+    // 离线兑换码密钥（admin）
+    inviteKeyDlg, setInviteKeyDlg, inviteKeyInfo, inviteKeyInput, updateInviteKeyInput, inviteKeySaving, openInviteKey, saveInviteKey,
     chalDlg, closeChallenge, chalRow, chalData, rawChal, chalLoading, verifying, syncing, writing,
     emailDomain, setEmailDomain, emailList, emailSuffix, setEmailSuffix, resending, dnsRecords,
     openChallenge, refreshChallenge: () => void refreshChallenge(), writeDNS, verifyOrder, loadEmails, resendEmail, changeWay, copyText,

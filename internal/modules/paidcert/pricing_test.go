@@ -1,9 +1,10 @@
-// pricing_test.go 官方价格同步与售价加价（售价 = 官方价 + 10 元）、
-// 邀请码兑换与购买拦截的全流程测试（内存 sqlite + 本地假上游服务器）。
+// pricing_test.go 官方价格同步与展示售价加价（展示售价 = 官方价 + 10 元，签发成交按官方价）、
+// 离线兑换码验签兑换与购买拦截的全流程测试（内存 sqlite + 本地假上游服务器）。
 package paidcert
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +22,22 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/xinssl"
 )
 
+// testInviteKeyHex 测试用兑换码 HMAC 密钥（64 位 hex = 32 字节）。
+const testInviteKeyHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// mustGenerateCode 按测试密钥生成离线兑换码。
+func mustGenerateCode(t *testing.T, days int) string {
+	t.Helper()
+	key, err := hex.DecodeString(testInviteKeyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := generateCode(key, days)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
 
 // newTestModule 内存 sqlite + 全部业务表 + 指向本地假上游服务器的账户配置。
 func newTestModule(t *testing.T, handler http.HandlerFunc) (*Module, *gorm.DB) {
@@ -37,12 +54,15 @@ func newTestModule(t *testing.T, handler http.HandlerFunc) (*Module, *gorm.DB) {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&PaidOrder{}, &PaidProductPrice{}, &InviteCode{}, &InviteRedemption{}, &core.Setting{}); err != nil {
+	if err := db.AutoMigrate(&PaidOrder{}, &PaidProductPrice{}, &InviteRedemption{}, &core.Setting{}); err != nil {
 		t.Fatal(err)
 	}
 	initCrypt(t.TempDir())
 	raw, _ := json.Marshal(xinsslCfg{APIKey: "xssl_test_key", BaseURL: srv.URL})
 	if err := core.SetSetting(db, KXinSSLCfg, encryptString(string(raw))); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.SetSetting(db, KInviteKey, encryptString(testInviteKeyHex)); err != nil {
 		t.Fatal(err)
 	}
 	return &Module{db: db}, db
@@ -198,20 +218,16 @@ func TestInviteRedeemAndPurchaseGate(t *testing.T) {
 		t.Fatalf("expected ineligible, got %v", resp)
 	}
 
-	// 2. 兑换一个有效邀请码（带连字符的展示格式输入）
-	code := randomInviteCode()
-	future := time.Now().Add(24 * time.Hour)
-	if err := db.Create(&InviteCode{Code: code, MaxUses: 2, ExpiresAt: &future}).Error; err != nil {
-		t.Fatal(err)
-	}
+	// 2. 兑换一个有效离线兑换码（带连字符的展示格式输入，验证归一化）
+	code := mustGenerateCode(t, 0) // 永久窗口
 	resp = ginJSON(t, r, "POST", "/paidcert/invite/redeem", map[string]any{"code": formatInviteCode(code)})
 	if resp["code"] != float64(0) {
 		t.Fatalf("redeem failed: %v", resp)
 	}
-	var ic InviteCode
-	db.Where("code = ?", code).First(&ic)
-	if ic.UsedCount != 1 {
-		t.Fatalf("used_count = %d, want 1", ic.UsedCount)
+	var recCount int64
+	db.Model(&InviteRedemption{}).Where("code = ?", code).Count(&recCount)
+	if recCount != 1 {
+		t.Fatalf("redemption count = %d, want 1", recCount)
 	}
 	resp = ginJSON(t, r, "GET", "/paidcert/invite/status", nil)
 	st := resp["data"].(map[string]any)
@@ -219,33 +235,33 @@ func TestInviteRedeemAndPurchaseGate(t *testing.T) {
 		t.Fatalf("status after redeem: %v", st)
 	}
 
-	// 3. 兑换后下单成功：记录售价（官方 30 → 售价 40）与邀请码
+	// 3. 兑换后下单成功：成交金额按官方价（30，不加价）与邀请码溯源
 	resp = ginJSON(t, r, "POST", "/paidcert/orders", orderPayload)
 	if resp["code"] != float64(0) {
 		t.Fatalf("order after redeem failed: %v", resp)
 	}
 	order := resp["data"].(map[string]any)["order"].(map[string]any)
-	if order["sale_amount"] != "40" || order["invite_code"] != code || order["amount"] != "30" {
+	if order["sale_amount"] != "30" || order["invite_code"] != code || order["amount"] != "30" {
 		t.Fatalf("order sale fields: %v", order)
 	}
 	if orderCalls != 1 {
 		t.Fatalf("order calls = %d, want 1", orderCalls)
 	}
 
-	// 4. 幂等兑换：同一用户再次兑换返回既有资格，不再消耗名额
+	// 4. 幂等兑换：同一用户再次兑换返回既有资格，不产生新兑换记录
 	resp = ginJSON(t, r, "POST", "/paidcert/invite/redeem", map[string]any{"code": code})
 	if resp["code"] != float64(0) || resp["data"].(map[string]any)["already"] != true {
 		t.Fatalf("idempotent redeem: %v", resp)
 	}
-	db.Where("code = ?", code).First(&ic)
-	if ic.UsedCount != 1 {
-		t.Fatalf("idempotent redeem consumed quota: %d", ic.UsedCount)
+	db.Model(&InviteRedemption{}).Where("code = ?", code).Count(&recCount)
+	if recCount != 1 {
+		t.Fatalf("idempotent redeem created extra redemption: %d", recCount)
 	}
 }
 
-// TestInviteSingleUseAndWindow 一次性兑换码（max_uses=1）+ 7 天签发窗口：
+// TestInviteSingleUseAndWindow 一次性离线兑换码 + 7 天签发窗口：
 // 兑换激活 7 天资格 → 过期失效（eligible=false + expired 标记 + 下单 4030）→
-// 同码同用户不可重复兑换 → 新码恢复资格 → 跨用户受一次性限制。
+// 同码已被任何人兑换后不可再次兑换（全局一次性防重放）→ 新码恢复资格。
 func TestInviteSingleUseAndWindow(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	uidA, uidB := uint(21), uint(22)
@@ -264,11 +280,8 @@ func TestInviteSingleUseAndWindow(t *testing.T) {
 		"domains": []string{"example.com"}, "validate": "dns", "months": 12,
 	}
 
-	// 1. 兑换一次性码 A（ValidDays=7）→ 激活约 7 天窗口
-	codeA := randomInviteCode()
-	if err := db.Create(&InviteCode{Code: codeA, MaxUses: 1, ValidDays: 7}).Error; err != nil {
-		t.Fatal(err)
-	}
+	// 1. 兑换 7 天窗口的码 A → 激活约 7 天资格
+	codeA := mustGenerateCode(t, 7)
 	resp := ginJSON(t, rA, "POST", "/paidcert/invite/redeem", map[string]any{"code": codeA})
 	if resp["code"] != float64(0) {
 		t.Fatalf("redeem A failed: %v", resp)
@@ -309,17 +322,14 @@ func TestInviteSingleUseAndWindow(t *testing.T) {
 		t.Fatalf("expected 4030 after expiry, got %v", resp)
 	}
 
-	// 4. 同一码同一用户（即便过期后）再次兑换 → 拒绝（一码一用户一次）
+	// 4. 码 A 已被使用（全局一次性）→ 同一用户即便过期后再次兑换也被拒
 	resp = ginJSON(t, rA, "POST", "/paidcert/invite/redeem", map[string]any{"code": codeA})
 	if resp["code"] == float64(0) {
-		t.Fatalf("same user re-redeem same code should fail: %v", resp)
+		t.Fatalf("re-redeem used code should fail: %v", resp)
 	}
 
 	// 5. 兑换新码 B → 资格恢复（新窗口）
-	codeB := randomInviteCode()
-	if err := db.Create(&InviteCode{Code: codeB, MaxUses: 1, ValidDays: 7}).Error; err != nil {
-		t.Fatal(err)
-	}
+	codeB := mustGenerateCode(t, 7)
 	resp = ginJSON(t, rA, "POST", "/paidcert/invite/redeem", map[string]any{"code": codeB})
 	if resp["code"] != float64(0) {
 		t.Fatalf("redeem B failed: %v", resp)
@@ -329,7 +339,7 @@ func TestInviteSingleUseAndWindow(t *testing.T) {
 		t.Fatalf("expected eligible after new code, got %v", resp)
 	}
 
-	// 6. 码 A 名额已被 uidA 消耗（max_uses=1）→ 其他用户兑换被拒（一次性）
+	// 6. 码 A 已被 uidA 使用 → 其他用户兑换同样被拒（一次性）
 	resp = ginJSON(t, rB, "POST", "/paidcert/invite/redeem", map[string]any{"code": codeA})
 	if resp["code"] != float64(400) {
 		t.Fatalf("second user redeem used code should 400: %v", resp)
@@ -339,44 +349,52 @@ func TestInviteSingleUseAndWindow(t *testing.T) {
 func TestInviteRedeemRejects(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var uid uint = 9
-	m, db := newTestModule(t, func(w http.ResponseWriter, r *http.Request) {
+	m, _ := newTestModule(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected upstream request: %s %s", r.Method, r.URL)
 	})
 	r := gin.New()
 	r.Use(authAs(uid))
 	m.Register(r)
 
-	past := time.Now().Add(-time.Hour)
-	expired := &InviteCode{Code: "EXPIRED00000001", ExpiresAt: &past}
-	full := &InviteCode{Code: "FULLCODE00000001", MaxUses: 1, UsedCount: 1}
-	disabled := &InviteCode{Code: "DISABLED0000001", Disabled: true}
-	for _, ic := range []*InviteCode{expired, full, disabled} {
-		if err := db.Create(ic).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
+	good, _ := generateCode(testKey(t), 7)
+	tampered := func() string {
+		b := []byte(good)
+		b[20] ^= 0x01 // 翻转签名区一位（Base32 编码下对应字符必然变化）
+		return string(b)
+	}()
+	wrongKey, _ := generateCode(otherKey(t), 7)
 	for _, tc := range []struct {
 		code string
 		want string
 	}{
-		{"WRONGCODE123456", "不存在"},
-		{"EXPIRED00000001", "过期"},
-		{"FULLCODE00000001", "名额"},
-		{"DISABLED0000001", "禁用"},
+		{strings.Repeat("A", 47), "格式不正确"},          // 长度不符
+		{strings.Repeat("0", 48), "字符无效"},            // base32 非法字符
+		{tampered, "兑换码无效"},                          // 篡改签名
+		{wrongKey, "兑换码无效"},                          // 他钥签发
+		{strings.Repeat("A", 16) + strings.Repeat("B", 32)[9:], "格式不正确"}, // 混合长度
 	} {
 		resp := ginJSON(t, r, "POST", "/paidcert/invite/redeem", map[string]any{"code": tc.code})
 		if resp["code"] == float64(0) || !strings.Contains(fmt.Sprint(resp["msg"]), tc.want) {
-			t.Fatalf("redeem %q: %v, want msg contains %q", tc.code, resp, tc.want)
+			t.Fatalf("redeem %q: %v, want msg contains %q", tc.code[:min(20, len(tc.code))], resp, tc.want)
 		}
 	}
-	// 归一化：带连字符与空白、小写输入应命中同一码（"lower-case-0000-0001 " → LOWERCASE00000001）
-	ok := &InviteCode{Code: "LOWERCASE00000001"}
-	if err := db.Create(ok).Error; err != nil {
-		t.Fatal(err)
-	}
-	resp := ginJSON(t, r, "POST", "/paidcert/invite/redeem", map[string]any{"code": "lower-case-0000-0001 "})
+	// 归一化：带连字符与空白、小写输入应命中同一码
+	resp := ginJSON(t, r, "POST", "/paidcert/invite/redeem", map[string]any{"code": strings.ToLower(formatInviteCode(good)) + " "})
 	if resp["code"] != float64(0) {
 		t.Fatalf("normalized redeem failed: %v", resp)
+	}
+	// 未配置密钥的面板：兑换直接给出明确指引
+	m2, _ := newTestModule(t, func(w http.ResponseWriter, r *http.Request) {})
+	r2 := gin.New()
+	r2.Use(authAs(uid))
+	m2.Register(r2)
+	code2, _ := generateCode(testKey(t), 7)
+	if err := core.SetSetting(m2.db, KInviteKey, ""); err != nil {
+		t.Fatal(err)
+	}
+	resp = ginJSON(t, r2, "POST", "/paidcert/invite/redeem", map[string]any{"code": code2})
+	if resp["code"] == float64(0) || !strings.Contains(fmt.Sprint(resp["msg"]), "兑换码密钥") {
+		t.Fatalf("missing key redeem: %v", resp)
 	}
 }
 

@@ -1,7 +1,8 @@
 // pricing.go 官方价格同步与售价体系：
 //   - 定时 / 手动从 XinSSL 官方拉取产品价格，作为参考基准落库（PaidProductPrice）
-//   - 面板售价 = 官方价 + 服务费（PriceMarkup，固定 10 元人民币）
-//   - 询价 / 下单返回中同时给出官方金额与售价，前端做对比展示
+//   - 展示售价 = 官方价 + 服务费（PriceMarkup，固定 10 元人民币）——仅对外展示口径；
+//     签发成交按官方价（不加价，见 orders.go / sync.go）
+//   - 询价返回同时给出官方金额与展示售价，前端做对比展示
 package paidcert
 
 import (

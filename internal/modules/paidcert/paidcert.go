@@ -1,7 +1,8 @@
 // Package paidcert 付费 SSL 证书（XinSSL 上游对接）：
-//   - 账户配置：API Key AES-GCM 加密落库（config.go）
-//   - 官方价格同步：定时拉取官方价格作参考基准，面板售价 = 官方价 + 服务费 10 元（pricing.go）
-//   - 邀请码：用户须先兑换有效邀请码获得购买资格，未兑换下单被拦截（invite.go）
+//   - 账户配置：API Key 内置默认密钥开箱即用，加密落库（config.go，更换账户功能已取消）
+//   - 官方价格同步：定时拉取官方价格作参考基准（pricing.go）；展示售价 = 官方价 + 服务费 10 元，
+//     签发成交按官方价（不加价）
+//   - 邀请码：用户须先兑换有效离线兑换码获得购买资格，未兑换下单被拦截（invite.go / invitecode.go）
 //   - 产品浏览 / 询价 / 下单 / 验证挑战管理 / 签发导入托管证书库（products.go / orders.go / pem.go / sync.go）
 //
 // 上游接口经内嵌 SDK（internal/xinssl，/api/open/v1/paid）。
@@ -32,7 +33,7 @@ type PaidOrder struct {
 	Validate    string    `gorm:"size:16" json:"validate"`    // dns | file | email
 	Status      string    `gorm:"size:32" json:"status"`      // 上游状态（pending/issued/...）
 	Amount      string    `gorm:"size:32" json:"amount"`      // 官方扣费金额（参考基准，尽力提取）
-	SaleAmount  string    `gorm:"size:32" json:"sale_amount"` // 面板售价（官方价 + 服务费 10 元）
+	SaleAmount  string    `gorm:"size:32" json:"sale_amount"` // 成交金额（官方价，签发不加价；展示口径另见 pricing.SalePrice）
 	InviteCode  string    `gorm:"size:64" json:"invite_code"` // 下单用户兑换的邀请码（溯源）
 	CertDir     string    `gorm:"size:256" json:"cert_dir"`   // 导入托管证书库后的目录
 	Challenge   string    `gorm:"type:text" json:"-"`         // 最近一次验证挑战快照（JSON）
@@ -57,11 +58,9 @@ func New(db *gorm.DB, dataDir string, certMod *certm.Module) *Module {
 	return &Module{db: db, dataDir: dataDir, cert: certMod}
 }
 
-// Register 登录态路由：配置 / 余额 / 产品 / 询价 / 价格表 / 邀请码兑换 / 订单全流程。
+// Register 登录态路由：余额 / 产品 / 询价 / 价格表 / 邀请码兑换 / 订单全流程。
 func (m *Module) Register(api gin.IRouter) {
 	g := api.Group("/paidcert")
-	g.GET("/config", m.getConfig)
-	g.POST("/config", m.saveConfig)
 	g.GET("/balance", m.balance)
 	g.GET("/products", m.products)
 	g.POST("/quote", m.quote)
@@ -83,17 +82,16 @@ func (m *Module) Register(api gin.IRouter) {
 	g.GET("/orders/:id/download", m.downloadZip)
 }
 
-// RegisterAdmin 管理路由：邀请码发放与管理、官方价格手动同步。
+// RegisterAdmin 管理路由：离线兑换码密钥录入、官方价格手动同步。
 func (m *Module) RegisterAdmin(api gin.IRouter) {
 	g := api.Group("/paidcert")
-	g.GET("/invites", m.invitesList)
-	g.POST("/invites", m.invitesCreate)
-	g.DELETE("/invites/:id", m.invitesRemove)
+	g.GET("/invite-key", m.inviteKeyGet)
+	g.POST("/invite-key", m.inviteKeySave)
 	g.POST("/pricing/sync", m.pricingSync)
 }
 
 func (m *Module) Start() error {
-	if err := m.db.AutoMigrate(&PaidOrder{}, &PaidProductPrice{}, &InviteCode{}, &InviteRedemption{}); err != nil {
+	if err := m.db.AutoMigrate(&PaidOrder{}, &PaidProductPrice{}, &InviteRedemption{}); err != nil {
 		return err
 	}
 	go m.loopOrderSync()

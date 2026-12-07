@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gin-gonic/gin"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
 )
@@ -84,6 +83,7 @@ func decryptString(hexStr string) string {
 }
 
 // loadCfg 读取（解密）XinSSL 账户配置；未配置时回退内置默认密钥（开箱即用）。
+// 账户更换功能已取消：面板固定使用内置密钥，不再暴露修改入口。
 func (m *Module) loadCfg() xinsslCfg {
 	var cfg xinsslCfg
 	raw := core.GetSetting(m.db, KXinSSLCfg)
@@ -103,70 +103,4 @@ func (m *Module) loadCfg() xinsslCfg {
 		cfg.BaseURL = strings.Replace(cfg.BaseURL, "//www.xinssl.com", "//xinssl.com", 1)
 	}
 	return cfg
-}
-
-// saveCfg 加密持久化 XinSSL 账户配置。
-func (m *Module) saveCfg(cfg xinsslCfg) error {
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	return core.SetSetting(m.db, KXinSSLCfg, encryptString(string(raw)))
-}
-
-// ---- 配置接口 ----
-
-func (m *Module) getConfig(c *gin.Context) {
-	cfg := m.loadCfg()
-	out := gin.H{"has_key": cfg.APIKey != "", "base_url": cfg.BaseURL, "default_base_url": defaultBaseURL}
-	if cfg.APIKey != "" {
-		k := cfg.APIKey
-		if len(k) > 12 {
-			out["api_key_masked"] = k[:8] + "****" + k[len(k)-4:]
-		} else {
-			out["api_key_masked"] = "****"
-		}
-	}
-	core.OK(c, out)
-}
-
-type saveCfgReq struct {
-	APIKey  string `json:"api_key"`
-	BaseURL string `json:"base_url"`
-}
-
-func (m *Module) saveConfig(c *gin.Context) {
-	var req saveCfgReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		core.BindErr(c, err)
-		return
-	}
-	cfg := m.loadCfg()
-	if key := strings.TrimSpace(req.APIKey); key != "" {
-		if !strings.HasPrefix(key, "xssl_") {
-			core.Err(c, 400, "API Key 格式应为 xssl_ 开头（XinSSL 密钥）")
-			return
-		}
-		cfg.APIKey = key
-	}
-	if req.BaseURL != "" || req.APIKey != "" {
-		// 传空且是显式保存时保留原值；非空时 trim
-		if strings.TrimSpace(req.BaseURL) != "" {
-			cfg.BaseURL = strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
-		}
-	}
-	if err := m.saveCfg(cfg); err != nil {
-		core.Err(c, 500, err.Error())
-		return
-	}
-	// 保存后立即验证可用性（拉余额）
-	if cl, err := m.client(); err == nil {
-		if _, err := cl.GetBalance(); err != nil {
-			core.OK(c, gin.H{"saved": true, "check": "failed", "check_msg": err.Error()})
-			return
-		}
-		core.OK(c, gin.H{"saved": true, "check": "ok"})
-		return
-	}
-	core.OK(c, gin.H{"saved": true})
 }

@@ -64,7 +64,7 @@ func (m *Module) autoSync() {
 		}
 		if a := asString(dm, "amount", "price", "total"); a != "" && row.Amount == "" {
 			updates["amount"] = a
-			updates["sale_amount"] = salePriceOf(a)
+			updates["sale_amount"] = a // 成交口径：签发按官方价（不加价）
 			row.Amount = a
 		}
 		if ch, err := cl.GetChallenge(row.OrderID); err == nil {
