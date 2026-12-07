@@ -202,6 +202,47 @@ elif [[ "$CERT_MODE" == "panel" ]]; then
   # 根证书仅用于客户端导入信任（可选资源，下载失败不阻断安装）
   curl -fsSL "$CA_RAW_BASE/rootcag.crt" -o "$INSTALL_DIR/certs/ca/rootcag.crt" \
     || log "面板根证书下载失败（不影响运行，可手动获取: $CA_RAW_BASE/rootcag.crt）"
+
+  # ---- Let's Encrypt 免费签发预检（仅全新安装）：四条全过 → 首启兜底证书就绪后自动签发
+  # ---- 受信任的公共 CA IP 证书（短期证书自动续期免重启）；任一不过 → 沿用兜底，安装不受影响。
+  # ---- 升级模式不打标记：不替已装用户擅自换 CA，需要时在面板「系统设置 → 网络与证书」手动签发。
+  if [[ "$CONFIG_EXISTED" == "0" ]]; then
+    LE_OK=1 ; LE_REASON=""
+    # ① 公网 IPv4（多源探测，与面板 selfcert.PublicIPs 同源思路；NAT 1:1 映射下出口 IP = 入站 IP）
+    PANEL_IP=$(curl -fss --max-time 5 ifconfig.me 2>/dev/null || curl -fss --max-time 5 api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')
+    if [[ ! "$PANEL_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+      LE_OK=0 ; LE_REASON="未探测到公网 IPv4（${PANEL_IP:-空}）"
+    else
+      IFS='.' read -r i1 i2 i3 i4 <<< "$PANEL_IP"
+      # RFC1918 / 回环 / 链路本地 / CGNAT 100.64/10 / 未指定地址，逐段 ≤255
+      if (( i1 == 10 || i1 == 127 || i1 == 169 || i1 == 0 \
+           || ( i1 == 172 && i2 >= 16 && i2 <= 31 ) \
+           || ( i1 == 192 && i2 == 168 ) \
+           || ( i1 == 100 && i2 >= 64 && i2 <= 127 ) \
+           || i1 > 255 || i2 > 255 || i3 > 255 || i4 > 255 )); then
+        LE_OK=0 ; LE_REASON="探测地址非公网 IP（$PANEL_IP）"
+      fi
+    fi
+    # ② Let's Encrypt API 可达（签发全程需连 ACME 目录）
+    if [[ "$LE_OK" == "1" ]] && ! curl -fss --max-time 8 https://acme-v02.api.letsencrypt.org/directory >/dev/null 2>&1; then
+      LE_OK=0 ; LE_REASON="Let's Encrypt API 不可达（网络受限或被墙）"
+    fi
+    # ③ 80 端口无未知长期占用：nginx/apache/caddy 由面板签发时自动临时让位，不算拦截；
+    #    其他未知进程占用会导致 HTTP-01 验证失败 → 预检不通过
+    if [[ "$LE_OK" == "1" ]] && command -v ss >/dev/null 2>&1; then
+      OCCUPANT=$(ss -ltnp 2>/dev/null | awk '$4 ~ /:80$/ {print}' | grep -oP 'users:\(\("\K[^",]+' | head -1 || true)
+      if [[ -n "$OCCUPANT" && ! "$OCCUPANT" =~ ^(nginx|apache2|httpd|caddy)$ ]]; then
+        LE_OK=0 ; LE_REASON="80 端口被 $OCCUPANT 占用（HTTP-01 验证需要 80）"
+      fi
+    fi
+    if [[ "$LE_OK" == "1" ]]; then
+      sed -i '/^  tls:$/a\    acme_first_boot: true' "$INSTALL_DIR/config.yaml"
+      ok "LE 预检通过：首启将自动签发 Let's Encrypt IP 证书（公共 CA，浏览器直接信任；自动续期免重启）"
+      log "  签发走 HTTP-01：需 80 端口外网可达约 10 秒（云安全组请放行 TCP 80）；失败自动回退内置 CA/自签，不影响安装"
+    else
+      log "LE 预检未通过（${LE_REASON:-未知原因}），沿用内置 CA/自签兜底；可稍后在面板「系统设置 → 网络与证书」手动签发"
+    fi
+  fi
   ok "证书签发将在面板启动时完成（SAN 含公网 IP/localhost）"
 else
   log "保留现有证书配置；旧自签证书将在面板启动时自动迁移并备份"
@@ -294,9 +335,14 @@ echo " 访问地址: $URL"
 if [[ "$SCHEME" == "https" ]]; then
   case "$CERT_MODE" in
     panel)
-      echo " 证书说明: 面板首启自动签发（内置 ML-DSA-65 CA；系统 OpenSSL<3.5 时自动降级本地自签）"
-      echo " 根证书: $INSTALL_DIR/certs/ca/rootcag.crt（内置 CA 签发成功时，客户端可导入信任）"
-      echo " 签发结果确认: journalctl -u $SERVICE -n 20"
+      if grep -q 'acme_first_boot: true' "$INSTALL_DIR/config.yaml" 2>/dev/null; then
+        echo " 证书说明: 首启自动签发 Let's Encrypt IP 证书（公共 CA，浏览器直接信任；自动续期免重启）"
+        echo "           失败自动回退内置 CA/自签；结果确认: journalctl -u $SERVICE -n 50"
+      else
+        echo " 证书说明: 面板首启自动签发（内置 ML-DSA-65 CA；系统 OpenSSL<3.5 时自动降级本地自签）"
+        echo " 根证书: $INSTALL_DIR/certs/ca/rootcag.crt（内置 CA 签发成功时，客户端可导入信任）"
+        echo " 签发结果确认: journalctl -u $SERVICE -n 20"
+      fi
       ;;
     custom) echo " 证书说明: 自定义中间 CA 签发（有效期跟随 CA）" ;;
     *) echo " 证书说明: 保留现有证书；旧自签证书由面板自动迁移并备份" ;;

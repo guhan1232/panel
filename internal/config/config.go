@@ -42,6 +42,10 @@ type TLSConfig struct {
 	Enabled bool   `yaml:"enabled"`
 	Cert    string `yaml:"cert"`
 	Key     string `yaml:"key"`
+	// AcmeFirstBoot 首启尝试 Let's Encrypt 免费签发 IP 证书（install.sh 预检通过时写入）：
+	// 面板首启先用内置 CA/自签兜底保证立即可用，后台再签 LE 短期证书换新；签发失败保留
+	// 兜底证书继续运行。一次性标记：进入签发流程后自动清除，不重复尝试。
+	AcmeFirstBoot bool `yaml:"acme_first_boot,omitempty"`
 }
 
 type ServerConfig struct {

@@ -329,9 +329,10 @@ func (m *Module) tlsApply(c *gin.Context) {
 	core.OK(c, gin.H{"ok": true, "restarting": true, "mode": req.Mode})
 }
 
-// acmeEmailDefault LE 注册邮箱默认值（仅用于到期提醒，需合法邮箱格式）：填了透传；
+// AcmeEmailDefault LE 注册邮箱默认值（仅用于到期提醒，需合法邮箱格式）：填了透传；
 // 域名场景 admin@域名；IP 场景无域名可挂，用保留域 panel.local 占位。
-func acmeEmailDefault(domain, email string) string {
+// 导出供首启自动签发（cmd/server）与设置页签发共用。
+func AcmeEmailDefault(domain, email string) string {
 	if email != "" {
 		return email
 	}
@@ -347,7 +348,7 @@ func acmeEmailDefault(domain, email string) string {
 // 签发标记 panel_tls，后续自动续期免重启热生效。
 func (m *Module) acmeIssue(domain, email string) (string, string, error) {
 	isIP := net.ParseIP(domain) != nil
-	dir, err := m.cert.IssuePublicCert(domain, acmeEmailDefault(domain, email))
+	dir, err := m.cert.IssuePublicCert(domain, AcmeEmailDefault(domain, email))
 	if err != nil {
 		if isIP {
 			return "", "", fmt.Errorf("公共 CA 签发失败（IP 证书走 HTTP-01 验证，确认 80 端口外网可达且未被占用）: %w", err)
@@ -358,23 +359,34 @@ func (m *Module) acmeIssue(domain, email string) (string, string, error) {
 }
 
 // SyncPanelCert ACME 续期成功后的面板证书回写（cert 模块 panelHook 调用）：把续期出的新
-// 证书写到面板证书路径，TLS 握手按 mtime 动态加载，无需重启即生效。仅落盘不改配置不重启
-//（首次签发仍走 writePanelCertAndRestart 完成配置写入与面板重启）。
+// 证书写到 config 中当前生效的证书路径（首启兜底 Ensure 路径 / 设置页签发路径均可被续期
+// 覆盖），TLS 握手按 mtime 动态加载，无需重启即生效。仅落盘不改配置不重启
+//（首次签发仍走 writePanelCertAndRestart 完成配置写入与面板重启）。config 未配置路径时
+// 回退默认 data/certs/panel/panel.crt。
 func (m *Module) SyncPanelCert(certPEM, keyPEM []byte) {
-	panelDir := filepath.Join(m.cfg.DataDir, "certs", "panel")
-	if err := os.MkdirAll(panelDir, 0o700); err != nil {
-		slog.Error("面板证书续期回写：创建目录失败", "err", err)
+	certPath := strings.TrimSpace(m.cfg.Server.TLS.Cert)
+	keyPath := strings.TrimSpace(m.cfg.Server.TLS.Key)
+	if certPath == "" || keyPath == "" {
+		panelDir := filepath.Join(m.cfg.DataDir, "certs", "panel")
+		certPath, keyPath = filepath.Join(panelDir, "panel.crt"), filepath.Join(panelDir, "panel.key")
+	}
+	if err := os.MkdirAll(filepath.Dir(certPath), 0o700); err != nil {
+		slog.Error("面板证书续期回写：创建目录失败", "dir", filepath.Dir(certPath), "err", err)
 		return
 	}
-	if err := os.WriteFile(filepath.Join(panelDir, "panel.crt"), certPEM, 0o644); err != nil {
-		slog.Error("面板证书续期回写失败", "err", err)
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+		slog.Error("面板私钥续期回写：创建目录失败", "dir", filepath.Dir(keyPath), "err", err)
 		return
 	}
-	if err := os.WriteFile(filepath.Join(panelDir, "panel.key"), keyPEM, 0o600); err != nil {
-		slog.Error("面板私钥续期回写失败", "err", err)
+	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+		slog.Error("面板证书续期回写失败", "cert", certPath, "err", err)
 		return
 	}
-	slog.Info("面板 HTTPS 证书已自动续期并回写（免重启生效）")
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		slog.Error("面板私钥续期回写失败", "key", keyPath, "err", err)
+		return
+	}
+	slog.Info("面板 HTTPS 证书已自动续期并回写（免重启生效）", "cert", certPath)
 }
 
 // writePanelCertAndRestart 落盘证书 → 写 config.yaml → 异步重启面板。

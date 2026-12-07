@@ -315,7 +315,7 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second, // Slowloris 防护；WebSocket hijack 后不受影响
 		IdleTimeout:       120 * time.Second,
 	}
-	go serve(srv, cfg, cfg.DataDir)
+	go serve(srv, cfg, cfg.DataDir, certMod)
 
 	// 优雅退出
 	quit := make(chan os.Signal, 1)
@@ -385,7 +385,39 @@ func (l *certLoader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return l.loaded, nil
 }
 
-func serve(srv *http.Server, cfg *config.Config, dataDir string) {
+// firstPublicIPv4 取第一个公网 IPv4（无则空串），首启 Let's Encrypt IP 证书签发目标。
+func firstPublicIPv4() string {
+	for _, ip := range selfcert.PublicIPs() {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String()
+		}
+	}
+	return ""
+}
+
+// firstBootIssueIPCert 首启后台签发 Let's Encrypt IP 证书（install.sh 预检通过时写入
+// tls.acme_first_boot 标记）：签发成功经 panelHook 回写到 config 生效路径，TLS 握手按
+// mtime 动态加载、免重启换新；失败/超时保留兜底证书继续运行（降级红线：签发绝不影响
+// 面板可用性）。120s 仅是"首启不无限等待"的观察窗口，超时后签发仍在后台继续，成功
+// 结果不浪费（hook 照常回写）。
+func firstBootIssueIPCert(cfg *config.Config, certMod *cert.Module, ip string) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := certMod.IssuePublicCert(ip, setting.AcmeEmailDefault(ip, "")); err != nil {
+			slog.Warn("首启 Let's Encrypt IP 证书签发失败，保留兜底证书继续运行（可稍后在系统设置重试）", "ip", ip, "err", err)
+		} else {
+			slog.Info("首启 Let's Encrypt IP 证书签发成功，已自动换新（免重启）", "ip", ip)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(120 * time.Second):
+		slog.Warn("首启 Let's Encrypt IP 证书签发超时（面板已用兜底证书运行），后台任务完成后若成功将自动换新", "ip", ip)
+	}
+}
+
+func serve(srv *http.Server, cfg *config.Config, dataDir string, certMod *cert.Module) {
 	var err error
 	if cfg.Server.TLS.Enabled {
 		cert, key := cfg.Server.TLS.Cert, cfg.Server.TLS.Key
@@ -396,6 +428,20 @@ func serve(srv *http.Server, cfg *config.Config, dataDir string) {
 				os.Exit(1)
 			}
 			slog.Info("已生成中间 CA 证书", "cert", cert)
+			// 兜底证书路径写回 config：首启 LE 签发回写与后续自动续期依赖 config 中的生效路径
+			cfg.Server.TLS.Cert, cfg.Server.TLS.Key = cert, key
+			if cfg.Server.TLS.AcmeFirstBoot {
+				// install.sh 预检通过：后台尝试 Let's Encrypt IP 证书（成功免重启换新，失败保留兜底）。
+				// 一次性标记，进入签发流程即清除。
+				cfg.Server.TLS.AcmeFirstBoot = false
+				if ip := firstPublicIPv4(); ip != "" {
+					slog.Info("检测到首启 Let's Encrypt 免费签发标记，后台签发中", "ip", ip)
+					go firstBootIssueIPCert(cfg, certMod, ip)
+				} else {
+					slog.Warn("未探测到公网 IPv4，跳过首启 Let's Encrypt 签发（沿用内置 CA/自签兜底证书）")
+				}
+			}
+			_ = cfg.Save(cfg.Path)
 		} else if changed, migrateErr := selfcert.ReplaceSelfSigned(cert, key); migrateErr != nil {
 			// 迁移失败不阻断启动：老系统 OpenSSL<3.5 无法用内置 ML-DSA CA 重签，保留现有证书继续跑
 			slog.Warn("旧自签证书迁移失败，保留现有证书继续运行（内置 ML-DSA CA 签发需系统 OpenSSL 3.5+）", "err", migrateErr)

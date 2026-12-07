@@ -100,29 +100,44 @@ func TestTLSApplyAcmeEmptyDomain(t *testing.T) {
 
 // LE 注册邮箱默认值：IP 场景用保留域占位（IP 无域名可挂）；域名场景 admin@域名；显式邮箱透传。
 func TestAcmeEmailDefault(t *testing.T) {
-	if got := acmeEmailDefault("203.0.113.10", ""); got != "admin@panel.local" {
+	if got := AcmeEmailDefault("203.0.113.10", ""); got != "admin@panel.local" {
 		t.Fatalf("IP 空邮箱默认=%s，期望 admin@panel.local", got)
 	}
-	if got := acmeEmailDefault("panel.example.com", ""); got != "admin@panel.example.com" {
+	if got := AcmeEmailDefault("panel.example.com", ""); got != "admin@panel.example.com" {
 		t.Fatalf("域名空邮箱默认=%s，期望 admin@panel.example.com", got)
 	}
-	if got := acmeEmailDefault("203.0.113.10", "me@example.com"); got != "me@example.com" {
+	if got := AcmeEmailDefault("203.0.113.10", "me@example.com"); got != "me@example.com" {
 		t.Fatalf("显式邮箱被覆盖=%s", got)
 	}
 }
 
-// SyncPanelCert 续期回写：把新证书/私钥写到面板证书路径（首次签发走 writePanelCertAndRestart，
-// 续期仅落盘，TLS 握手按 mtime 动态加载免重启生效）。
+// SyncPanelCert 续期回写：优先写 config 当前生效的证书路径（首启兜底 Ensure 路径 / 设置页
+// 签发路径均可被续期覆盖），config 未配置时回退默认 panel/panel.crt。TLS 握手按 mtime
+// 动态加载，免重启生效。
 func TestSyncPanelCert(t *testing.T) {
 	dir := t.TempDir()
+	// 回退默认路径（config 未配置 cert/key）
 	m := &Module{cfg: &config.Config{DataDir: dir}}
 	m.SyncPanelCert([]byte("cert-pem"), []byte("key-pem"))
 	data, err := os.ReadFile(filepath.Join(dir, "certs", "panel", "panel.crt"))
 	if err != nil || string(data) != "cert-pem" {
-		t.Fatalf("panel.crt 回写失败: %v %q", err, data)
+		t.Fatalf("panel.crt 默认路径回写失败: %v %q", err, data)
 	}
 	kdata, err := os.ReadFile(filepath.Join(dir, "certs", "panel", "panel.key"))
 	if err != nil || string(kdata) != "key-pem" {
-		t.Fatalf("panel.key 回写失败: %v %q", err, kdata)
+		t.Fatalf("panel.key 默认路径回写失败: %v %q", err, kdata)
+	}
+
+	// config 当前生效路径（如首启兜底 Ensure 的 data/certs/panel.crt）优先
+	certPath := filepath.Join(dir, "certs", "panel.crt")
+	keyPath := filepath.Join(dir, "certs", "panel.key")
+	m2 := &Module{cfg: &config.Config{DataDir: dir,
+		Server: config.ServerConfig{TLS: config.TLSConfig{Cert: certPath, Key: keyPath}}}}
+	m2.SyncPanelCert([]byte("cert-new"), []byte("key-new"))
+	if data, err := os.ReadFile(certPath); err != nil || string(data) != "cert-new" {
+		t.Fatalf("config 生效路径回写失败: %v %q", err, data)
+	}
+	if data, err := os.ReadFile(keyPath); err != nil || string(data) != "key-new" {
+		t.Fatalf("config 生效路径回写失败: %v %q", err, data)
 	}
 }
