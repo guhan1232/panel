@@ -277,7 +277,7 @@
 <div id="toast"></div>
 
 <script src="/assets/xterm.js"></script>
-<script src="/assets/xterm-fit.js"></script>
+<script src="/assets/addon-fit.js"></script>
 <script>
 /* ================= 基础 ================= */
 // B8：本地服务访问令牌（服务启动时注入；/fs/*、/ws/ssh/* 全部要求携带，
@@ -509,8 +509,12 @@ function connectTerm(tabId){
     fontFamily: 'Consolas, "Courier New", monospace', fontSize: 13.5, cursorBlink: true,
     theme: {background: '#0f172a', foreground: '#e5e7eb', cursor: '#5eead4'}
   });
-  t.fit = new FitAddon.FitAddon();
-  t.term.loadAddon(t.fit);
+  // DATA-14：FitAddon 构造/注册失败（资产 404 或加载异常）不得中断新终端流程——
+  // 退化为空 fit 实现，连接/输入可用，仅窗口自适应不可用。
+  try {
+    t.fit = new FitAddon.FitAddon();
+    t.term.loadAddon(t.fit);
+  } catch (e) { t.fit = { fit: function(){} }; }
   t.term.open(t.holder);
   try{ t.fit.fit(); }catch(e){}
   t.term.onData(d => { if (t.ws && t.ws.readyState === 1) t.ws.send(new TextEncoder().encode(d)); });

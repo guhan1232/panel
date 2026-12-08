@@ -316,8 +316,10 @@ func (m *Module) configureMysqlRoot(c *gin.Context) string {
 			`CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '%s'; `+
 			`GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION; FLUSH PRIVILEGES;`, pw, pw)
 	}
-	// root 权限（面板即 root 运行）经 unix socket 免密执行
-	if _, code, err := execx.Run("db", 30*time.Second, "sh", "-c", "mysql -uroot -e \""+sql+"\""); err != nil {
+	// root 权限（面板即 root 运行）经 unix socket 免密执行。
+	// DATA-11：含新口令的初始化 SQL 走 stdin——不进 argv（/proc/*/cmdline 与
+	// shell 历史均可见），日志脱敏规则也无需覆盖该语法。
+	if _, code, err := execx.RunStdin("db", 30*time.Second, sql, "sh", "-c", "mysql -uroot"); err != nil {
 		return "（root 密码自动配置失败 exit " + strconv.Itoa(code) + "，请手动执行 mysql_secure_installation）"
 	}
 	// TCP + 密码验证（1698 修复的验收点）
