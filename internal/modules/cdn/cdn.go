@@ -538,6 +538,8 @@ func DestroyForSite(db *gorm.DB, siteID uint) (deleted int, errs []string) {
 		cl := NewClient(key)
 		for _, b := range list {
 			if b.CdnSiteID <= 0 {
+				// 无远端资源（创建失败待重试的本地残留）：直接清除，无孤儿风险
+				m.db.Delete(&b)
 				continue
 			}
 			// 实测语义（恒枢云）：证书被站点占用时删证书报 cert_in_use；删站点不受证书影响
@@ -550,9 +552,12 @@ func DestroyForSite(db *gorm.DB, siteID uint) (deleted int, errs []string) {
 			}
 			if err := cl.DeleteSite(b.CdnSiteID); err != nil {
 				errs = append(errs, b.Domain+": "+err.Error())
+				// CLOUD-10：远端删除失败保留绑定（remote ID/归属/域名）作为待清理依据，
+				// 下次清理重试——此前无条件清空本地绑定，远端孤儿从此无从追踪。
 				continue
 			}
 			deleted++
+			m.db.Delete(&b) // CLOUD-10：远端确认删除成功才清除本地绑定
 			if certID > 0 {
 				if derr := cl.DeleteCert(certID); derr != nil {
 					// cert_in_use（证书被其他站点共用）等场景仅告警：站点已删，不影响删除结果
@@ -561,9 +566,8 @@ func DestroyForSite(db *gorm.DB, siteID uint) (deleted int, errs []string) {
 			}
 		}
 	} else {
-		errs = append(errs, "未配置 API 密钥，恒枢云侧站点未删除（需在控制台手动处理）")
+		errs = append(errs, "未配置 API 密钥，恒枢云侧站点未删除——本地清理依据已保留，配置密钥后重新删除站点或清理即可重试")
 	}
-	m.db.Where("site_id = ?", siteID).Delete(&CdnSite{})
 	return deleted, errs
 }
 

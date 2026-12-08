@@ -469,16 +469,25 @@ func (m *Module) update(c *gin.Context) {
 }
 
 func (m *Module) remove(c *gin.Context) {
-	nginxLifecycleMu.Lock()
-	defer nginxLifecycleMu.Unlock()
 	id, _ := strconv.Atoi(c.Param("id"))
 	var s Site
+	// CLOUD-10：Nginx 生命周期锁只覆盖本地必要变更（查站/删库/配置/reload）；
+	// 云端清理（CDN/DNS 慢外呼）与网站文件删除移到锁外执行，不阻塞其他站点更新。
+	nginxLifecycleMu.Lock()
+	var sErr error
+	var notFound bool
 	if err := m.db.First(&s, id).Error; err != nil {
+		notFound = true
+	} else {
+		sErr = m.applySiteConfig(&s, nil, func(tx *gorm.DB) error { return tx.Delete(&s).Error })
+	}
+	nginxLifecycleMu.Unlock()
+	if notFound {
 		core.Err(c, 404, "站点不存在")
 		return
 	}
-	if err := m.applySiteConfig(&s, nil, func(tx *gorm.DB) error { return tx.Delete(&s).Error }); err != nil {
-		core.Err(c, 500, err.Error())
+	if sErr != nil {
+		core.Err(c, 500, sErr.Error())
 		return
 	}
 	// files=1：同时删除网站文件。仅限锚定目录 /www/wwwroot 下的根目录（导入站点等
@@ -494,10 +503,17 @@ func (m *Module) remove(c *gin.Context) {
 			warn = "根目录不在 " + siteRootBase + " 下，未删除网站文件"
 		}
 	}
-	// 删除链路（尽力而为，不阻断站点移除）：恒枢云 CDN 站点 + 接入解析记录
+	// 删除链路（尽力而为，不阻断站点移除）：恒枢云 CDN 站点 + 接入解析记录。
+	// CLOUD-10：DNS 清理结果不再丢弃，随响应带回（失败项可见，非全部成功）。
 	_, cdnErrs := cdn.DestroyForSite(m.db, s.ID)
-	dnsm.RemoveForSite(m.db, s.DnsAccountID, s.Name, splitDomains(s.Domains))
-	core.OK(c, gin.H{"warn": warn, "cdn_errors": cdnErrs})
+	dnsItems := dnsm.RemoveForSite(m.db, s.DnsAccountID, s.Name, splitDomains(s.Domains))
+	var dnsErrs []string
+	for _, item := range dnsItems {
+		if item.Status != "success" && item.Status != "skipped" {
+			dnsErrs = append(dnsErrs, item.Domain+": "+item.Status)
+		}
+	}
+	core.OK(c, gin.H{"warn": warn, "cdn_errors": cdnErrs, "dns_errors": dnsErrs})
 }
 
 func (m *Module) toggle(c *gin.Context) {
