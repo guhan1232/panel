@@ -14,16 +14,19 @@ export default function CertsPage() {
     { key: 'source', header: '来源', width: 100, cell: (row) => <StatusPill label={sourceLabel(row.source)} tone={row.source === 'upload' ? 'neutral' : 'info'} /> },
     {
       key: 'actions', header: '操作', width: 220, align: 'end', cell: (row) => (
-        <div className="flex justify-end gap-1">
+        <div className="flex justify-end items-center gap-1">
           <Button type="text" size="sm" onClick={() => void model.openDeploy(row)}>部署</Button>
+          {/* Dropdown.Trigger 自带默认按钮样式，与相邻 text 按钮不一致——
+              triggerClassName 覆盖为同规格文字按钮（h-8/text-13/无边框），高度与间距对齐 */}
           <DropdownMenu
-            trigger={<>下载<ChevronDown className="size-3" /></>}
+            triggerClassName="h-8 items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-[13px] text-foreground shadow-none hover:bg-surface-tertiary hover:text-foreground"
+            trigger={<>下载<ChevronDown className="size-3 text-muted" /></>}
             items={[
-              { id: 'pem', label: '证书链 PEM（Nginx/Caddy）' },
+              { id: 'pem', label: '证书链 PEM' },
               { id: 'key', label: '私钥 KEY' },
-              { id: 'crt', label: '单证书 CER（DER）' },
-              { id: 'pfx', label: 'PFX 含私钥（Windows/IIS）' },
-              { id: 'zip', label: '打包 ZIP（证书+私钥+说明）' }
+              { id: 'crt', label: '单证书 CER' },
+              { id: 'pfx', label: 'PFX（含私钥）' },
+              { id: 'zip', label: 'ZIP 打包迁移' }
             ]}
             onAction={(id: string | number) => void model.download(row, String(id))}
           />
