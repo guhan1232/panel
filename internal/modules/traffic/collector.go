@@ -404,6 +404,12 @@ func (m *Module) resolveLoc(ip string) {
 		return
 	}
 	info := ipinfo.Lookup(ip)
+	// OBS-04：区分成功与可重试失败——Lookup 短暂失败（远端超时/限流）返回空 Info
+	// 且内部有短负缓存承担退避；此时不标记 loc_done，保留下次重试机会（恢复后
+	// 最终补全）。私有地址由本地分类成功返回，不会反复外呼。
+	if info.Empty() {
+		return
+	}
 	updates := map[string]interface{}{
 		"country": info.Country, "province": info.Province, "city": info.City,
 		"district": info.District, "isp": info.ISP, "loc_done": true,

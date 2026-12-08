@@ -110,7 +110,12 @@ func (m *Module) evaluate() {
 			}
 			nc, nm, nl, ok := m.nodeLatest(r.NodeID)
 			if !ok {
-				continue // 节点离线或无数据
+				// OBS-05：节点离线/无数据时样本无效——清理 since 状态，恢复后从
+				// 有效新样本重新累计，不把不可观测时段算作持续超标。
+				m.mu.Lock()
+				delete(m.since, r.ID)
+				m.mu.Unlock()
+				continue
 			}
 			switch r.Metric {
 			case "cpu":
@@ -248,6 +253,12 @@ func (m *Module) updateRule(c *gin.Context) {
 	}
 	dbR.Name, dbR.Metric, dbR.Op, dbR.Threshold = req.Name, req.Metric, req.Op, req.Threshold
 	dbR.DurationMin, dbR.CooldownMin, dbR.Enabled = req.DurationMin, req.CooldownMin, req.Enabled
+	// OBS-05：编辑复制 NodeID（此前编辑未生效）并重置持续状态——阈值/节点/规则
+	// 语义已变，恢复后从有效新样本重新累计。
+	dbR.NodeID = req.NodeID
+	m.mu.Lock()
+	delete(m.since, dbR.ID)
+	m.mu.Unlock()
 	if err := m.db.Save(&dbR).Error; err != nil {
 		core.Err(c, 500, err.Error())
 		return
@@ -259,6 +270,10 @@ func (m *Module) removeRule(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	m.db.Delete(&AlertRule{}, id)
 	m.db.Where("rule_id = ?", id).Delete(&AlertEvent{})
+	// OBS-05：删除规则时清理持续状态
+	m.mu.Lock()
+	delete(m.since, uint(id))
+	m.mu.Unlock()
 	core.OK(c, nil)
 }
 
@@ -273,6 +288,12 @@ func (m *Module) toggleRule(c *gin.Context) {
 	if err := m.db.Save(&r).Error; err != nil {
 		core.Err(c, 500, err.Error())
 		return
+	}
+	// OBS-05：禁用时清理持续状态（重新启用后从有效新样本重新累计）
+	if !r.Enabled {
+		m.mu.Lock()
+		delete(m.since, uint(id))
+		m.mu.Unlock()
 	}
 	core.OK(c, gin.H{"enabled": r.Enabled})
 }

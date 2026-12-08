@@ -52,6 +52,12 @@ func (i Info) empty() bool {
 	return i.Country == "" && i.Province == "" && i.City == "" && i.District == "" && i.ISP == ""
 }
 
+// Empty 导出判空（OBS-04：traffic 归属地消费方区分成功与可重试失败——
+// 空 Info 表示 Lookup 短暂失败，调用方不应标记完成而应保留重试机会）。
+func (i Info) Empty() bool {
+	return i.empty()
+}
+
 type cacheEntry struct {
 	info Info
 	exp  time.Time
