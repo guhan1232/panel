@@ -34,9 +34,21 @@ func (m *Module) loopPriceSync() {
 	}
 }
 
+// syncCancelledStatuses / syncIssuedStatuses 与 isFinal/isIssued 保持一致
+//（SQL 层按 LOWER(status) 比对，小写列表）。
+var (
+	syncCancelledStatuses = []string{"cancel", "cancelled", "canceled", "refund", "refunded", "failed", "rejected", "expired"}
+	syncIssuedStatuses    = []string{"issued", "complete", "completed", "active", "success"}
+)
+
 func (m *Module) autoSync() {
+	// CLOUD-03：资格条件在 SQL 层拆分且公平——① 非终态订单需要状态同步；
+	// ② 已签发且未导入的需要导入（导入失败每轮可重试，不能被终态判断跳过）。
+	// 终态且无需导入的订单不占窗口（原实现「最新 50 条」会被终态占满饿死旧
+	// 待处理订单）；按 id ASC 公平轮转，最老待处理优先。
 	var rows []PaidOrder
-	if err := m.db.Where("cert_dir = ''").Order("id DESC").Limit(50).Find(&rows).Error; err != nil {
+	if err := m.db.Where("cert_dir = '' AND (LOWER(status) NOT IN ? OR LOWER(status) IN ?)",
+		syncCancelledStatuses, syncIssuedStatuses).Order("id ASC").Limit(50).Find(&rows).Error; err != nil {
 		return
 	}
 	if len(rows) == 0 {
@@ -48,33 +60,38 @@ func (m *Module) autoSync() {
 	}
 	for i := range rows {
 		row := &rows[i]
-		if isFinal(row.Status) {
+		needSync := !isFinal(row.Status)
+		needImport := isIssued(row.Status) && row.CertDir == ""
+		if !needSync && !needImport {
 			continue
 		}
-		od, err := cl.GetOrder(row.OrderID)
-		if err != nil {
-			continue
-		}
-		dm, _ := od.(map[string]any)
-		s := asString(dm, "status", "order_status")
-		updates := map[string]any{}
-		if s != "" && s != row.Status {
-			updates["status"] = s
-			row.Status = s
-		}
-		if a := asString(dm, "amount", "price", "total"); a != "" && row.Amount == "" {
-			updates["amount"] = a
-			updates["sale_amount"] = a // 成交口径：签发按官方价（不加价）
-			row.Amount = a
-		}
-		if ch, err := cl.GetChallenge(row.OrderID); err == nil {
-			if raw, err := json.Marshal(ch); err == nil {
-				updates["challenge"] = string(raw)
+		if needSync {
+			od, err := cl.GetOrder(row.OrderID)
+			if err != nil {
+				continue
+			}
+			dm, _ := od.(map[string]any)
+			s := asString(dm, "status", "order_status")
+			updates := map[string]any{}
+			if s != "" && s != row.Status {
+				updates["status"] = s
+				row.Status = s
+			}
+			if a := asString(dm, "amount", "price", "total"); a != "" && row.Amount == "" {
+				updates["amount"] = a
+				updates["sale_amount"] = a // 成交口径：签发按官方价（不加价）
+				row.Amount = a
+			}
+			if ch, err := cl.GetChallenge(row.OrderID); err == nil {
+				if raw, err := json.Marshal(ch); err == nil {
+					updates["challenge"] = string(raw)
+				}
+			}
+			if len(updates) > 0 {
+				m.db.Model(row).Updates(updates)
 			}
 		}
-		if len(updates) > 0 {
-			m.db.Model(row).Updates(updates)
-		}
+		// 已签发未导入：每轮重试导入（同步到 issued 后同样立即尝试导入）
 		if isIssued(row.Status) && row.CertDir == "" {
 			if dir, err := m.doImport(cl, row); err == nil {
 				slog.Info("付费证书已签发并自动导入托管证书库", "order", row.OrderID, "dir", dir)

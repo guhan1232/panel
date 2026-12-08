@@ -120,8 +120,16 @@ func (m *Module) createOrder(c *gin.Context) {
 		Amount: amount, SaleAmount: amount, InviteCode: m.lastRedeemedCode(uid),
 	}
 	if err := m.db.Create(&row).Error; err != nil {
-		// 本地已存在（历史重复下单）：更新并继续
-		m.db.Where("order_id = ?", orderID).First(&row)
+		// CLOUD-02：本地写入失败不能无条件按已存在处理——补查命中才算已存在；
+		// 查不到说明上游已受理但本地未落库（结果未知），如实报错并给出对账指引，
+		// 不伪装成功（用户凭成功响应重试会重复计费或留下孤儿订单）。
+		var existing PaidOrder
+		if qerr := m.db.Where("order_id = ?", orderID).First(&existing).Error; qerr != nil {
+			core.Err(c, 500, fmt.Sprintf("上游订单 %s 已受理，但本地记录写入失败：%v。请勿重复下单；"+
+				"请稍后在订单页执行「同步」对账补录，或联系管理员核对。", orderID, err))
+			return
+		}
+		row = existing
 	}
 	// 立即拉取一次验证挑战快照
 	if data2, err := cl.GetChallenge(orderID); err == nil {

@@ -65,13 +65,19 @@ func (c *Client) call(method, path string, body any) (data map[string]any, statu
 	return d, res.StatusCode, nil
 }
 
-// Call 带重试的请求。
+// Call 带重试的请求（CLOUD-09：按操作幂等性分类，避免非幂等创建被重放）：
+//   - 429/503：明确未受理（限流/过载），全部方法可安全重试；
+//   - 500：仅幂等方法（GET/DELETE 语义幂等）且仅首次；
+//   - 502/504（网关类「结果未知」）：仅 GET 重试——POST 重放可能在上游已成功的
+//     情况下重复创建（CDN 站点），DELETE 虽幂等但失败时结果未知，同样仅 GET。
+//     非幂等方法的这类错误直接返回，由调用方按绑定表先查后建幂等处理。
 func (c *Client) Call(method, path string, body any) (map[string]any, error) {
 	backoff := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+	idempotent := method == http.MethodGet
 	for attempt := 0; ; attempt++ {
 		d, status, err := c.call(method, path, body)
-		retryable := status == 429 || status == 502 || status == 503 || status == 504 ||
-			(status == 500 && attempt == 0)
+		retryable := status == 429 || status == 503 ||
+			(idempotent && (status == 502 || status == 504 || status == 500))
 		if !retryable || attempt >= len(backoff) {
 			return d, err
 		}
