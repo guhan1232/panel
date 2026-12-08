@@ -354,7 +354,11 @@ export function usePaidCertModel(onImported?: () => void) {
 
   // ---- 产品目录 ----
 
+  // WEB-04：产品加载代次——快速切换筛选时旧分页响应不得覆盖新结果
+  const prodSeq = useRef(0)
+
   const loadProducts = async (filter = prodFilter) => {
+    const seq = ++prodSeq.current
     setLoadingProducts(true)
     try {
       const all: PaidProduct[] = []
@@ -365,8 +369,13 @@ export function usePaidCertModel(onImported?: () => void) {
         all.push(...list)
         if (list.length < 50) break
       }
+      if (seq !== prodSeq.current) return
       setProducts(all)
-    } catch { setProducts([]) } finally { setLoadingProducts(false) }
+    } catch {
+      if (seq === prodSeq.current) setProducts([])
+    } finally {
+      if (seq === prodSeq.current) setLoadingProducts(false)
+    }
   }
   const changeProdFilter = (value: string) => { setProdFilter(value); void loadProducts(value) }
   const switchTab = (value: 'orders' | 'catalog') => {
@@ -397,8 +406,13 @@ export function usePaidCertModel(onImported?: () => void) {
     setQuoteText(summarizeQuote(row, await api.post('/paidcert/quote', { product_id: row.id, domains, months: Number(orderForm.months) }) as QuoteResult))
   }
   const startOrder = (row: PaidProduct) => { setCurProd(row); setQuoteText(''); setOrderDlg(true) }
-  const updateOrderForm = <K extends keyof typeof orderForm>(key: K, value: typeof orderForm[K]) => setOrderForm((current) => ({ ...current, [key]: value }))
+  // WEB-04：域名/期限变化使旧报价失效，询价结果不再以旧参数展示为当前报价
+  const updateOrderForm = <K extends keyof typeof orderForm>(key: K, value: typeof orderForm[K]) => {
+    setQuoteText('')
+    setOrderForm((current) => ({ ...current, [key]: value }))
+  }
   const setDomainsInput = (value: string) => {
+    setQuoteText('')
     setOrderForm((current) => {
       const hasWildcard = parseInput(value).some((domain) => domain.startsWith('*'))
       return { ...current, domains: value, validate: hasWildcard ? 'dns' : current.validate }

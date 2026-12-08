@@ -12,7 +12,10 @@ const site = (id: number, name: string): Site => ({ id, name, type: 'static', do
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done }); return { promise, resolve } }
 
 beforeEach(() => {
-  apiMock.get.mockReset().mockImplementation(async (url: string) => url === '/cdn/status' ? { valid: true, configured: true } : [])
+  // WEB-15：证书回绑前会重取 /sites 当前配置——mock 提供站点 1（值与编辑快照一致）
+  apiMock.get.mockReset().mockImplementation(async (url: string) => url === '/cdn/status'
+    ? { valid: true, configured: true }
+    : url === '/sites' ? [{ site: site(1, 'alpha'), conf_exists: true }] : [])
   apiMock.post.mockReset().mockResolvedValue({})
   apiMock.put.mockReset().mockResolvedValue({})
   apiMock.delete.mockReset().mockResolvedValue({})
@@ -28,11 +31,20 @@ describe('Website M20', () => {
   it('freezes A save/DNS/certificate context and cannot close or overwrite B', async () => {
     const firstSave = deferred<any>(), dns = deferred<any>(), issue = deferred<any>(), saveB = deferred<any>()
     let bindingCalls = 0
-    apiMock.put.mockImplementation((url: string) => {
+    // WEB-15：模拟真实落库——PUT /sites/1 更新站点当前状态，签发回绑重取 GET /sites
+    // 时读到最新值（此处站点未被二次修改，应与第一次保存的快照一致）。
+    let siteState: any = { ...site(1, 'alpha') }
+    apiMock.put.mockImplementation((url: string, body: any) => {
       if (url === '/sites/2') return saveB.promise
-      if (url === '/sites/1' && ++bindingCalls === 1) return firstSave.promise
+      if (url === '/sites/1') {
+        siteState = { ...siteState, ...body } // 每次 PUT 都落库（含第一次保存）
+        if (++bindingCalls === 1) return firstSave.promise
+      }
       return Promise.resolve({})
     })
+    apiMock.get.mockImplementation(async (url: string) => url === '/cdn/status'
+      ? { valid: true, configured: true }
+      : url === '/sites' ? [{ site: siteState, conf_exists: true }] : [])
     apiMock.post.mockImplementation((url: string) => url === '/dns/resolve-site' ? dns.promise : url === '/certs/issue-account' ? issue.promise : Promise.resolve({ items: [] }))
     const { result } = await mounted()
     act(() => result.current.openEdit(site(1, 'alpha')))

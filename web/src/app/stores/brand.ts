@@ -1,5 +1,6 @@
 import api from '../../api'
 import { createStore } from './create-store'
+import { safeGetItem, safeSetItem } from '../../utils/safe-storage'
 
 export const DEFAULT_PANEL_NAME = '寒语馨面板'
 
@@ -10,9 +11,9 @@ export interface BrandState {
   background: any
 }
 
+// WEB-06：localStorage 读写经安全包装，存储异常退回默认名（不阻断启动）
 function storedPanelName(): string {
-  if (typeof localStorage === 'undefined') return DEFAULT_PANEL_NAME
-  return localStorage.getItem('wm_panel_name') || DEFAULT_PANEL_NAME
+  return safeGetItem('wm_panel_name', DEFAULT_PANEL_NAME) || DEFAULT_PANEL_NAME
 }
 
 export const brandStore = createStore<BrandState>(() => ({
@@ -47,7 +48,7 @@ export async function loadBrand(): Promise<void> {
     const data: any = await api.get('/setting/brand')
     const name = (data.name || '').trim() || DEFAULT_PANEL_NAME
     brandStore.set({ name, loaded: true })
-    if (typeof localStorage !== 'undefined') localStorage.setItem('wm_panel_name', name)
+    safeSetItem('wm_panel_name', name)
     if (typeof document !== 'undefined') document.title = `${name} · 服务器管理面板`
   } catch {
     /* 网络异常时保留本地缓存值 */

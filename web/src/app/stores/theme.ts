@@ -1,11 +1,14 @@
 import { createStore } from './create-store'
+import { safeGetItem, safeSetItem } from '../../utils/safe-storage'
 
 export interface ThemeState {
   dark: boolean
 }
 
+// WEB-06：localStorage 读取经 safeGetItem——隐私模式/存储被禁用时 getItem 抛错
+// 不能让应用在错误边界建立前启动失败。
 function storedTheme(): boolean {
-  return typeof localStorage !== 'undefined' && localStorage.getItem('wm_theme') === 'dark'
+  return safeGetItem('wm_theme') === 'dark'
 }
 
 export const themeStore = createStore<ThemeState>(() => ({ dark: storedTheme() }))
@@ -15,9 +18,7 @@ export function applyTheme(): void {
   if (typeof document !== 'undefined') {
     document.documentElement.classList.toggle('dark', dark)
   }
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem('wm_theme', dark ? 'dark' : 'light')
-  }
+  safeSetItem('wm_theme', dark ? 'dark' : 'light')
 }
 
 export function toggleTheme(): void {

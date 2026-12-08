@@ -48,7 +48,9 @@ export function AppBindDialog({ open, onOpenChange }: { open: boolean; onOpenCha
       }).catch(() => {})
     }, 2000)
     return () => { stopped = true; window.clearInterval(timer); window.clearTimeout(startTimer) }
-  }, [open])
+    // WEB-05：轮询按绑定流程代次重启——rebinding 切换时旧 interval 被清理重建，
+    // 同一次打开中「已绑定 → 重新绑定」能重新开始感知 bound。
+  }, [open, rebinding])
 
   const qrText = bindInfo && keyFull ? `hanyuxin://bind?v=1&host=${encodeURIComponent(bindInfo.host)}&entrance=${encodeURIComponent(bindInfo.entrance)}&key=${keyFull}&name=${encodeURIComponent(bindInfo.host)}` : ''
   const phase = !status.enabled ? 'idle' : status.bound ? rebinding ? 'rebind' : 'bound' : 'pending'
@@ -99,6 +101,11 @@ export function AppBindDialog({ open, onOpenChange }: { open: boolean; onOpenCha
         {!status.bound ? <>
           <p className="text-xs leading-6 text-muted">手机 APP：打开寒语馨面板 APP → 扫一扫，自动绑定并登录。密钥长期有效，绑定后此码不再变化。</p>
           <div className="flex flex-col items-start gap-2 border-t border-dashed border-separator pt-3"><p className="text-xs text-muted"><b>Windows 桌面客户端：</b>打开客户端 → 添加面板 →「导入」，粘贴下方内容自动填地址与安全入口。</p><Button size="sm" type="primary" disabled={!qrText} onClick={() => void copyBind()}>复制绑定信息</Button></div>
+          {/* WEB-05：刷新后 keyFull 为空（密钥仅生成时展示一次）——待绑定态提供重新生成入口 */}
+          {!keyFull ? <Button size="sm" loading={busy} onClick={async () => {
+            try { await confirmBox({ title: '重新生成绑定密钥', content: '旧密钥将作废，已绑定设备（如有）的会话会被吊销，确定？', okText: '重新生成' }) } catch { return }
+            await generate()
+          }}>重新生成绑定密钥</Button> : null}
         </> : <>
           <Alert tone="ok" title="绑定成功">APP 已绑定本面板，打开 APP 即可免密使用</Alert>
           <Descriptions items={[{ label: '已绑定设备', value: status.device_name || 'APP' }, { label: '绑定时间', value: status.bound_at || '—' }]} />

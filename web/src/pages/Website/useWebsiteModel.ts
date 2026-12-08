@@ -230,7 +230,21 @@ export function useWebsiteModel() {
             if (current() && snapshot.email) localStorage.setItem('wm_acme_email', snapshot.email)
           } catch (error) { certResult = { ok: false, text: `证书自动签发失败：${(error as Error).message}。站点仍可 HTTP 访问；可在「SSL 证书」页重试签发后到站点编辑绑定` } }
           if (issued?.dir) {
-            try { await api.put(`/sites/${siteId}`, { ...snapshot.body, ssl_cert: `${issued.dir}/fullchain.pem`, ssl_key: `${issued.dir}/privkey.pem` }); certResult = { ok: true, text: `已为 ${snapshot.domains.join('、')} 自动签发 Let's Encrypt 证书（DNS 验证 · 自动续期）并绑定站点` } } catch (error) { certResult = { ok: false, text: `证书已签发成功，但绑定站点失败：${(error as Error).message}。证书已存于「SSL 证书」页，到站点编辑的 SSL 证书下拉选择后保存即可` } }
+            try {
+              // WEB-15：绑定证书前重取站点当前配置——签发进行期间用户可能再次保存并
+              // 更新了域名/目录/上游；重放签发前的旧快照会把这些更新覆盖回旧值。
+              const list = await api.get('/sites') as Array<any>
+              const entry = (list || []).find((item) => ((item?.site?.id ?? item?.id)) === siteId)
+              const base = entry?.site || entry
+              if (!base) throw new Error('站点已被删除')
+              await api.put(`/sites/${siteId}`, {
+                name: base.name, type: base.type, sub_type: base.sub_type || '', domains: base.domains, root: base.root,
+                php_socket: base.php_socket || '', upstream: base.upstream || '', locations: base.locations || '[]',
+                ssl_cert: `${issued.dir}/fullchain.pem`, ssl_key: `${issued.dir}/privkey.pem`,
+                force_https: !!base.force_https, dns_account_id: base.dns_account_id || 0, access_mode: base.access_mode || ''
+              })
+              certResult = { ok: true, text: `已为 ${snapshot.domains.join('、')} 自动签发 Let's Encrypt 证书（DNS 验证 · 自动续期）并绑定站点` }
+            } catch (error) { certResult = { ok: false, text: `证书已签发成功，但绑定站点失败：${(error as Error).message}。证书已存于「SSL 证书」页，到站点编辑的 SSL 证书下拉选择后保存即可` } }
           }
         }
       }

@@ -84,8 +84,8 @@ export default function SshOpsPage() {
               <p className="text-sm text-muted">尚未生成密钥对。点右上角「生成密钥对」，或直接粘贴已有私钥（面板将从中导出公钥部署，私钥本身不落库）。</p>
             )}
             <div className="mt-3 flex flex-col gap-3">
-              <FormField label="粘贴已有私钥（可选）" help="粘贴 PEM 私钥、私钥链接（http(s)://）或面板机路径（Windows 桌面版支持盘符路径），部署时只提取公钥部分。">
-                <TextAreaField rows={4} className="font-mono" value={model.pasteKey} onChange={model.setPasteKey} placeholder="-----BEGIN OPENSSH PRIVATE KEY----- 或私钥链接 / 路径" />
+              <FormField label="粘贴已有私钥（可选）" help="粘贴 PEM 私钥、私钥链接（http(s)://）或面板机路径（Windows 桌面版支持盘符路径），部署时只提取公钥部分。粘贴后以该私钥为部署来源（覆盖已生成的密钥对）。">
+                <TextAreaField rows={4} className="font-mono" value={model.pasteKey} onChange={model.updatePasteKey} placeholder="-----BEGIN OPENSSH PRIVATE KEY----- 或私钥链接 / 路径" />
               </FormField>
               <FormField label="私钥口令（可选）"><PasswordInput className="w-56" value={model.passphrase} onChange={model.setPassphrase} /></FormField>
               <div><Button type="primary" icon={KeyRound} disabled={model.busy} onClick={() => void model.enableKey()}>部署公钥并启用密钥登录</Button></div>

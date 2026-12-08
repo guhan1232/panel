@@ -358,8 +358,8 @@ function ComposeTab({ model }: { model: DockerStoreModel }) {
       key: 'actions', header: '操作', width: 250, align: 'end', cell: (row) => (
         <div className="flex items-center justify-end gap-1">
           <Button type="text" size="sm" onClick={() => void model.editCompose(row)}>编排</Button>
-          <Button type="text" size="sm" loading={model.upgrading === row.app.name} onClick={() => void model.checkUpdate(row)}>
-            检查更新
+          <Button type="text" size="sm" loading={model.upgrading === row.app.name} disabled={!!model.upgrading && model.upgrading !== row.app.name} onClick={() => void model.checkUpdate(row)}>
+            更新并重建
           </Button>
           <Button type="text" size="sm" onClick={() => void model.viewLogs(row)}>日志</Button>
           <DropdownMenu

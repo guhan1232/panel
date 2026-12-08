@@ -20,6 +20,9 @@ export function useFilesModel() {
   const page = usePage()
   const initialPath = typeof page.route.query.path === 'string' ? page.route.query.path : '/'
   const [path, setPath] = useState(initialPath)
+  // WEB-23：上传是长任务，结束后按「当下」路径决定是否刷新（effect 同步 ref 合规）
+  const pathRef = useRef(path)
+  useEffect(() => { pathRef.current = path }, [path])
   const [pathInput, setPathInput] = useState(initialPath)
   const [pathEditing, setPathEditing] = useState(false)
   const [items, setItems] = useState<FileRow[]>([])
@@ -306,7 +309,10 @@ export function useFilesModel() {
         update({ loaded: file.size, status: 'done' })
       } catch (error) { update({ status: 'error', error: (error as Error).message || '上传失败' }) }
     }
-    await load(targetPath)
+    // WEB-23：仍停留在上传目标目录才刷新列表；用户已导航离开则只提示完成，
+    // 不把视图强行拉回上传目标（上传目标本身始终是发起时的 targetPath）。
+    if (pathRef.current === targetPath) await load(targetPath)
+    else toast.info('上传任务已结束（文件已写入 ' + targetPath + '）')
   }
 
   useEffect(() => {

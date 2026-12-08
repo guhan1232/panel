@@ -56,6 +56,13 @@ export function useSshOpsModel() {
   // 密钥登录
   const [keypair, setKeypair] = useState<Keypair | null>(null)
   const [pasteKey, setPasteKey] = useState('')
+  // WEB-22：私钥来源显式化——生成密钥对后再粘贴已有私钥，部署必须使用最新输入，
+  // 不能静默沿用旧生成结果。
+  const [keySource, setKeySource] = useState<'generate' | 'paste'>('generate')
+  const updatePasteKey = (value: string) => {
+    setKeySource('paste')
+    setPasteKey(value)
+  }
   const [passphrase, setPassphrase] = useState('')
   // 连接配置
   const [cfgInfo, setCfgInfo] = useState<ConfigInfo | null>(null)
@@ -93,16 +100,21 @@ export function useSshOpsModel() {
     setBusy(true)
     try {
       setKeypair(await api.post('/term/localssh/keygen', { key_type: 'ed25519', comment: 'panel' }) as Keypair)
+      setKeySource('generate')
     } finally { setBusy(false) }
   }
 
   const enableKey = async () => {
-    const privateKey = keypair ? keypair.private_key : pasteKey
-    if (!privateKey.trim()) return toast.warning('请生成密钥对或粘贴已有私钥')
+    // WEB-22：按来源取私钥——粘贴来源优先用 pasteKey，生成来源用 keypair；
+    // 来源切换/清空输入不得静默混用两套凭据。
+    const privateKey = keySource === 'paste' ? pasteKey : (keypair?.private_key || '')
+    if (!privateKey.trim()) {
+      return toast.warning(keySource === 'paste' ? '请粘贴已有私钥' : '请先生成密钥对，或粘贴已有私钥')
+    }
     setBusy(true)
     try {
       await api.post('/term/localssh/enable-key', { private_key: privateKey, passphrase })
-      toast.success('公钥已部署到本机 authorized_keys，密钥登录已启用')
+      toast.success('公钥已部署到本机 authorized_keys，密钥登录已启用（来源：' + (keySource === 'paste' ? '粘贴的私钥' : '新生成密钥对') + '）')
       void loadStatus()
     } finally { setBusy(false) }
   }
@@ -174,7 +186,7 @@ export function useSshOpsModel() {
 
   return {
     status, loading, busy, pwUser, pwForm, keypair, pasteKey, passphrase, cfgInfo, cfgIp, cfgIdentity, cfgText, cfgOptions,
-    setPwUser, setPwForm, setKeypair, setPasteKey, setPassphrase, setCfgIp, setCfgIdentity,
+    setPwUser, setPwForm, setKeypair, setPasteKey, updatePasteKey, setPassphrase, setCfgIp, setCfgIdentity,
     loadStatus, submitPassword, genPair, enableKey, togglePasswordAuth, loadConfigInfo, copyText, downloadKey
   }
 }

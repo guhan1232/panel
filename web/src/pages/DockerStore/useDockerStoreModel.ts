@@ -751,8 +751,19 @@ export function useDockerStoreModel() {
   }
 
   // ---- 一键检查更新 ----
+  // WEB-18：该操作实际执行 compose pull + up -d（写操作），如实命名「更新并重建」
+  // 并要求确认影响；同步防重复——同一时间只允许一个更新任务。
   const checkUpdate = async (row: any) => {
     const name = row.app.name
+    if (upgrading) return toast.warning('已有应用更新任务进行中，请稍后再试')
+    try {
+      await confirmBox({
+        title: '更新并重建',
+        content: `将拉取 ${name} 的最新镜像并重建容器（compose pull + up -d），服务会短暂重启。确认继续？`,
+        okText: '更新并重建',
+        cancelText: '取消'
+      })
+    } catch { return }
     setUpgrading(name)
     try {
       const d: any = await api.post(`/apps/docker/compose/${encodeURIComponent(name)}/upgrade`, {}, { timeout: 920000 })

@@ -612,7 +612,12 @@ export function useSoftStoreModel() {
     }
   }
 
+  // WEB-14：安装抽屉会话代次——A 的迟到版本响应不得把 cur 改回旧模板
+  //（否则混用 B 的名称/参数与 A 的版本列表）。
+  const installSeq = useRef(0)
+
   const openInstall = async (t: AppTemplate) => {
+    const seq = ++installSeq.current
     setCur(t)
     setInstName(String(t.key || '').replace('custom:', ''))
     setInstSource('auto')
@@ -624,6 +629,7 @@ export function useSoftStoreModel() {
     if (t.kind === 'native' || t.kind === 'package' || t.dynamic_versions) {
       try {
         const d: any = await api.get('/apps/versions', { params: { key: t.key } })
+        if (seq !== installSeq.current) return
         setCur({ ...t, versions: d.versions || [] })
         if (d.default && !instVerRef.current) setInstVer(d.default)
       } catch { /* 拉取失败时无版本选择（脚本应用回落版本参数静态 options） */ }

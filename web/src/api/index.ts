@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { navigate } from '../app/nav'
 import { toast } from '../feedback'
+import { invalidateSession } from './session-guard'
 
 declare module 'axios' {
   export interface AxiosRequestConfig {
@@ -25,9 +26,14 @@ api.interceptors.response.use(
     return d
   },
   (err) => {
+    // WEB-10：请求取消（AbortController/超时取消）不是业务失败——静默拒绝不弹提示
+    const canceled = err.code === 'ERR_CANCELED' || err.name === 'CanceledError' || err.name === 'AbortError'
     if (err.response?.status === 401) {
+      // WEB-01：401 集中失效——清空认证缓存并递增代次（防止旧身份在过期后经
+      // 后退/慢响应恢复），再导航登录页。
+      invalidateSession()
       navigate('/login')
-    } else if (!err.config?.silent) {
+    } else if (!err.config?.silent && !canceled) {
       toast.error(err.response?.data?.msg || err.message || '网络错误')
     }
     return Promise.reject(err)
