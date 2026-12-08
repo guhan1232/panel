@@ -46,3 +46,5 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | bind-dns-panel | BIND DNS 运维面板（官方安装器部署，装后回显登录信息） | port, admin_pass |
 | java-env | Java 运行环境 OpenJDK（清华 Temurin 优先 → 华为云回退 → adoptium 官方直连兜底，全来源 SHA256 校验，多大版本共存） | java_major, set_default |
 | java-env-manage | Java 环境管理（列出/切换默认/卸载托管 JDK） | action, java_major |
+| pmail | PMail 轻量邮件服务器（Go 单二进制 + Web 引导配置，DKIM/SPF/自动证书，镜像下载 + SHA256 校验） | web_port |
+| iredmail | iRedMail 完整邮件套件（安装前强制环境检测：发行版/FQDN/冲突组件/端口/内存磁盘，不满足提示先准备环境再装） | mail_domain, admin_pass, webmail |

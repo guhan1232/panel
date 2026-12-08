@@ -55,7 +55,9 @@ jiaoben 分支（根目录即仓库根）
     ├── disk-mount.sh         # 硬盘挂载与持久化
     ├── bind-dns-panel.sh     # BIND DNS 运维面板
     ├── java-env.sh           # Java 运行环境（OpenJDK 多版本安装）
-    └── java-env-manage.sh    # Java 环境管理（列出/切换默认/卸载）
+    ├── java-env-manage.sh    # Java 环境管理（列出/切换默认/卸载）
+    ├── pmail.sh              # PMail 轻量邮件服务器（镜像下载 + SHA256 校验 + Web 引导）
+    └── iredmail.sh           # iRedMail 邮件套件（强制环境检测 + 官方安装器非交互部署）
 ```
 
 > 实际可安装应用以 catalog.json 为准——除上述脚本外，DDNS-GO 以 `kind: "native"` 条目
