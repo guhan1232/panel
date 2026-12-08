@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -186,13 +187,21 @@ func vulnCVE(v osvVuln) string {
 	return ""
 }
 
-// vulnScore 从 severity 条目解析 CVSS v3 基础分（无向量返回 0）。
+// vulnScore 从 severity 条目解析 CVSS 基础分，双口径（OBS-07）：
+//  1. 向量口径（type=CVSS_V3，score=CVSS:3.x/...）——按公式计算基础分；
+//  2. 数值口径（部分数据源 score 直接给 0-10 数值）——按数值解析；
+//     发行版文本评级（low/medium/...）ParseFloat 失败自然返回 0，不误判。
 func vulnScore(v osvVuln) float64 {
 	for _, s := range v.Severity {
 		if strings.HasPrefix(strings.ToUpper(s.Type), "CVSS") {
 			if score := cvssBaseScore(s.Score); score > 0 {
 				return score
 			}
+		}
+	}
+	for _, s := range v.Severity {
+		if f, err := strconv.ParseFloat(strings.TrimSpace(s.Score), 64); err == nil && f > 0 && f <= 10 {
+			return f
 		}
 	}
 	return 0

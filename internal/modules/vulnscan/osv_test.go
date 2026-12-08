@@ -143,6 +143,27 @@ func TestCVSSBaseScore(t *testing.T) {
 	}
 }
 
+// OBS-07：severity.score 双口径——向量优先，无向量时接受 0-10 数值；
+// 发行版文本评级（low/medium/...）不得被误解析为分数。
+func TestVulnScoreNumeric(t *testing.T) {
+	cases := []struct {
+		name string
+		v    osvVuln
+		want float64
+	}{
+		{"向量优先", osvVuln{Severity: []osvSeverity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}, {Type: "GHSA", Score: "5.1"}}}, 9.8},
+		{"数值口径", osvVuln{Severity: []osvSeverity{{Type: "GHSA", Score: " 7.5 "}}}, 7.5},
+		{"越界数值忽略", osvVuln{Severity: []osvSeverity{{Type: "GHSA", Score: "15"}}}, 0},
+		{"发行版文本不算分", osvVuln{Severity: []osvSeverity{{Type: "Ubuntu", Score: "medium"}}}, 0},
+		{"空条目", osvVuln{}, 0},
+	}
+	for _, c := range cases {
+		if got := vulnScore(c.v); got != c.want {
+			t.Errorf("%s: vulnScore = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestSevFromScore(t *testing.T) {
 	if sevFromScore(9.8) != "high" || sevFromScore(7.0) != "high" ||
 		sevFromScore(6.9) != "medium" || sevFromScore(4.0) != "medium" ||
