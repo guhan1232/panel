@@ -33,6 +33,39 @@ const Setting = lazy(() => import('../pages/Setting'))
 const Hello = lazy(() => import('../pages/Hello'))
 const DevKit = lazy(() => import('../pages/DevKit'))
 
+// 页面切换性能：导航悬停预取目标页 chunk——React.lazy 首次渲染才触发 import，
+// 悬停预取把「点击→白屏等待下载」压到几乎不可感知；preload 已完成的重复调用
+// 由模块缓存保证幂等。
+const pageImporters: Record<string, () => Promise<unknown>> = {
+  '/login': () => import('../pages/Login'),
+  '/dashboard': () => import('../pages/Dashboard'),
+  '/website': () => import('../pages/Website'),
+  '/dns': () => import('../pages/Dns'),
+  '/databases': () => import('../pages/Databases'),
+  '/tasks': () => import('../pages/TasksAlerts'),
+  '/security': () => import('../pages/SecurityHub'),
+  '/certs': () => import('../pages/Certs'),
+  '/files': () => import('../pages/Files'),
+  '/terminal': () => import('../pages/Terminal'),
+  '/proc': () => import('../pages/Proc'),
+  '/tunnel': () => import('../pages/Tunnel'),
+  '/nodes': () => import('../pages/Nodes'),
+  '/ssh': () => import('../pages/SshOps'),
+  '/softstore': () => import('../pages/SoftStore'),
+  '/mcserver': () => import('../pages/McServer'),
+  '/dockerstore': () => import('../pages/DockerStore'),
+  '/virtualization': () => import('../pages/Virtualization'),
+  '/audit': () => import('../pages/Audit'),
+  '/notify': () => import('../pages/Notify'),
+  '/users': () => import('../pages/Users'),
+  '/setting': () => import('../pages/Setting')
+}
+
+export function preloadPage(path: string): void {
+  const load = pageImporters[path]
+  if (load) void load().catch(() => { /* 预取失败静默，点击时按正常加载路径重试 */ })
+}
+
 // 给非组件调用方（如 api 层 401 跳登录）提供全局导航。
 function NavigatorBridge() {
   const navigate = useNavigate()
@@ -96,11 +129,23 @@ function RequireAdmin({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
+// 页面 chunk 加载骨架：替代 fallback={null} 的整页白屏——悬停预取后 chunk 通常
+// 已就位，骨架只在弱网首次进入时短暂出现，保持视觉连续。
+function PageSkeleton() {
+  return (
+    <div className="flex flex-col gap-3" aria-hidden>
+      <div className="h-9 w-64 animate-pulse rounded-lg bg-surface-tertiary" />
+      <div className="h-24 animate-pulse rounded-xl bg-surface-tertiary" />
+      <div className="h-64 animate-pulse rounded-xl bg-surface-tertiary" />
+    </div>
+  )
+}
+
 export function AppRoutes() {
   return (
     <>
       <NavigatorBridge />
-      <Suspense fallback={null}>
+      <Suspense fallback={<PageSkeleton />}>
         <Routes>
           <Route path="/login" element={<RoutedPage page={Login} />} />
           {import.meta.env.DEV ? (

@@ -90,6 +90,10 @@ func main() {
 
 	authSvc := auth.New(db, cfg)
 
+	// 跨站防护（域名/HTTP/HTTPS 三形态统一）：写方法校验 Origin/Referer 与请求
+	// Host 同站，非浏览器客户端（APP/curl）不带这些头直接放行。
+	r.Use(authSvc.SameOriginGuard())
+
 	// 安全入口
 	r.GET("/s/:code", authSvc.HandleEntrance)
 

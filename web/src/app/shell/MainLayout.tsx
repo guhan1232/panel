@@ -9,6 +9,7 @@ import { authStore, logout } from '../stores/auth'
 import { brandStore, loadBrand } from '../stores/brand'
 import { themeStore, toggleTheme } from '../stores/theme'
 import { metaForPath } from './meta'
+import { preloadPage } from '../router'
 import { allNavGroups, filterNav, mobileNavItems, type NavItem, type NavGroup } from './nav'
 
 // 折叠持久化键与移动断点保持与旧外壳一致（wm_rail_mini / 900px）。
@@ -45,7 +46,10 @@ function NavList({ groups, collapsed, onNavigate }: { groups: NavGroup[]; collap
                 title={collapsed ? item.label : undefined}
                 aria-label={collapsed ? item.label : undefined}
                 aria-current={active ? 'page' : undefined}
+                onMouseEnter={() => preloadPage(item.path)} /* 页面切换性能：悬停预取目标页 chunk，消除点击后白屏等待 */
+                onFocus={() => preloadPage(item.path)}
                 onClick={() => {
+                  preloadPage(item.path)
                   navigate(item.path)
                   onNavigate()
                 }}
