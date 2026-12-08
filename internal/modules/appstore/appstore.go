@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -2580,6 +2582,35 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 	local := filepath.Join(dir, "download.tmp")
 	if _, code, err := execx.Run("appstore", 15*time.Minute, "curl", "-fSL", "--retry", "3", "--connect-timeout", "30", "-o", local, rawURL); err != nil {
 		return "", fail(fmt.Errorf("下载失败(exit %d): %s", code, rawURL))
+	}
+	// RUN-10：制品校验区分「已验证」与「仅下载成功」——发布源旁有 .sha256 则校验，
+	// 无摘要的来源如实记录「未验证」，不虚报完整性（native 模板未提供摘要字段）。
+	sha256SumFile := func(path string) (string, error) {
+		f, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(h.Sum(nil)), nil
+	}
+	if sumOut, _, serr := execx.Run("appstore", 90*time.Second, "curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", rawURL+".sha256"); serr == nil {
+		fields := strings.Fields(strings.TrimSpace(sumOut))
+		if len(fields) > 0 {
+			sum, ferr := sha256SumFile(local)
+			if ferr != nil {
+				return "", fail(fmt.Errorf("计算制品摘要失败: %w", ferr))
+			}
+			if !strings.EqualFold(sum, fields[0]) {
+				return "", fail(fmt.Errorf("制品完整性校验失败（sha256 不符：期望 %s… 实际 %s…）", fields[0][:12], sum[:12]))
+			}
+			slog.Info("native 应用制品完整性校验通过", "app", tpl.Key, "arch", arch)
+		}
+	} else {
+		slog.Warn("native 应用制品来源未提供摘要，跳过完整性校验（未验证）", "app", tpl.Key, "arch", arch, "url", rawURL)
 	}
 
 	// 2. 解压或直接使用（{arch}=goarch，{vendor_arch}=厂商命名，如 Node.js 的 x64）

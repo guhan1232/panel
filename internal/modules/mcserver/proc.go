@@ -333,18 +333,47 @@ func (m *Module) CleanupOrphans() {
 
 // ---- 输出与守护 ----
 
+// maxConsoleLine 控制台单行字节上限（RUN-09 字节预算）：超长行截断并打标记，
+// 防异常/恶意日志的超长无换行输出撑爆内存（此前 ReadString 无上限）。
+const maxConsoleLine = 64 << 10
+
 // pumpOutput 读取服务端 stdout：写入环形缓冲、日志文件并广播给控制台订阅者。
 func (m *Module) pumpOutput(p *mcProc, r interface{ Read([]byte) (int, error) }) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
-		line, err := br.ReadString('\n')
+		line, truncated, err := readConsoleLine(br)
 		if len(line) > 0 {
-			if text := strings.TrimRight(line, "\r\n"); text != "" {
+			text := strings.TrimRight(line, "\r\n")
+			if truncated {
+				text += " …[超长行已截断]"
+			}
+			if text != "" {
 				m.pushConsole(p, text)
 			}
 		}
 		if err != nil {
 			return
+		}
+	}
+}
+
+// readConsoleLine 逐字节累积读行，单行不超过 maxConsoleLine（RUN-09）：
+// 超限后丢弃剩余内容直到换行/EOF，返回截断标记（不先全读整行再截）。
+func readConsoleLine(br *bufio.Reader) (string, bool, error) {
+	var sb strings.Builder
+	truncated := false
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return sb.String(), truncated, err
+		}
+		if b == '\n' {
+			return sb.String(), truncated, nil
+		}
+		if sb.Len() < maxConsoleLine {
+			sb.WriteByte(b)
+		} else {
+			truncated = true
 		}
 	}
 }

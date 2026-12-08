@@ -4,6 +4,8 @@
 package rtm
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -780,6 +782,20 @@ func execDownload(local, url string) (string, int, error) {
 	return execx.Run("runtime", 15*time.Minute, "curl", "-fSL", "--retry", "3", "--connect-timeout", "30", "-o", local, url)
 }
 
+// sha256SumFile 计算文件 SHA256 十六进制摘要（RUN-10 制品校验）。
+func sha256SumFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // untar 解压 tar.gz 到目标目录（整包解压，含顶层目录）。运行时包常含包内相对
 // 符号链接（JDK 的 legal/、man/），走安全还原而非整包拒绝。
 func untar(local, dir string) error {
@@ -830,6 +846,23 @@ func (m *Module) installRuntime(lang, version, source string) ([]string, error) 
 		return nil, fail(fmt.Errorf("下载失败(exit %d): %s", code, url))
 	}
 	defer os.Remove(local)
+	// RUN-10：制品校验区分「已验证」与「仅下载成功」——官方源制品旁有 .sha256
+	//（go.dev/dl 标准位置）则校验；来源未提供摘要时如实记录「未验证」，不虚报完整性。
+	if sumOut, _, serr := execx.Run("runtime", 90*time.Second, "curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", url+".sha256"); serr == nil {
+		fields := strings.Fields(strings.TrimSpace(sumOut))
+		if len(fields) > 0 {
+			sum, ferr := sha256SumFile(local)
+			if ferr != nil {
+				return nil, fail(fmt.Errorf("计算制品摘要失败: %w", ferr))
+			}
+			if !strings.EqualFold(sum, fields[0]) {
+				return nil, fail(fmt.Errorf("制品完整性校验失败（sha256 不符：期望 %s… 实际 %s…）", fields[0][:12], sum[:12]))
+			}
+			slog.Info("runtime 制品完整性校验通过", "lang", lang, "version", version)
+		}
+	} else {
+		slog.Warn("runtime 制品来源未提供摘要，跳过完整性校验（未验证）", "lang", lang, "version", version, "url", url)
+	}
 	if strings.HasSuffix(url, ".zip") {
 		if err := archive.UnZip(local, dir); err != nil {
 			return nil, fail(fmt.Errorf("解压失败: %w", err))

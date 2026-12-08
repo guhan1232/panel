@@ -465,10 +465,15 @@ func (m *Module) installScript(tpl *Template, name string, p map[string]string) 
 	cmd.Env = append(env, "PANEL_APP_NAME="+name, "PANEL_INFO_FILE="+infoPath)
 	out, runErr := CaptureRun(cmd, 30*time.Minute)
 	info := parsePanelInfo(out)
-	infoBytes, readErr := os.ReadFile(infoPath)
-	if readErr == nil && len(infoBytes) > 0 {
+	// RUN-09：凭据文件先查大小再读——异常/恶意脚本写超大文件时不读入内存
+	//（此前 ReadFile 全量读入后才检查 64KiB 上限）。
+	var infoBytes []byte
+	if st, serr := os.Stat(infoPath); serr == nil && st.Size() <= 64<<10 {
+		infoBytes, _ = os.ReadFile(infoPath)
+	}
+	if len(infoBytes) > 0 {
 		var private map[string]string
-		if len(infoBytes) > 64<<10 || json.Unmarshal(infoBytes, &private) != nil {
+		if json.Unmarshal(infoBytes, &private) != nil {
 			// Unknown/partially written credentials cannot safely be redacted.
 			out = []byte("脚本凭据通道无效；已抑制输出")
 			runErr = fmt.Errorf("脚本凭据通道无效")
@@ -576,13 +581,42 @@ func (m *Module) materializeScriptPkg(def remoteApp, force bool) {
 	}
 }
 
-// CaptureRun 包装 cmd 运行并捕获合并输出。
+// maxScriptOutput 脚本输出字节上限（RUN-09 字节预算）：超限丢弃后续输出并打标记，
+// 防异常/恶意脚本的无界输出撑爆内存（此前 strings.Builder 无界聚合）。
+const maxScriptOutput = 8 << 20
+
+// boundedBuilder 带字节上限的输出聚合：写满后丢弃后续内容（Write 始终返回成功，
+// 不阻塞脚本执行），String 末尾追加截断标记。
+type boundedBuilder struct {
+	sb strings.Builder
+}
+
+func (b *boundedBuilder) Write(p []byte) (int, error) {
+	if b.sb.Len() < maxScriptOutput {
+		room := maxScriptOutput - b.sb.Len()
+		if len(p) > room {
+			p = p[:room]
+		}
+		b.sb.Write(p)
+	}
+	return len(p), nil
+}
+
+func (b *boundedBuilder) String() string {
+	s := b.sb.String()
+	if b.sb.Len() >= maxScriptOutput {
+		s += "\n…[输出超过 8MB 已截断]"
+	}
+	return s
+}
+
+// CaptureRun 包装 cmd 运行并捕获合并输出（RUN-09：输出按字节预算截断）。
 func CaptureRun(cmd *exec.Cmd, timeout time.Duration) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	done := make(chan error, 1)
 	cmd.WaitDelay = 2 * time.Second
-	var buf strings.Builder
+	var buf boundedBuilder
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 	if err := cmd.Start(); err != nil {

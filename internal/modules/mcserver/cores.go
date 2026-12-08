@@ -743,13 +743,15 @@ func (m *Module) installBedrock(t *installTask, s *McServer, source string) erro
 	return nil
 }
 
-// downloadJar 下载服务端 jar 并校验（按校验值长度自动选 SHA1(40)/SHA256(64)，空串跳过）。
+// downloadJar 下载服务端 jar 并校验（按校验值长度自动选 SHA1(40)/SHA256(64)）。
 // 镜像源可能短暂提供与元数据不符的旧构建：逐候选源「下载→校验→不符换下一源」，
 // 全部候选耗尽才报错（downloadAny 只兜底下载失败，校验不符需在此处重试）。
+// RUN-10：校验结果区分「已验证」与「仅下载成功」——元数据未提供摘要时不得
+// 声称完整性校验通过，日志与告警如实标注未验证。
 func (m *Module) downloadJar(t *installTask, s *McServer, urls []string, mcVer, checksum string, ctx context.Context) error {
 	t.logf("下载 %s 核心 (%s) ...", s.Core, mcVer)
 	jar := filepath.Join(s.Dir, "server.jar")
-	verified, badSum := false, ""
+	verified, unverified, badSum := false, false, ""
 	for i, u := range urls {
 		if err := downloadFile(ctx, u, jar, func(done, total int64) { setDLProgress(t, 18, 88, done, total) }); err != nil {
 			t.logf("来源 %d/%d 下载失败，尝试下一来源", i+1, len(urls))
@@ -757,7 +759,8 @@ func (m *Module) downloadJar(t *installTask, s *McServer, urls []string, mcVer, 
 			continue
 		}
 		if checksum == "" {
-			verified = true
+			// 元数据未提供摘要：仅下载成功，不虚报校验通过（RUN-10）
+			unverified = true
 			break
 		}
 		sum, err := fileSum(jar, checksumAlgo(checksum))
@@ -772,13 +775,18 @@ func (m *Module) downloadJar(t *installTask, s *McServer, urls []string, mcVer, 
 		t.logf("来源 %d/%d 校验不符（实际 %s=%s），尝试下一来源", i+1, len(urls), checksumAlgo(checksum), sum[:12])
 		slog.Warn("MC 模块核心校验不符，尝试下一候选", "url", truncURL(u), "want", checksum, "got", sum)
 	}
-	if !verified {
+	if !verified && !unverified {
 		if badSum != "" {
 			return fmt.Errorf("完整性校验失败（sha=%s，已回退全部候选源）", badSum[:12])
 		}
 		return fmt.Errorf("核心下载失败：无可用来源")
 	}
-	t.logf("完整性校验通过")
+	if verified {
+		t.logf("完整性校验通过")
+	} else {
+		t.logf("下载完成（来源未提供摘要，跳过完整性校验——制品未经验证）")
+		slog.Warn("MC 模块核心未经验证（元数据无摘要），仅下载成功", "server", s.Name, "core", s.Core, "version", mcVer)
+	}
 	s.JarFile = "server.jar"
 	m.db.Model(s).Update("jar_file", s.JarFile)
 	return nil
