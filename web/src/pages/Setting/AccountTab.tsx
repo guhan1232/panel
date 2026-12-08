@@ -139,17 +139,19 @@ export default function AccountTab({ model }: { model: SettingModel }) {
               <Button type="primary" loading={model.faSaving} onClick={() => void model.confirm2fa()}>确认启用</Button>
             </div>
             {model.faReplacing ? (
-              <div className="mt-2">
-                <Input
-                  type="password"
-                  value={model.faPassword}
-                  placeholder="登录密码（更换 2FA 需要验证）"
-                  className="w-[280px]"
-                  autoComplete="current-password"
-                  aria-label="登录密码"
-                  onChange={model.setFaPassword}
-                />
-              </div>
+              <form className="contents" autoComplete="off" onSubmit={(e) => e.preventDefault()}>
+                <div className="mt-2">
+                  <Input
+                    type="password"
+                    value={model.faPassword}
+                    placeholder="登录密码（更换 2FA 需要验证）"
+                    className="w-[280px]"
+                    autoComplete="current-password"
+                    aria-label="登录密码"
+                    onChange={model.setFaPassword}
+                  />
+                </div>
+              </form>
             ) : null}
           </>
         ) : (

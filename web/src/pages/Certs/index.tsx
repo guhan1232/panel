@@ -1,6 +1,6 @@
-import { RefreshCw, Stamp } from 'lucide-react'
+import { ChevronDown, RefreshCw, Stamp } from 'lucide-react'
 import { Switch } from '@heroui/react/switch'
-import { Alert, Button, DataTable, Dialog, Drawer, FormField, Input, Panel, PasswordInput, RadioGroup, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
+import { Alert, Button, DataTable, Dialog, DropdownMenu, Drawer, FormField, Input, Panel, PasswordInput, RadioGroup, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
 import { PaidCertPanel } from '../../components/certs/PaidCertPanel'
 import { sourceLabel, useCertsModel, type CertRow } from './useCertsModel'
 
@@ -13,9 +13,20 @@ export default function CertsPage() {
     { key: 'days', header: '剩余', width: 110, cell: (row) => <StatusPill label={`${row.days_left} 天`} tone={row.days_left < 15 ? 'danger' : row.days_left < 30 ? 'warn' : 'ok'} /> },
     { key: 'source', header: '来源', width: 100, cell: (row) => <StatusPill label={sourceLabel(row.source)} tone={row.source === 'upload' ? 'neutral' : 'info'} /> },
     {
-      key: 'actions', header: '操作', width: 150, align: 'end', cell: (row) => (
+      key: 'actions', header: '操作', width: 220, align: 'end', cell: (row) => (
         <div className="flex justify-end gap-1">
           <Button type="text" size="sm" onClick={() => void model.openDeploy(row)}>部署</Button>
+          <DropdownMenu
+            trigger={<>下载<ChevronDown className="size-3" /></>}
+            items={[
+              { id: 'pem', label: '证书链 PEM（Nginx/Caddy）' },
+              { id: 'key', label: '私钥 KEY' },
+              { id: 'crt', label: '单证书 CER（DER）' },
+              { id: 'pfx', label: 'PFX 含私钥（Windows/IIS）' },
+              { id: 'zip', label: '打包 ZIP（证书+私钥+说明）' }
+            ]}
+            onAction={(id: string | number) => void model.download(row, String(id))}
+          />
           <Button type="danger-ghost" size="sm" onClick={() => void model.del(row)}>删除</Button>
         </div>
       )

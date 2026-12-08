@@ -27,14 +27,19 @@ export function PasswordInput({ value, onChange, error, className, ...props }: I
   const [visible, setVisible] = useState(false)
   return (
     <div className="relative w-full">
-      <Input
-        {...props}
-        value={value}
-        onChange={onChange}
-        error={error}
-        type={visible ? 'text' : 'password'}
-        className={`pr-10 ${className ?? ''}`}
-      />
+      {/* 密码字段包裹 form（display:contents 不影响布局）：消除 Chromium
+          "Password field is not contained in a form" 警告并获得浏览器密码
+          管理器语义；onSubmit 拦截回车意外提交。一处修复全站生效。 */}
+      <form className="contents" autoComplete="off" onSubmit={(e) => e.preventDefault()}>
+        <Input
+          {...props}
+          value={value}
+          onChange={onChange}
+          error={error}
+          type={visible ? 'text' : 'password'}
+          className={`pr-10 ${className ?? ''}`}
+        />
+      </form>
       <button
         type="button"
         className="absolute end-2 top-1/2 -translate-y-1/2 text-muted"

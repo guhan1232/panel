@@ -136,6 +136,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.GET("/dns-providers", dnsProvidersMeta)
 	g.GET("/cas", casMeta)
 	g.POST("/upload", m.upload)
+	g.POST("/:domain/download", m.download)
 	g.DELETE("/:domain", m.remove)
 	g.POST("/issue", m.issue)
 	g.POST("/issue-account", m.issueAccount)
