@@ -271,6 +271,17 @@ func (e *kvmEngine) Create(ctx context.Context, spec Spec, t *Task) (Instance, e
 		return Instance{}, err
 	}
 	disk := filepath.Join(e.disksDir(), spec.Name+".qcow2")
+	// RUN-02：磁盘预占（O_EXCL 原子防并发同名创建），已存在即拒绝——保盘删除后
+	// 同名重建、双并发创建都不会覆盖已有 qcow2（数据丢失）；预占文件为空壳，
+	// qemu-img create 随后正常覆盖写。现有磁盘只能显式接管：确认可废弃后手动
+	// 删除该文件再重建，发布绝不覆盖未知文件。
+	if lock, lerr := os.OpenFile(disk, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); os.IsExist(lerr) {
+		return Instance{}, fmt.Errorf("磁盘文件已存在: %s——同名实例可能正在创建或保盘删除后重建；面板不会覆盖它，请更换实例名，或先确认旧磁盘可废弃后手动删除该文件再重建", disk)
+	} else if lerr != nil {
+		return Instance{}, lerr
+	} else {
+		_ = lock.Close()
+	}
 	diskGB := spec.DiskGB
 	if diskGB <= 0 {
 		diskGB = 20
