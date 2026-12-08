@@ -3,6 +3,7 @@ package website
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,6 +114,21 @@ func removeConfig(path string) error {
 // 临时占用 .conf，绝不以启用态 reload（普通 -t 不会检查 .off）。
 // 这是同步失败补偿，不是跨进程崩溃的分布式事务；补偿失败明确返回待核验错误。
 func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB) error) error {
+	// CLOUD-14：导入站点首次经面板操作时原子接管原配置——原文件移出 conf 目录
+	//（备份保留、nginx 不再加载），避免与面板 conf 的重复 server 块，此后停用/
+	// 删除/编辑行为与面板站点一致。rename 失败时中止本次操作，原站保持不变。
+	// 接管后 SourceFile 指向备份（含 .imported-backup- 标记，不再重复接管）。
+	if s.SourceFile != "" && !strings.Contains(filepath.Base(s.SourceFile), ".imported-backup-") {
+		if _, err := os.Stat(s.SourceFile); err == nil {
+			backup := s.SourceFile + ".imported-backup-" + time.Now().Format("20060102150405")
+			if err := os.Rename(s.SourceFile, backup); err != nil {
+				return fmt.Errorf("接管原配置失败（%s → %s）: %v——已中止本次操作，原站保持不变", s.SourceFile, backup, err)
+			}
+			s.SourceFile = backup
+			m.db.Model(s).Update("source_file", s.SourceFile)
+			slog.Info("导入站点已接管原配置（原文件备份保留）", "site", s.Name, "backup", backup)
+		}
+	}
 	r := m.siteRuntime()
 	active := filepath.Join(r.dir, "hanyuxin_"+s.Name+".conf")
 	inactive := active + ".off"

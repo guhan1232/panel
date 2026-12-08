@@ -57,7 +57,8 @@ type Site struct {
 	DnsAccountID uint      `gorm:"default:0" json:"dns_account_id"` // 建站/改站自动解析用的 DNS 账户（0=不解析）
 	AccessMode   string    `gorm:"size:8" json:"access_mode"`       // 域名接入模式：direct|cdn|none（''=旧调用方未声明，后端自动异步解析）
 	Enabled      bool      `json:"enabled"`
-	System       bool      `json:"system"` // 系统站点（面板反代等），不在网站页显示
+	System       bool      `json:"system"`                      // 系统站点（面板反代等），不在网站页显示
+	SourceFile   string    `gorm:"size:256" json:"source_file"` // CLOUD-14：导入站点源配置（接管后指向备份路径）
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }

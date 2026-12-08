@@ -331,6 +331,9 @@ func (m *Module) nginxImportScan(c *gin.Context) {
 				ForceHTTPS: main.ForceHTTPS,
 				Enabled:    true,
 				System:     false,
+				// CLOUD-14：记录源配置归属——导入后原文件保持生效（只读发现），
+				// 用户第一次经面板修改时才原子接管（原文件备份，面板 conf 生效）。
+				SourceFile: filepath.Join(dir, e.Name()),
 			}
 			if err := m.db.Create(&row).Error; err != nil {
 				results = append(results, importItem{File: e.Name(), Name: name, Domain: main.ServerName, Status: "error"})
