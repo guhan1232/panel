@@ -46,13 +46,25 @@ type wsWriter struct {
 func (w *wsWriter) writeJSON(v any) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.ws.WriteJSON(v)
+	// DATA-06：写期限防慢消费者阻塞（写循环挂在无期限 Write 上会卡死终端收尾）；
+	// 写失败即主动关闭连接，让读循环/收尾流程退出，不留半开连接。
+	_ = w.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	err := w.ws.WriteJSON(v)
+	if err != nil {
+		_ = w.ws.Close()
+	}
+	return err
 }
 
 func (w *wsWriter) writeMessage(mt int, data []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.ws.WriteMessage(mt, data)
+	_ = w.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	err := w.ws.WriteMessage(mt, data)
+	if err != nil {
+		_ = w.ws.Close()
+	}
+	return err
 }
 
 type wsMsg struct {

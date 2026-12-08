@@ -391,16 +391,19 @@ func (m *Module) handle(c *gin.Context) {
 	m.statsCount++
 	m.statsMu.Unlock()
 	permRec, isToken := m.authSvc.MCPTokenPerm(c)
-	var req rpcReq
 	body, err := c.GetRawData()
-	if err != nil || json.Unmarshal(body, &req) != nil {
+	if err != nil {
 		writeRPC(c, rpcResp{JSONRPC: jsonRPCVersion, Error: &rpcErr{Code: -32600, Message: "invalid request"}})
 		return
 	}
-	// 批量请求（数组）
+	// 批量请求（数组）。DATA-15：先判断 JSON 形态再反序列化——此前数组先按单
+	// 请求反序列化失败直接返回错误，批处理分支不可达；数组解析失败明确拒绝。
 	if len(body) > 0 && body[0] == '[' {
 		var arr []rpcReq
-		_ = json.Unmarshal(body, &arr)
+		if json.Unmarshal(body, &arr) != nil {
+			writeRPC(c, rpcResp{JSONRPC: jsonRPCVersion, Error: &rpcErr{Code: -32600, Message: "invalid batch request"}})
+			return
+		}
 		out := make([]rpcResp, 0, len(arr))
 		for _, r := range arr {
 			if res, isNotice := m.dispatch(permRec, isToken, authHdr, cookie, r); !isNotice {
@@ -408,6 +411,11 @@ func (m *Module) handle(c *gin.Context) {
 			}
 		}
 		c.JSON(http.StatusOK, out)
+		return
+	}
+	var req rpcReq
+	if json.Unmarshal(body, &req) != nil {
+		writeRPC(c, rpcResp{JSONRPC: jsonRPCVersion, Error: &rpcErr{Code: -32600, Message: "invalid request"}})
 		return
 	}
 	res, isNotice := m.dispatch(permRec, isToken, authHdr, cookie, req)
@@ -572,7 +580,9 @@ func (m *Module) execTool(authHdr, cookie, name string, raw json.RawMessage) (st
 		return "", fmt.Errorf("面板调用失败: %w", err)
 	}
 	if code != 0 && code != 200 {
-		return fmt.Sprintf("HTTP %d\n%s", code, out), nil
+		// DATA-15：HTTP 非 200 必须映射为工具错误（dispatch 层包装 isError=true），
+		// 此前被包装为纯文本 + nil error，AI 端把业务失败当成功展示。
+		return "", fmt.Errorf("面板返回 HTTP %d\n%s", code, out)
 	}
 	return out, nil
 }
@@ -617,9 +627,13 @@ func (m *Module) loop(auth, cookie, method, path string, body any) (int, string,
 		return 0, "", err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	// DATA-15：超限显式报告——LimitReader 多读 1 字节探测，超 4MiB 不再静默截断
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
 	if err != nil {
 		return resp.StatusCode, "", err
+	}
+	if len(data) > 4<<20 {
+		return resp.StatusCode, "", fmt.Errorf("响应超过 4MiB 上限，已拒绝（请缩小查询范围或分页）")
 	}
 	return resp.StatusCode, string(data), nil
 }
