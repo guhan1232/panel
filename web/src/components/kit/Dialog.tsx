@@ -54,7 +54,10 @@ export function Dialog({
       <Modal.Container size="sm">
         {/* max-h + overflow-clip 约束对话框不超出视口，Body 自身滚动（HeroUI Modal.Body 默认 overflow-visible 不会滚） */}
         <Modal.Dialog className="max-h-full min-h-0 overflow-clip sm:max-w-[520px]" style={width ? { maxWidth: typeof width === 'number' ? `${width}px` : width } : undefined}>
-          {hideClose ? null : <Modal.CloseTrigger />}
+          {/* 关闭按钮显式 utilities 层定位：右上角，间距 24px 与弹窗 p-6 对称、与标题首行垂直居中。
+              不能依赖 HeroUI 包内的 .modal__close-trigger（components 层 end-4）——一旦层序失效，
+              CloseButton 自身 relative 回归主导，按钮会掉回流内贴在左上角。 */}
+          {hideClose ? null : <Modal.CloseTrigger className="absolute right-6 top-6" />}
           <Modal.Header><Modal.Heading>{title}</Modal.Heading></Modal.Header>
           <Modal.Body className="overflow-y-auto overscroll-contain">{children}</Modal.Body>
           {showFooter ? (

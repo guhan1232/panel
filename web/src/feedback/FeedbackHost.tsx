@@ -56,7 +56,7 @@ function FeedbackDialog({ request }: { request: DialogRequest }) {
     >
       <AlertDialog.Container placement="center" size="sm">
         <AlertDialog.Dialog className="sm:max-w-[420px]">
-          <AlertDialog.CloseTrigger />
+          <AlertDialog.CloseTrigger className="absolute right-6 top-6" />
           <AlertDialog.Header>
             <AlertDialog.Icon status={request.danger ? 'danger' : 'accent'} />
             <AlertDialog.Heading>

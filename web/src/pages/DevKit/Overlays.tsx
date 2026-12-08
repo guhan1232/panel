@@ -14,7 +14,7 @@ export function Overlays() {
         <Modal.Backdrop>
           <Modal.Container>
             <Modal.Dialog className="sm:max-w-[420px]">
-              <Modal.CloseTrigger />
+              <Modal.CloseTrigger className="absolute right-6 top-6" />
               <Modal.Header><Modal.Heading>Modal title</Modal.Heading></Modal.Header>
               <Modal.Body><p>HeroUI Modal content.</p></Modal.Body>
               <Modal.Footer><Button slot="close">关闭</Button></Modal.Footer>
@@ -28,7 +28,7 @@ export function Overlays() {
         <AlertDialog.Backdrop>
           <AlertDialog.Container>
             <AlertDialog.Dialog className="sm:max-w-[420px]">
-              <AlertDialog.CloseTrigger />
+              <AlertDialog.CloseTrigger className="absolute right-6 top-6" />
               <AlertDialog.Header>
                 <AlertDialog.Icon status="danger" />
                 <AlertDialog.Heading>确认删除？</AlertDialog.Heading>
