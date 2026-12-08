@@ -65,6 +65,7 @@ type McServer struct {
 	Notes       string `gorm:"size:256" json:"notes"`
 	Status      string `gorm:"size:16" json:"status"`        // stopped|running|installing|error
 	Pid         int    `json:"pid"`                          // 运行中进程 PID（面板重启清理孤儿进程用）
+	ProcStartTicks int64 `gorm:"default:0" json:"-"`         // RUN-08：进程启动代次（/proc starttime），孤儿清理身份比对
 	LastExit    string `gorm:"size:256" json:"last_exit"`    // 上次退出/失败原因
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`

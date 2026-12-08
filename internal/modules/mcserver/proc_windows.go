@@ -40,3 +40,6 @@ func killOrphanPid(pid int) error {
 	}
 	return p.Kill()
 }
+// procStartTicksOf 进程启动代次：windows 平台不支持 /proc，返回 0——
+// CleanupOrphans 对缺代次记录采取保守策略（不终止、只清记录并告警）。
+func procStartTicksOf(pid int) int64 { return 0 }

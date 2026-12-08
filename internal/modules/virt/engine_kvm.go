@@ -287,6 +287,9 @@ func (e *kvmEngine) Create(ctx context.Context, spec Spec, t *Task) (Instance, e
 		"--vcpus", strconv.Itoa(spec.VCPU),
 		"--disk", "path=" + disk + ",format=qcow2,bus=virtio",
 		"--os-variant", "detect=on,name=generic",
+		// RUN-14：VNC 显式仅回环监听（§6.7 不设密码的不变量）——不依赖宿主
+		// libvirt 默认配置，避免不可用或非预期对外监听。
+		"--graphics", "vnc,listen=127.0.0.1",
 		"--noautoconsole",
 	}
 	// 网络：默认 NAT（libvirt default），可选宿主机已有网桥，或 macvtap

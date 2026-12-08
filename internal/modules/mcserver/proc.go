@@ -151,7 +151,8 @@ func (m *Module) startServerLocked(id uint, byFrom string) error {
 		return fmt.Errorf("启动失败: %w", err)
 	}
 	res := m.db.Model(&McServer{}).Where("id = ?", id).
-		Updates(map[string]any{"status": StatusRunning, "pid": cmd.Process.Pid, "last_exit": ""})
+		Updates(map[string]any{"status": StatusRunning, "pid": cmd.Process.Pid, "last_exit": "",
+			"proc_start_ticks": procStartTicksOf(cmd.Process.Pid)})
 	if res.Error != nil || res.RowsAffected != 1 {
 		// PID 未成功持久化不能留下无人托管的子进程；失败后允许重试。
 		_ = killProcGroup(cmd)
@@ -306,14 +307,25 @@ func (m *Module) StopAllForShutdown() {
 }
 
 // CleanupOrphans 面板启动时清理上次运行遗留的实例进程（避免端口占用）。
+// RUN-08：不能仅信 PID 存活——崩溃/重启后的 PID 复用可能把无关进程误杀；
+// 用进程启动代次（starttime）与 DB 记录比对，一致才整组终止；缺代次（旧版本
+// 记录）或不匹配（PID 已被无关进程复用）只清旧记录并告警，不盲杀。
 func (m *Module) CleanupOrphans() {
 	var rows []McServer
 	m.db.Where("pid > 0").Find(&rows)
 	for i := range rows {
 		s := &rows[i]
 		if pidAlive(s.Pid) {
-			_ = killOrphanPid(s.Pid)
-			slog.Info("清理 MC 实例遗留进程", "server", s.Name, "pid", s.Pid)
+			if s.ProcStartTicks <= 0 {
+				slog.Warn("MC 遗留 PID 缺少启动代次（旧版本记录），不自动终止；如端口被占用请人工确认后处理",
+					"server", s.Name, "pid", s.Pid)
+			} else if procStartTicksOf(s.Pid) == s.ProcStartTicks {
+				_ = killOrphanPid(s.Pid)
+				slog.Info("清理 MC 实例遗留进程", "server", s.Name, "pid", s.Pid)
+			} else {
+				slog.Warn("MC 遗留 PID 已被无关进程复用（启动代次不匹配），仅清理记录不终止",
+					"server", s.Name, "pid", s.Pid)
+			}
 		}
 		m.db.Model(s).Update("pid", 0)
 	}

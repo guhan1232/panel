@@ -168,6 +168,23 @@ func (m *Module) HandleVNCWS(c *gin.Context) {
 		coreErrJSON(c, 400, "获取 VNC 端口失败（虚拟机需处于运行状态）: "+err.Error())
 		return
 	}
+	// RUN-14：转发前核对 graphics 监听确为回环——老实例可能由默认配置生成
+	//（listen 非 127.0.0.1 时像素流会对面板外暴露），不满足约束拒绝开放转发。
+	if out, _, derr := execx.Run("virt:kvm", 15*time.Second, "virsh", "-c", "qemu:///system", "dumpxml", row.Name); derr == nil {
+		loopback := false
+		for _, ln := range strings.Split(out, "\n") {
+			if g := strings.TrimSpace(ln); strings.Contains(g, "<graphics") && strings.Contains(g, "type='vnc'") {
+				if strings.Contains(g, "listen='127.0.0.1'") || !strings.Contains(g, "listen=") {
+					loopback = true
+				}
+				break
+			}
+		}
+		if !loopback {
+			coreErrJSON(c, 400, "VNC 监听不满足回环约束（graphics 非 127.0.0.1），已拒绝开放控制台；请重建虚拟机或在 virt-manager 中修正 graphics 监听地址")
+			return
+		}
+	}
 	ws, err := consoleUpgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		return
