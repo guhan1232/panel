@@ -93,14 +93,42 @@ type execResult struct {
 type Hub struct {
 	mu          sync.Mutex
 	conns       map[uint]*agentConn
-	pending     map[string]chan execResult
-	pendingFile map[string]chan fileResult
-	terms       map[string]*websocket.Conn // termID → 浏览器 WS 桥
+	pending     map[string]*pendingExec
+	pendingFile map[string]*pendingFileCall
+	terms       map[string]*termBridge // termID → 浏览器 WS 桥
 	termSeq     atomic.Uint64
 	execSeq     atomic.Uint64
 }
 
-func (h *Hub) add(id uint, a *agentConn) { h.mu.Lock(); h.conns[id] = a; h.mu.Unlock() }
+// pendingExec/pendingFileCall/termBridge 记录发起节点的身份（DATA-05）：
+// 响应与终端输出仅回给发起节点——已持接入凭据的节点伪造其他节点的请求 ID
+// 不再污染其命令/终端结果。
+type pendingExec struct {
+	ch     chan execResult
+	nodeID uint
+}
+
+type pendingFileCall struct {
+	ch     chan fileResult
+	nodeID uint
+}
+
+type termBridge struct {
+	ws     *websocket.Conn
+	nodeID uint
+}
+
+func (h *Hub) add(id uint, a *agentConn) {
+	h.mu.Lock()
+	old := h.conns[id]
+	h.conns[id] = a
+	h.mu.Unlock()
+	if old != nil && old != a {
+		// DATA-05：同名节点替换连接时关闭旧连接——旧读循环退出、旧任务随连接终止，
+		// 旧连接不再与新连接并存。
+		_ = old.conn.Close()
+	}
+}
 func (h *Hub) remove(id uint, a *agentConn) {
 	h.mu.Lock()
 	if h.conns[id] == a {
@@ -125,7 +153,7 @@ type Module struct {
 func New(db *gorm.DB) *Module {
 	return &Module{
 		db:  db,
-		hub: Hub{conns: map[uint]*agentConn{}, pending: map[string]chan execResult{}, pendingFile: map[string]chan fileResult{}, terms: map[string]*websocket.Conn{}},
+		hub: Hub{conns: map[uint]*agentConn{}, pending: map[string]*pendingExec{}, pendingFile: map[string]*pendingFileCall{}, terms: map[string]*termBridge{}},
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true }, // agent 无浏览器 Origin
 		},
@@ -284,30 +312,33 @@ func (m *Module) HandleAgent(c *gin.Context) {
 			m.db.Model(&Node{}).Where("id = ?", node.ID).Update("last_seen", time.Now())
 		case "exec_result":
 			m.hub.mu.Lock()
-			if ch, ok := m.hub.pending[msg.ID]; ok {
+			// DATA-05：仅发起节点本连接的响应被接受（nodeID 比对）
+			if pc, ok := m.hub.pending[msg.ID]; ok && pc.nodeID == node.ID {
 				delete(m.hub.pending, msg.ID)
-				ch <- execResult{Output: msg.Output, Exit: msg.Exit, Err: msg.Err}
+				pc.ch <- execResult{Output: msg.Output, Exit: msg.Exit, Err: msg.Err}
 			}
 			m.hub.mu.Unlock()
 		case "file_result":
 			m.hub.mu.Lock()
-			if ch, ok := m.hub.pendingFile[msg.ID]; ok {
+			// DATA-05：仅发起节点本连接的响应被接受
+			if pf, ok := m.hub.pendingFile[msg.ID]; ok && pf.nodeID == node.ID {
 				delete(m.hub.pendingFile, msg.ID)
-				ch <- fileResult{Err: msg.Err, Data: msg.Data, DataB64: msg.DataB64, Entries: msg.Entries}
+				pf.ch <- fileResult{Err: msg.Err, Data: msg.Data, DataB64: msg.DataB64, Entries: msg.Entries}
 			}
 			m.hub.mu.Unlock()
 		case "term_out":
 			m.hub.mu.Lock()
-			bw := m.hub.terms[msg.ID]
+			b := m.hub.terms[msg.ID]
 			m.hub.mu.Unlock()
-			if bw != nil {
+			// DATA-05：终端输出仅回给发起节点绑定的桥
+			if b != nil && b.nodeID == node.ID {
 				payload := msg.Output
 				if msg.DataB64 {
 					if dec, err := base64.StdEncoding.DecodeString(msg.Output); err == nil {
 						payload = string(dec)
 					}
 				}
-				_ = bw.WriteMessage(websocket.TextMessage, []byte(payload))
+				_ = b.ws.WriteMessage(websocket.TextMessage, []byte(payload))
 			}
 		}
 	}
@@ -384,7 +415,7 @@ func (m *Module) exec(c *gin.Context) {
 	execID := fmt.Sprintf("e%d", m.hub.execSeq.Add(1))
 	ch := make(chan execResult, 1)
 	m.hub.mu.Lock()
-	m.hub.pending[execID] = ch
+	m.hub.pending[execID] = &pendingExec{ch: ch, nodeID: ac.nodeID}
 	m.hub.mu.Unlock()
 	defer func() {
 		m.hub.mu.Lock()
@@ -452,7 +483,7 @@ func (m *Module) ExecOnNode(nodeID uint, script string, timeoutSec int) (string,
 	execID := fmt.Sprintf("e%d", m.hub.execSeq.Add(1))
 	ch := make(chan execResult, 1)
 	m.hub.mu.Lock()
-	m.hub.pending[execID] = ch
+	m.hub.pending[execID] = &pendingExec{ch: ch, nodeID: ac.nodeID}
 	m.hub.mu.Unlock()
 	defer func() {
 		m.hub.mu.Lock()
@@ -528,7 +559,7 @@ func (m *Module) fileOp(nodeID uint, op, path, data string, force bool) (*fileRe
 	id := fmt.Sprintf("f%d", m.hub.termSeq.Add(1))
 	ch := make(chan fileResult, 1)
 	m.hub.mu.Lock()
-	m.hub.pendingFile[id] = ch
+	m.hub.pendingFile[id] = &pendingFileCall{ch: ch, nodeID: ac.nodeID}
 	m.hub.mu.Unlock()
 	defer func() {
 		m.hub.mu.Lock()
@@ -660,7 +691,7 @@ func (m *Module) HandleNodeTerm(c *gin.Context) {
 		m.hub.mu.Unlock()
 	}()
 	m.hub.mu.Lock()
-	m.hub.terms[termID] = ws
+	m.hub.terms[termID] = &termBridge{ws: ws, nodeID: ac.nodeID}
 	m.hub.mu.Unlock()
 	done := make(chan struct{})
 	go func() {

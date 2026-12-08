@@ -82,8 +82,18 @@ func validIdent(name string) error {
 	return nil
 }
 
-// sqlStr 转义 SQL 字符串字面量中的单引号（仅用于无法参数化的 DDL）。
+// sqlStr 转义 SQL 字符串字面量中的单引号（双写风格，仅用于 PostgreSQL——
+// standard_conforming_strings=on 下反斜杠为字面字符，双写是正确转义）。
 func sqlStr(s string) string { return strings.ReplaceAll(s, "'", "''") }
+
+// mysqlStr MySQL 字符串字面量转义（DATA-10）：默认 sql_mode 下反斜杠是转义字符，
+// 仅双写单引号会让含 \ 的密码/Host 语义变化（密码对不上或 Host 通配错乱）；
+// 统一转义反斜杠与单引号。Host 是字符串值而非标识符，不再用反引号包裹。
+func mysqlStr(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "'", `\'`)
+	return "'" + s + "'"
+}
 
 // mysqlIdent 将标识符安全包裹为反引号标识符：白名单校验 + 二次过滤反引号。
 // DDL（CREATE/DROP DATABASE、用户与授权）无法参数化，白名单 + 包裹是标准做法。
@@ -615,7 +625,8 @@ func (m *Module) mysqlCreateUser(c *gin.Context) {
 		core.Err(c, 400, idErr.Error())
 		return
 	}
-	if _, err := d.Exec("CREATE USER " + id + "@`" + sqlStr(req.Host) + "` IDENTIFIED BY '" + sqlStr(req.Password) + "'"); err != nil {
+
+	if _, err := d.Exec("CREATE USER " + id + "@" + mysqlStr(req.Host) + " IDENTIFIED BY " + mysqlStr(req.Password)); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
@@ -654,7 +665,7 @@ func (m *Module) mysqlGrant(c *gin.Context) {
 		core.Err(c, 400, "用户不存在（或 Host 不匹配），请先「创建用户」再授权")
 		return
 	}
-	if _, err := d.Exec("GRANT ALL PRIVILEGES ON " + dbId + ".* TO " + userId + "@`" + sqlStr(req.Host) + "`"); err != nil {
+	if _, err := d.Exec("GRANT ALL PRIVILEGES ON " + dbId + ".* TO " + userId + "@" + mysqlStr(req.Host)); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
@@ -678,7 +689,7 @@ func (m *Module) mysqlDropUser(c *gin.Context) {
 		return
 	}
 	defer d.Close()
-	if _, err := d.Exec("DROP USER " + userId + "@`" + sqlStr(host) + "`"); err != nil {
+	if _, err := d.Exec("DROP USER " + userId + "@" + mysqlStr(host)); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
