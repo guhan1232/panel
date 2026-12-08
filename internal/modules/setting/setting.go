@@ -866,6 +866,14 @@ func (p *upgradeProgressState) tryStart() bool {
 	return true
 }
 
+// isActive 是否有升级任务在进行（DATA-04：清理器与升级共享任务归属——
+// .bak/.new 正被升级写入时，清理器让路并重新调度观察窗口）。
+func (p *upgradeProgressState) isActive() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.running
+}
+
 func (p *upgradeProgressState) set(stage string, percent int, message string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -970,7 +978,9 @@ func (m *Module) upgradeApply(c *gin.Context) {
 		core.Err(c, 400, "缺少 SHA256 校验和，拒绝升级（请在升级清单中提供 sha256）")
 		return
 	}
-	// 下载地址仅允许 HTTPS，防降级为明文信道投递二进制
+	// 下载地址仅允许 HTTPS，防降级为明文信道投递二进制；DATA-04：至少一条合法
+	// 地址——全空白数组此前绕过校验，后台无候选失败时 lastErr 为 nil 会 panic。
+	validURLs := 0
 	for _, u := range req.URLs {
 		u = strings.TrimSpace(u)
 		if u == "" {
@@ -980,6 +990,11 @@ func (m *Module) upgradeApply(c *gin.Context) {
 			core.Err(c, 400, "升级包下载地址必须为 HTTPS: "+u)
 			return
 		}
+		validURLs++
+	}
+	if validURLs == 0 {
+		core.Err(c, 400, "未提供有效的升级包下载地址（全部为空白）")
+		return
 	}
 	if !m.upProgress.tryStart() {
 		core.Err(c, 409, "已有升级任务在进行中，请等待其完成后再试")
@@ -1026,6 +1041,11 @@ func (m *Module) runUpgrade(req upgradeApplyReq) {
 			if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 				return err
 			}
+			// DATA-04：重试下载前截断临时文件——只 Seek 不 Truncate 会让前次
+			// 更长失败的包残留尾部，较短成功包永远过不了 SHA256 校验。
+			if err := tmp.Truncate(0); err != nil {
+				return err
+			}
 			m.upProgress.setTotal(resp.ContentLength)
 			body, closer, err := gunzipIfNeeded(&progressBody{r: resp.Body, p: &m.upProgress}, req.Encoding)
 			if err != nil {
@@ -1050,7 +1070,12 @@ func (m *Module) runUpgrade(req upgradeApplyReq) {
 		slog.Warn("升级下载地址失败，尝试下一个", "url", u, "err", err.Error())
 	}
 	if !downloaded {
-		m.upProgress.fail("下载失败: " + lastErr.Error())
+		// DATA-04：全空白地址在受理层已拒绝，这里 lastErr 正常非 nil；防御性判 nil。
+		if lastErr != nil {
+			m.upProgress.fail("下载失败: " + lastErr.Error())
+		} else {
+			m.upProgress.fail("下载失败: 无可用下载地址")
+		}
 		return
 	}
 	m.upProgress.set("verify", 96, "校验 SHA256…")
@@ -1130,7 +1155,14 @@ func (m *Module) ScheduleResidualCleanup() {
 //   - 系统临时目录内陈旧的 hanyuxin-upgrade-*  下载临时文件（进程被强杀时 defer 清理不生效）
 //
 // 全部幂等：文件不存在时静默跳过；单项失败仅记 warn，不影响面板运行。
+// DATA-04：升级任务进行中（.bak/.new 正被写入）时推迟清理并重新调度观察窗口，
+// 防止第二轮升级与第一轮清理窗口重叠时删掉正在使用的备份/半成品。
 func (m *Module) CleanupUpgradeResiduals() {
+	if m.upProgress.isActive() {
+		slog.Info("升级任务进行中，推迟残留清理并重新调度观察窗口")
+		m.ScheduleResidualCleanup()
+		return
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		slog.Warn("清理升级残留失败：无法定位可执行文件", "err", err)
