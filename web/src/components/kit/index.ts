@@ -2,6 +2,7 @@ import './kit.css'
 
 export * from './Alert'
 export * from './Button'
+export * from './CardPager'
 export * from './CodeBlock'
 export * from './DataTable'
 export * from './Descriptions'

@@ -3,8 +3,8 @@ import { Copy, FileText, Monitor, Store } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { ChevronDown, Download, Plus, RefreshCw, Search, Server } from '../../app/icons'
 import {
-  Alert, Button, CodeBlock, DataTable, Dialog, Drawer, DrawerFooter, DropdownMenu, EmptyState, FormField,
-  Input, LoadingMask, PageHeader, Panel, PasswordInput, Segmented, SelectField, StatusPill, TextAreaField,
+  Alert, Button, CardPager, CodeBlock, DataTable, Dialog, Drawer, DrawerFooter, DropdownMenu, EmptyState, FormField,
+  Input, LoadingMask, PageHeader, Panel, PasswordInput, Segmented, SelectField, StatusPill, TextAreaField, useCardPager,
   type DataTableColumn, type DropdownMenuItem
 } from '../../components/kit'
 import { fmtTime } from '../../utils'
@@ -69,6 +69,11 @@ function CardDesc({ text }: { text: ReactNode }) {
 
 export default function SoftStorePage() {
   const model = useSoftStoreModel()
+
+  // 卡片网格前端分页：一页 18 个；关键词/分类/来源筛选变化时回第 1 页
+  const appsPager = useCardPager(model.filteredTemplates.length)
+  const scriptsPager = useCardPager(model.customScripts.length)
+  const rtPager = useCardPager(model.filteredRuntimes.length)
 
   const storeTabs: Array<{ value: StoreTab; label: string }> = [
     { value: 'apps', label: `应用商店（${model.templates.length}）` },
@@ -195,15 +200,15 @@ export default function SoftStorePage() {
               <Input
                 className="w-[260px] pl-8"
                 value={model.keyword}
-                onChange={model.setKeyword}
+                onChange={(value) => { model.setKeyword(value); appsPager.reset(); rtPager.reset() }}
                 placeholder="搜索软件、脚本或运行时"
                 aria-label="搜索软件、脚本或运行时"
               />
             </div>
             {model.storeTab === 'apps' ? (
               <>
-                <Segmented options={model.catOptions} value={model.catFilter} onChange={(value) => model.setCatFilter(value)} />
-                <Segmented options={model.sourceFilterOptions} value={model.sourceFilter} onChange={(value) => model.setSourceFilter(value)} />
+                <Segmented options={model.catOptions} value={model.catFilter} onChange={(value) => { model.setCatFilter(value); appsPager.reset() }} />
+                <Segmented options={model.sourceFilterOptions} value={model.sourceFilter} onChange={(value) => { model.setSourceFilter(value); appsPager.reset() }} />
               </>
             ) : null}
           </div>
@@ -227,7 +232,7 @@ export default function SoftStorePage() {
         >
           {model.filteredTemplates.length ? (
             <div className="grid min-w-0 gap-4 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
-              {model.filteredTemplates.map((t) => (
+              {appsPager.slice(model.filteredTemplates).map((t) => (
                 <StoreCard key={String(t.key)}>
                   <CardHead icon={t.icon || (t.name || '?').slice(0, 1)}><Chip>{sourceLabel(t)}</Chip></CardHead>
                   <CardTitle name={t.name} version={t.version ? `v${t.version}` : undefined} />
@@ -248,6 +253,7 @@ export default function SoftStorePage() {
           ) : (
             <EmptyState compact title="没有匹配的软件" description="试试更换关键词、切换分类，或到「脚本管理」上传自己的脚本包。" />
           )}
+          <CardPager pager={appsPager} />
         </Panel>
       ) : null}
 
@@ -261,7 +267,7 @@ export default function SoftStorePage() {
         >
           {model.customScripts.length ? (
             <div className="grid min-w-0 gap-4 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
-              {model.customScripts.map((s) => (
+              {scriptsPager.slice(model.customScripts).map((s) => (
                 <StoreCard key={s.name}>
                   <CardHead icon={s.icon || (s.title || s.name).slice(0, 1)}><Chip mono>{s.name}</Chip></CardHead>
                   <CardTitle name={s.title || s.name} version={s.version ? `v${s.version}` : undefined} />
@@ -285,6 +291,7 @@ export default function SoftStorePage() {
           ) : (
             <EmptyState compact title="还没有脚本包" description="点击右上角「上传脚本包」：填写名称、描述、参数声明并粘贴 bash 内容。" />
           )}
+          <CardPager pager={scriptsPager} />
 
           <Alert tone="neutral">
             脚本以 bash 在面板服务器执行（限时 30 分钟，环境变量注入 PANEL_APP_NAME）；参数以「双花括号包裹参数名」占位符替换进脚本，安装时按声明生成表单。
@@ -346,7 +353,7 @@ export default function SoftStorePage() {
         >
           {model.filteredRuntimes.length ? (
             <div className="grid min-w-0 gap-4 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
-              {model.filteredRuntimes.map((r) => (
+              {rtPager.slice(model.filteredRuntimes).map((r) => (
                 <StoreCard key={r.key}>
                   <CardHead icon={(r.name || '?').slice(0, 1)}><StatusPill label={`${(r.installed || []).length} 个版本`} tone="neutral" /></CardHead>
                   <CardTitle name={r.name} version={r.key} />
@@ -367,6 +374,7 @@ export default function SoftStorePage() {
           ) : (
             <EmptyState compact title="没有匹配的运行时" description="更换关键词后再试。" />
           )}
+          <CardPager pager={rtPager} />
         </Panel>
       ) : null}
 

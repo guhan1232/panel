@@ -1,7 +1,7 @@
 import { Ban, CheckCircle2, Copy, CreditCard, Download, KeyRound, RefreshCw, Search, Ticket, TrendingUp } from 'lucide-react'
 import { useStore } from '../../app/stores/react'
 import { authStore } from '../../app/stores/auth'
-import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, EmptyState, FormField, Input, Panel, PasswordInput, RadioGroup, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../kit'
+import { Alert, Button, CardPager, CodeBlock, DataTable, Dialog, Drawer, EmptyState, FormField, Input, Panel, PasswordInput, RadioGroup, Segmented, SelectField, StatusPill, TextAreaField, useCardPager, type DataTableColumn } from '../kit'
 import { fmtSyncedAt, isFinal, isIssuedStatus, orderStage, parseDomains, statusLabel, statusTone, usePaidCertModel, validateLabel, type DNSRecord, type OrderFilter, type PaidOrder, type PaidProduct } from './usePaidCertModel'
 
 const STEP_LABELS = ['提交订单', '域名验证', 'CA 签发', '导入托管']
@@ -141,6 +141,8 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
   const curProdOfficial = model.curProd ? model.officialPriceFor(model.curProd) : ''
   const curProdBrand = model.curProd ? model.productField(model.curProd, 'brand') || model.productField(model.curProd, 'brand_key') : ''
   const eligible = model.inviteStatus?.eligible === true
+  // 产品目录卡片分页：一页 18 个，筛选/搜索/品牌切换回第 1 页
+  const prodPager = useCardPager(model.filteredProducts.length)
 
   return (
     <Panel
@@ -200,8 +202,8 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
       ) : (
         <div className="flex min-w-0 flex-col gap-3 p-3.5">
           <div className="flex flex-wrap items-center gap-2">
-            <Segmented options={prodFilterOptions} value={model.prodFilter} onChange={(value) => model.changeProdFilter(String(value))} />
-            <Input value={model.prodKeyword} onChange={model.setProdKeyword} placeholder="搜索产品 / 品牌" className="w-48" aria-label="搜索产品" />
+            <Segmented options={prodFilterOptions} value={model.prodFilter} onChange={(value) => { model.changeProdFilter(String(value)); prodPager.reset() }} />
+            <Input value={model.prodKeyword} onChange={(value) => { model.setProdKeyword(value); prodPager.reset() }} placeholder="搜索产品 / 品牌" className="w-48" aria-label="搜索产品" />
             <Button size="sm" icon={Search} loading={model.loadingProducts} onClick={() => void model.loadProducts()}>刷新产品</Button>
             {isAdmin ? (
               <span className="ml-auto flex items-center gap-2">
@@ -222,7 +224,7 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
                     key={brand.label}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => model.setProdBrand(brand.label === '全部品牌' ? '' : brand.label)}
+                    onClick={() => { model.setProdBrand(brand.label === '全部品牌' ? '' : brand.label); prodPager.reset() }}
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs transition-colors ${active ? 'bg-accent-soft font-medium text-accent ring-1 ring-accent/30' : 'bg-surface-tertiary text-muted hover:text-foreground'}`}
                   >
                     {brand.label}
@@ -233,7 +235,7 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
             </div>
           ) : null}
           {model.filteredProducts.length ? (
-            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">{model.filteredProducts.map((row) => <ProductCard key={row.id} row={row} model={model} />)}</div>
+            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">{prodPager.slice(model.filteredProducts).map((row) => <ProductCard key={row.id} row={row} model={model} />)}</div>
           ) : (
             <EmptyState
               title={model.loadingProducts ? '产品加载中…' : model.products.length ? '没有匹配的产品' : '没有产品数据'}
@@ -241,6 +243,7 @@ export function PaidCertPanel({ onImported }: { onImported?: () => void }) {
               action={<Button size="sm" onClick={() => void model.loadProducts()}>重新加载</Button>}
             />
           )}
+          <CardPager pager={prodPager} />
         </div>
       )}
 
