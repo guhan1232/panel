@@ -25,17 +25,25 @@ func TarGzAt(ctx context.Context, base string, paths []string, out string) error
 		return err
 	}
 	defer f.Close()
+	// DATA-16：写侧 Close 错误必须传播——gzip trailer（CRC/大小）与 tar 结束块
+	// 都在 Close 时写出，磁盘满/写失败不报错会产出无法校验的损坏包。
 	gz := gzip.NewWriter(f)
-	defer gz.Close()
 	tw := tar.NewWriter(gz)
-	defer tw.Close()
-
 	for _, p := range paths {
 		if err := addTarEntry(ctx, tw, base, p); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
 			return err
 		}
 	}
-	return nil
+	if err := tw.Close(); err != nil {
+		_ = gz.Close()
+		return fmt.Errorf("关闭 tar 写入器失败: %w", err)
+	}
+	if err := gz.Close(); err != nil {
+		return fmt.Errorf("关闭 gzip 写入器失败: %w", err)
+	}
+	return f.Sync()
 }
 
 func addTarEntry(ctx context.Context, tw *tar.Writer, base, path string) error {
@@ -95,15 +103,18 @@ func ZipAt(ctx context.Context, base string, paths []string, out string) error {
 		return err
 	}
 	defer f.Close()
+	// DATA-16：写侧 Close 错误必须传播（zip 中央目录在 Close 时写出）。
 	zw := zip.NewWriter(f)
-	defer zw.Close()
-
 	for _, p := range paths {
 		if err := addZipEntry(ctx, zw, base, p); err != nil {
+			_ = zw.Close()
 			return err
 		}
 	}
-	return nil
+	if err := zw.Close(); err != nil {
+		return fmt.Errorf("关闭 zip 写入器失败: %w", err)
+	}
+	return f.Sync()
 }
 
 func addZipEntry(ctx context.Context, zw *zip.Writer, base, path string) error {
@@ -251,6 +262,11 @@ func extractTarGz(src, dest string, policy linkPolicy) error {
 				return fmt.Errorf("解压总大小超过上限（%d GB），疑似压缩炸弹", maxExtractSize>>30)
 			}
 		}
+	}
+	// DATA-16：tar 结束块不代表 gzip 流结束——继续读 gzip 直至其 EOF，触发
+	// Reader 内部的 CRC/大小校验；截断/损坏包（尾部缺失）不再静默成功。
+	if _, cerr := io.Copy(io.Discard, gz); cerr != nil {
+		return fmt.Errorf("gzip 流校验失败（包可能被截断或损坏）: %w", cerr)
 	}
 	return nil
 }
