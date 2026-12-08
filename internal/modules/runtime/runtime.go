@@ -837,8 +837,16 @@ func (m *Module) installRuntime(lang, version, source string) ([]string, error) 
 	}
 	dir, _ := filepath.Abs(filepath.Join(m.dataDir, "runtimes", lang, dirName))
 	_ = os.MkdirAll(dir, 0o755)
+	// RUN-06：预占标记防并发查重竞争——Count 查重与目录创建之间仍有窗口，
+	// O_EXCL claim 失败说明另一任务已占该目录，本次拒绝而非覆盖其成果。
+	claim, cerr := os.OpenFile(dir+".claim", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if cerr != nil {
+		return nil, fmt.Errorf("该版本正在安装（目录已预占），请稍后重试")
+	}
+	_ = claim.Close()
 	fail := func(err error) error {
 		_ = os.RemoveAll(dir)
+		_ = os.Remove(dir + ".claim")
 		return err
 	}
 	local := filepath.Join(dir, "download.tmp")
@@ -871,20 +879,44 @@ func (m *Module) installRuntime(lang, version, source string) ([]string, error) 
 		return nil, fail(fmt.Errorf("解压失败: %w", err))
 	}
 	links := []string{}
+	// RUN-06：软链切换可补偿——切换前记录各命令的旧目标，失败时已新建的删除、
+	// 有旧目标的恢复旧目标，不留悬空/混合命令（此前逐条切换失败只删目录）。
+	processed := []string{}
+	oldTargets := map[string]string{}
 	for _, b := range binsFor(lang, version, vendor) {
 		target := filepath.Join(dir, filepath.FromSlash(b.Rel))
 		if _, err := os.Stat(target); err != nil {
 			// zip 顶层目录结构不同（如 goproxy 工具链包），按文件名在解压树中探索
 			found, ferr := findInTree(dir, filepath.Base(b.Rel))
 			if ferr != nil {
+				for _, l := range processed {
+					if prev, ok := oldTargets[l]; ok {
+						_ = os.Remove(l)
+						_ = os.Symlink(prev, l)
+					} else {
+						_ = os.Remove(l)
+					}
+				}
 				return nil, fail(fmt.Errorf("解压包内未找到 %s", b.Rel))
 			}
 			target = found
 		}
 		_ = os.Chmod(target, 0o755)
 		link := filepath.Join("/usr/local/bin", b.Link)
+		if prev, rerr := os.Readlink(link); rerr == nil {
+			oldTargets[link] = prev
+		}
+		processed = append(processed, link)
 		_ = os.Remove(link)
 		if err := os.Symlink(target, link); err != nil {
+			for _, l := range processed {
+				if prev, ok := oldTargets[l]; ok {
+					_ = os.Remove(l)
+					_ = os.Symlink(prev, l)
+				} else {
+					_ = os.Remove(l)
+				}
+			}
 			return nil, fail(fmt.Errorf("创建软链失败: %w", err))
 		}
 		links = append(links, link)
@@ -894,6 +926,7 @@ func (m *Module) installRuntime(lang, version, source string) ([]string, error) 
 	if err := m.db.Create(&inst).Error; err != nil {
 		return nil, fail(err)
 	}
+	_ = os.Remove(dir + ".claim") // 安装成功释放预占
 	return links, nil
 }
 

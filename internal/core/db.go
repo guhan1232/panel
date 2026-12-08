@@ -27,6 +27,7 @@ const (
 	KApiToken       = "openapi_token" // 开放 API / MCP Token（空 = 未启用）
 	KMcpToken       = "mcp_token"    // MCP Server 专用 Token（与开放 API Token 相互独立）
 	KAppSourceURL   = "appstore_source_url"
+	KPanelTLSBinding = "panel_tls_binding" // CLOUD-18：面板 HTTPS 当前绑定的证书主域（权威记录）
 	KAppSourceCache = "appstore_source_cache"
 	KAppSources     = "appstore_sources_v2" // 软件商店多仓库源（JSON 数组，含每源清单缓存）
 	KGithubAccel    = "appstore_github_accel" // GitHub 加速前缀（ghproxy 风格，空=不启用回退内置加速源）

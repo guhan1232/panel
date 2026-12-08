@@ -474,7 +474,17 @@ export function usePaidCertModel(onImported?: () => void) {
       if (!emailDomain && domains.length) setEmailDomain(domains[0].replace('*.', ''))
     } finally { if (request === challengeRequest.current) setChalLoading(false) }
   }
-  const openChallenge = (row: PaidOrder) => { setChalRow(row); setChalDlg(true); void refreshChallenge(row) }
+  const openChallenge = (row: PaidOrder) => {
+    // WEB-03：切换订单立即清空上一单的挑战数据——B 请求失败/迟到时旧 A 数据仍在，
+    // 而 writeDNS 提交用的却是当前 B ID（把 A 的记录写进 B 的订单）。代次校验
+    //（challengeRequest）拦截迟到响应，清空拦截失败态残留。
+    setChalData(null)
+    setRawChal('')
+    setDNSRecords([])
+    setChalRow(row)
+    setChalDlg(true)
+    void refreshChallenge(row)
+  }
   const closeChallenge = (open: boolean) => { setChalDlg(open); if (!open) challengeRequest.current++ }
   const writeDNS = async (record: DNSRecord) => {
     if (!chalRow) return

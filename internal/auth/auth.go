@@ -96,11 +96,13 @@ const (
 )
 
 // startFailCleaner 定期清理过期失败记录（原实现只在对应 IP 再次登录时清理）。
+// SEC-08：同周期清扫 bindRate（独立限频器，匿名状态表纳入有生命周期的清理）。
 func (s *Service) startFailCleaner() {
 	go func() {
 		t := time.NewTicker(failCleanInterval)
 		defer t.Stop()
 		for range t.C {
+			bindRate.sweep() // SEC-08：绑定限频匿名状态纳入周期清扫（key/过期记录释放）
 			s.mu.Lock()
 			now := time.Now()
 			for k, ts := range s.fails {

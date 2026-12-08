@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { FileCode2, X } from 'lucide-react'
 import { Button } from '../../kit'
 import type { DirEntry, EditorTab } from './types'
@@ -39,9 +39,28 @@ export function VscEditor({ tabs, activePath, saving, entries = [], maximized, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active?.content, active?.name, language])
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const outline = useMemo(() => active ? outlineOf(active.content, language) : [], [active?.content, language])
+  const outline = useMemo(() => active && active.content.length <= 500000 ? outlineOf(active.content, language) : [], [active?.content, language])
   const starts = useMemo(() => lineStarts(active?.content || ''), [active?.content])
-  const lines = active?.content.split('\n').length || 1
+  // WEB-07：行数复用行首索引推导（此前每次渲染全文 split；光标更新也触发未缓存工作）
+  const lines = starts.length
+  const lineH = 24 // leading-6
+  // WEB-07：大文件行号按可视区渲染——仅记录滚动位置，行号 DOM 只画可视窗口
+  const [gutterView, setGutterView] = useState({ top: 0, height: 480 })
+  const gutterRaf = useRef(0)
+  const syncGutter = () => {
+    if (gutterRaf.current) return
+    gutterRaf.current = window.requestAnimationFrame(() => {
+      gutterRaf.current = 0
+      if (!textarea.current) return
+      setGutterView({ top: textarea.current.scrollTop, height: textarea.current.clientHeight || 480 })
+    })
+  }
+  useEffect(() => () => { if (gutterRaf.current) window.cancelAnimationFrame(gutterRaf.current) }, [])
+  const virtualGutter = lines > 2000
+  const gutterFirst = virtualGutter ? Math.max(0, Math.floor(gutterView.top / lineH) - 20) : 0
+  const gutterRows = virtualGutter
+    ? Array.from({ length: Math.min(Math.ceil(gutterView.height / lineH) + 40, lines - gutterFirst) }, (_, index) => gutterFirst + index)
+    : Array.from({ length: lines }, (_, index) => index)
 
   const syncScroll = () => {
     if (highlight.current && textarea.current) { highlight.current.scrollTop = textarea.current.scrollTop; highlight.current.scrollLeft = textarea.current.scrollLeft }
@@ -50,6 +69,7 @@ export function VscEditor({ tabs, activePath, saving, entries = [], maximized, o
   const syncCursor = () => {
     if (!active || !textarea.current) return
     setCursor(locate(starts, textarea.current.selectionStart))
+    syncGutter()
   }
   const gotoLine = (line: number) => {
     if (!textarea.current) return
@@ -82,10 +102,16 @@ export function VscEditor({ tabs, activePath, saving, entries = [], maximized, o
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center gap-1 border-b border-separator px-2 py-1 text-xs text-muted"><span className="truncate">{active?.path}</span><input aria-label="查找" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="查找" className="ml-auto w-32 rounded border border-separator bg-surface px-1.5 py-1" /><input aria-label="替换为" value={replacement} onChange={(event) => setReplacement(event.target.value)} placeholder="替换为" className="w-32 rounded border border-separator bg-surface px-1.5 py-1" /><Button size="sm" onClick={replaceAll}>全部替换</Button></div>
         {active ? <div className="relative min-h-0 flex-1 overflow-hidden bg-[var(--ui-code-bg)]">
-          <pre ref={gutter} aria-hidden="true" className="pointer-events-none absolute bottom-0 left-0 top-0 w-12 overflow-hidden border-r border-separator bg-surface-secondary py-2 text-right font-mono text-xs leading-6 text-muted">{Array.from({ length: lines }, (_, index) => <div key={index} className="pr-2">{index + 1}</div>)}</pre>
+          <pre ref={gutter} aria-hidden="true" className="pointer-events-none absolute bottom-0 left-0 top-0 w-12 overflow-hidden border-r border-separator bg-surface-secondary py-2 text-right font-mono text-xs leading-6 text-muted">
+            {/* WEB-07：大文件仅渲染可视区行号（绝对定位行号 + 高度占位撑起滚动一致性） */}
+            {virtualGutter ? <div aria-hidden style={{ height: lines * lineH }} /> : null}
+            {gutterRows.map((ln) => virtualGutter
+              ? <div key={ln} style={{ position: 'absolute', top: ln * lineH, right: 8 }}>{ln + 1}</div>
+              : <div key={ln} className="pr-2">{ln + 1}</div>)}
+          </pre>
           <div className="absolute bottom-0 left-12 right-0 top-0">
             <pre ref={highlight} aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre p-2 font-mono text-[13px] leading-6 text-foreground" dangerouslySetInnerHTML={{ __html: html + '\n' }} />
-            <textarea ref={textarea} aria-label={`编辑 ${active.name}`} value={active.content} disabled={active.loading} wrap="off" spellCheck={false} className="absolute inset-0 h-full w-full resize-none overflow-auto whitespace-pre bg-transparent p-2 font-mono text-[13px] leading-6 text-transparent caret-foreground outline-none" onChange={(event) => { onChange(active.path, event.target.value); syncCursor() }} onScroll={syncScroll} onSelect={syncCursor} onClick={syncCursor} onKeyUp={syncCursor} onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if (event.shiftKey) onSaveAll(); else onSave(active.path) } }} />
+            <textarea ref={textarea} aria-label={`编辑 ${active.name}`} value={active.content} disabled={active.loading} wrap="off" spellCheck={false} className="absolute inset-0 h-full w-full resize-none overflow-auto whitespace-pre bg-transparent p-2 font-mono text-[13px] leading-6 text-transparent caret-foreground outline-none" onChange={(event) => { onChange(active.path, event.target.value); syncCursor() }} onScroll={() => { syncScroll(); syncGutter() }} onSelect={syncCursor} onClick={syncCursor} onKeyUp={syncCursor} onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if (event.shiftKey) onSaveAll(); else onSave(active.path) } }} />
             {active.loading ? <div className="absolute inset-0 grid place-items-center bg-surface/80 text-sm text-muted">正在读取文件…</div> : null}
           </div>
         </div> : <div className="flex flex-1 items-start px-4 pt-4"><p className="text-sm text-muted">从文件列表打开文件开始编辑</p></div>}

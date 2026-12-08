@@ -163,6 +163,10 @@ func (m *Module) Start() error {
 	// 上面板时子进程必然已随上次退出：running 一律重置
 	m.db.Model(&McServer{}).Where("status = ?", StatusRunning).
 		Updates(map[string]any{"status": StatusStopped, "last_exit": "面板重启"})
+	// RUN-07：安装任务是内存态，重启即中断——installing 收敛为 error（对账），
+	// 不能停留在 installing 让界面永远显示安装中；用户可重新发起安装。
+	m.db.Model(&McServer{}).Where("status = ?", StatusInstalling).
+		Updates(map[string]any{"status": StatusError, "last_exit": "面板重启中断安装，请重新安装"})
 	// 开机自启实例延迟拉起（等待 systemd/网络就绪）
 	var rows []McServer
 	if err := m.db.Where("auto_start = ?", true).Find(&rows).Error; err != nil {
@@ -438,6 +442,17 @@ func (m *Module) update(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
+	// RUN-07：安装进行中拒绝修改——安装流程按创建参数写配置/目录，并发修改
+	// 会让安装产物与用户所见参数不一致。
+	m.mu.Lock()
+	for _, t := range m.tasks {
+		if t.ServerID == s.ID && t.Status == "running" {
+			m.mu.Unlock()
+			core.Err(c, 409, "实例正在安装中，请等待安装完成后修改")
+			return
+		}
+	}
+	m.mu.Unlock()
 	var req updateReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
@@ -521,6 +536,17 @@ func (m *Module) remove(c *gin.Context) {
 		core.Err(c, 400, "实例运行中，请先停止")
 		return
 	}
+	// RUN-07：安装进行中拒绝删除——安装 goroutine 仍在写目录/放端口，先删记录
+	// 会留下孤儿写入且任务引用已删实例；等待安装结束（完成/失败）后再删。
+	m.mu.Lock()
+	for _, t := range m.tasks {
+		if t.ServerID == s.ID && t.Status == "running" {
+			m.mu.Unlock()
+			core.Err(c, 409, "实例正在安装中，请等待安装完成后删除")
+			return
+		}
+	}
+	m.mu.Unlock()
 	purge := c.Query("purge") == "1"
 	if err := m.db.Delete(s).Error; err != nil {
 		core.Err(c, 500, "删除失败: "+err.Error())

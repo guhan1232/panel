@@ -190,10 +190,16 @@ func tokenPermDenied(c *gin.Context, rec *APITokenRec) bool {
 		if executionPath(c.Request.URL.Path) {
 			return true
 		}
-		switch c.Request.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions:
-		default:
-			return true
+		// SEC-14：MCP JSON-RPC 协议入口全方法 POST（initialize/tools/list 等查询
+		// 同走 POST）——传输层不等于业务写操作，放行只读主体进入 dispatch；
+		// 写类工具经 execTool 回环透传 Token 走本函数二次授权拦截，交互式
+		// WebSocket 的执行保护（executionPath）不受影响。
+		if !(c.Request.URL.Path == "/api/mcp" && c.Request.Method == http.MethodPost) {
+			switch c.Request.Method {
+			case http.MethodGet, http.MethodHead, http.MethodOptions:
+			default:
+				return true
+			}
 		}
 	}
 	if rec.Mode == "full" {
@@ -298,7 +304,10 @@ func BuildPerm(p *PermInput) (*APITokenRec, error) {
 	}
 	if rec.Mode == "full" {
 		rec.Scopes = nil
-		rec.ReadOnly = false
+		// SEC-14：full（完整模块范围）与只读能力正交——用户显式勾选只读时保留，
+		// 不再静默放宽为可写（原实现强制 ReadOnly=false，「接受限制输入→悄悄扩大
+		// 权限→提示成功」）。full+readonly = 全部模块的读取权限，写请求仍由
+		// tokenPermDenied 拦截。
 		return rec, nil
 	}
 	known := map[string]bool{}

@@ -52,9 +52,12 @@ type SiteTrafficIP struct {
 
 // SiteTrafficVisitor 每日 UV 的持久去重集合，与滚动 IP 明细独立保留。
 // 旧版本已丢失的历史日访客集合无法反推，迁移只补可确定的 last_day。
+// OBS-02 封存语义：最近 visitorLateDays 天为活跃窗口（集合保留、去重精确）；
+// 窗口外的天已封存——UV 已在日汇总定稿，集合行由清理任务分批回收，
+// 封存天的新到日志只累计 PV/字节，不再插入去重行（见 collector.flushLocked）。
 type SiteTrafficVisitor struct {
 	Site string `gorm:"primaryKey;size:64"`
-	Day  string `gorm:"primaryKey;size:10"`
+	Day  string `gorm:"primaryKey;size:10;index:idx_traffic_visitor_day"` // 清理按 day 范围扫描（主键 site 前导无法服务该查询）
 	IP   string `gorm:"primaryKey;size:64"`
 }
 

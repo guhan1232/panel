@@ -4,18 +4,28 @@
 package virt
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 )
 
+// ErrTaskCanceled RUN-11 取消哨兵：任务取消且副作用已确认停止（Incus
+// operation 对账为 cancelled 终态、本地/远端进程已被终止）。未确认停止的
+// 中断必须返回普通错误，由 finish 收敛为「取消未确认」，不伪造已停止。
+var ErrTaskCanceled = errors.New("已取消")
+
 // Task 一个长任务（内存态，面板重启丢失可接受——引擎侧操作不受影响）。
+// 创建、安装、ISO 下载都走任务表，前端轮询进度；支持取消。
 type Task struct {
 	ID       string    `json:"id"`
 	Action   string    `json:"action"` // install | uninstall | create | download | upload
 	Target   string    `json:"target"` // 入口 kind / 实例名 / 镜像名
-	Status   string    `json:"status"` // running | done | error | canceled
+	// Status 状态机（RUN-11）：running → cancelling（已请求取消，副作用
+	// 未确认）→ canceled（副作用已确认停止）；或 running → done / error。
+	Status   string    `json:"status"` // running | cancelling | done | error | canceled
 	Step     string    `json:"step"`
 	Progress int       `json:"progress"`
 	Logs     []string  `json:"logs"`
@@ -28,6 +38,10 @@ type Task struct {
 
 // context_CancelFunc 从 context 包解耦的取消函数别名。
 type context_CancelFunc = func()
+
+// context_Canceled context 包的取消错误值（任务 ctx 被用户取消时 execx
+// 返回该值，本地子进程已被终止，副作用视为确认停止）。
+var context_Canceled = context.Canceled
 
 const maxTaskLogs = 400
 
@@ -50,16 +64,35 @@ func (t *Task) setStep(step string, progress int) {
 }
 
 // finish 收尾（成功 / 失败 / 取消）。
+// RUN-11：cancelling 状态下取消是否"成功"取决于副作用是否确认停止——
+// 停止已确认（ErrTaskCanceled / context.Canceled / 正常结束）置 canceled；
+// 断连、对账超时等未知终态置 error（「取消未确认」），不伪造已停止。
 func (t *Task) finish(err error) {
 	t.mu.Lock()
+	stamp := time.Now().Format("15:04:05")
 	if t.Status == "canceled" {
 		t.mu.Unlock()
+		return
+	}
+	if t.Status == "cancelling" {
+		if err == nil || errors.Is(err, ErrTaskCanceled) || errors.Is(err, context_Canceled) {
+			t.Status = "canceled"
+			t.Logs = append(t.Logs, stamp+" 已取消")
+			t.mu.Unlock()
+			slog.Info("虚拟化任务已取消", "action", t.Action, "target", t.Target)
+			return
+		}
+		t.Status = "error"
+		t.Err = "取消未确认: " + err.Error()
+		t.Logs = append(t.Logs, stamp+" 取消未确认: "+err.Error())
+		t.mu.Unlock()
+		slog.Warn("虚拟化任务取消未确认（副作用可能仍在执行）", "action", t.Action, "target", t.Target, "err", err)
 		return
 	}
 	if err != nil {
 		t.Status = "error"
 		t.Err = err.Error()
-		t.Logs = append(t.Logs, time.Now().Format("15:04:05")+" 失败: "+err.Error())
+		t.Logs = append(t.Logs, stamp+" 失败: "+err.Error())
 	} else {
 		t.Status = "done"
 		t.Step = "完成"
@@ -73,18 +106,19 @@ func (t *Task) finish(err error) {
 	}
 }
 
-// canceled 是否已被取消。
-func (t *Task) canceled() bool {
+// cancelRequested 任务是否已被请求取消（cancelling 或已确认 canceled）。
+func (t *Task) cancelRequested() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.Status == "canceled"
+	return t.Status == "cancelling" || t.Status == "canceled"
 }
 
-// Cancel 请求取消（context 取消由任务体自行传播）。
+// Cancel 请求取消：置 cancelling 并触发注册的 context 取消（杀本地子进程、
+// 中断本地等待）。副作用何时真正停止由任务体经对账确认后 finish 收敛。
 func (t *Task) Cancel() {
 	t.mu.Lock()
 	if t.Status == "running" {
-		t.Status = "canceled"
+		t.Status = "cancelling"
 	}
 	fn := t.cancel
 	t.mu.Unlock()

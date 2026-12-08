@@ -3,6 +3,7 @@
 package node
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -451,7 +452,14 @@ func (m *Module) remove(c *gin.Context) {
 }
 
 func (m *Module) getToken(c *gin.Context) {
+	// SEC-15：节点接入 token 是可复用的写凭据（Agent 换取后可登记节点、写入指标）。
+	// 「读取/导出可复用凭据」与「读普通状态」分开——只读 Token（任意 scope）不可
+	// 领取明文，仅真正管理员会话可获取；只读主体返回掩码状态而非一刀切隐藏端点。
 	t := core.GetSetting(m.db, core.KNodeToken)
+	if c.GetBool("token_readonly") {
+		core.OK(c, gin.H{"configured": t != "", "token": ""})
+		return
+	}
 	if t == "" {
 		core.Err(c, 500, "token 未初始化")
 		return
@@ -472,7 +480,10 @@ func (m *Module) regenToken(c *gin.Context) {
 }
 
 // ExecOnNode 在指定在线节点执行脚本，供计划任务等模块复用 agent 通道。
-func (m *Module) ExecOnNode(nodeID uint, script string, timeoutSec int) (string, int, error) {
+// RUN-11 取消协议：ctx 取消时向 agent 下发 exec_cancel 终止远端脚本进程，
+// 并有限等待其回传终态（对账）；agent 版本过旧不响应时如实报告远端可能
+// 仍在执行，不伪造"已停止"。
+func (m *Module) ExecOnNode(ctx context.Context, nodeID uint, script string, timeoutSec int) (string, int, error) {
 	ac := m.hub.get(nodeID)
 	if ac == nil {
 		return "", -1, fmt.Errorf("节点离线或不存在")
@@ -501,6 +512,21 @@ func (m *Module) ExecOnNode(nodeID uint, script string, timeoutSec int) (string,
 			return r.Output, r.Exit, fmt.Errorf("%s", r.Err)
 		}
 		return r.Output, r.Exit, nil
+	case <-ctx.Done():
+		// 已请求停止：尽力通知远端终止脚本，再等待对账（新版 agent 立即
+		// 回传 context canceled；旧版 agent 忽略 exec_cancel 跑完才回）。
+		if serr := ac.send(map[string]any{"type": "exec_cancel", "id": execID}); serr != nil {
+			return "", -1, fmt.Errorf("已请求停止，但取消指令下发失败（远端脚本可能仍在执行）: %w", ctx.Err())
+		}
+		select {
+		case r := <-ch:
+			if r.Err != "" {
+				return r.Output, r.Exit, fmt.Errorf("已停止（远端脚本已终止: %s）", r.Err)
+			}
+			return r.Output, r.Exit, nil
+		case <-time.After(15 * time.Second):
+			return "", -1, fmt.Errorf("已停止等待（agent 未响应取消，远端脚本可能仍在执行，agent 版本过旧或连接中断）: %w", ctx.Err())
+		}
 	case <-time.After(time.Duration(timeoutSec)*time.Second + 10*time.Second):
 		return "", -1, fmt.Errorf("节点执行超时")
 	}

@@ -14,6 +14,13 @@ import (
 
 func collectorDB(t *testing.T) *Module {
 	t.Helper()
+	// 固定封存边界（OBS-02）：测试日志日期固定为 2026-12-01/02，若用真实
+	// 时钟，运行日期超过 2026-12-08 后 12-01 会落入封存窗口，断言随日期
+	// 漂移。这里把边界钉在远过去，所有既有用例保持"全活跃"语义；封存
+	// 行为由 TestVisitorSealAndBatchCleanup 单独注入边界验证。
+	old := visitorCutoff
+	visitorCutoff = func() string { return "2000-01-01" }
+	t.Cleanup(func() { visitorCutoff = old })
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "traffic.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
@@ -263,5 +270,57 @@ func TestCollectorBackfillBoundary(t *testing.T) {
 			collectLog(t, m, path, want)
 			assertDay(t, m, "2026-12-01", int64(want), 1, int64(want*100))
 		})
+	}
+}
+// TestVisitorSealAndBatchCleanup OBS-02：封存边界迟到日志不重复增 UV，
+// 窗口外集合分批清理，窗口内去重语义不受影响。
+func TestVisitorSealAndBatchCleanup(t *testing.T) {
+	m := collectorDB(t)
+	// 在 collectorDB 之后注入：其内部默认把边界钉在远过去（全活跃），
+	// 这里覆盖为 2026-12-02——12-01 封存、12-02 活跃。
+	old := visitorCutoff
+	visitorCutoff = func() string { return "2026-12-02" }
+	t.Cleanup(func() { visitorCutoff = old })
+
+	path := filepath.Join(t.TempDir(), "access.log")
+
+	// 封存天的日志（首次与迟到）：只累计 PV/字节，UV 不增、无去重行。
+	data := accessLine("1.1.1.1", "01", 100) + accessLine("1.1.1.1", "01", 200) + accessLine("8.8.8.8", "02", 300)
+	putLog(t, path, data)
+	collectLog(t, m, path, 3)
+	assertDay(t, m, "2026-12-01", 2, 0, 300) // 封存：UV 冻结
+	assertDay(t, m, "2026-12-02", 1, 1, 300) // 活跃：正常去重
+	var visitors int64
+	if err := m.db.Model(&SiteTrafficVisitor{}).Count(&visitors).Error; err != nil || visitors != 1 {
+		t.Fatalf("visitor count=%d err=%v; want 1 (仅活跃天)", visitors, err)
+	}
+
+	// 重启后封存天再来新 IP：UV 仍不增；活跃天同 IP 重复导入不重复增。
+	m = New(m.db)
+	data += accessLine("9.9.9.9", "01", 400) + accessLine("8.8.8.8", "02", 500)
+	putLog(t, path, data)
+	collectLog(t, m, path, 2)
+	assertDay(t, m, "2026-12-01", 3, 0, 700)
+	assertDay(t, m, "2026-12-02", 2, 1, 800)
+	if err := m.db.Model(&SiteTrafficVisitor{}).Count(&visitors).Error; err != nil || visitors != 1 {
+		t.Fatalf("visitor count=%d err=%v; want 1", visitors, err)
+	}
+
+	// 分批清理：>batch 条封存行一次 cleanOnce 全部回收，活跃行保留。
+	sealed := make([]SiteTrafficVisitor, 5200)
+	for i := range sealed {
+		sealed[i] = SiteTrafficVisitor{Site: "site", Day: "2026-11-30", IP: fmt.Sprintf("10.0.%d.%d", i/256, i%256)}
+	}
+	if err := m.db.CreateInBatches(sealed, 1000).Error; err != nil {
+		t.Fatal(err)
+	}
+	m.cleanOnce()
+	if err := m.db.Model(&SiteTrafficVisitor{}).Count(&visitors).Error; err != nil || visitors != 1 {
+		t.Fatalf("after clean visitor count=%d err=%v; want 1 (活跃行保留)", visitors, err)
+	}
+
+	// 清理查询由 day 单列索引服务（主键 site 前导无法覆盖 WHERE day < ?）。
+	if !m.db.Migrator().HasIndex(&SiteTrafficVisitor{}, "idx_traffic_visitor_day") {
+		t.Fatal("idx_traffic_visitor_day missing")
 	}
 }

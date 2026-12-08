@@ -143,13 +143,13 @@ func (m *Module) installH(c *gin.Context) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t := m.tasks.Start("install", kind, cancel)
 	go func() {
+		defer cancel() // RUN-11：任务结束后释放 ctx，取消注册由 Task 持有
 		if err := m.engineOf(kind).Install(ctx, t); err != nil {
 			t.finish(err)
 			_ = m.markEngineState(kind, EngineFailed, "")
 			return
 		}
 		t.finish(nil)
-		_ = ctx
 	}()
 	core.OK(c, gin.H{"task": t.Snapshot()})
 }
@@ -179,9 +179,13 @@ func (m *Module) uninstallH(c *gin.Context) {
 		core.Err(c, 400, fmt.Sprintf("该入口下还有 %d 个实例记录，请先刷新实例列表并全部删除", cnt))
 		return
 	}
-	t := m.tasks.Start("uninstall", kind, func() {})
+	// RUN-11：卸载任务注册真实取消——取消时终止卸载脚本进程（副作用
+	// 确认停止），不再伪造"已停止"；此前空函数让取消只改状态、脚本继续跑。
+	uctx, ucancel := context.WithCancel(context.Background())
+	t := m.tasks.Start("uninstall", kind, ucancel)
 	go func() {
-		if err := m.engineOf(kind).Uninstall(context.Background(), t); err != nil {
+		defer ucancel()
+		if err := m.engineOf(kind).Uninstall(uctx, t); err != nil {
 			t.finish(err)
 			_ = m.markEngineState(kind, EngineFailed, "")
 			return

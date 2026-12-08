@@ -94,6 +94,16 @@ func main() {
 	// Host 同站，非浏览器客户端（APP/curl）不带这些头直接放行。
 	r.Use(authSvc.SameOriginGuard())
 
+	// SEC-08：统一 body 容量预算——普通 JSON/认证端点按 64MiB 上限（防慢 body/
+	// 超大 body 资源耗尽）；分片上传路径豁免（其自身已有 64MiB 单片限制与逐片
+	// 校验），WebSocket 升级为 GET 无 body 不受影响。
+	r.Use(func(c *gin.Context) {
+		if c.Request.Body != nil && c.Request.URL.Path != "/api/files/upload-chunk" {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<20)
+		}
+		c.Next()
+	})
+
 	// 安全入口
 	r.GET("/s/:code", authSvc.HandleEntrance)
 
@@ -300,8 +310,10 @@ func main() {
 			return
 		}
 		if !authSvc.SpaAllowed(c) {
-			// 无入口 Cookie 的页面请求：302 引导到安全入口（写 Cookie 后回首页）。
-			c.Redirect(http.StatusFound, "/s/"+cfg.Server.Entrance)
+			// SEC-11：无入口 Cookie 的页面请求返回通用 404——302 到 /s/<入口> 会把
+			// 隐藏入口直接写进 Location 头，违背「未知入口隐藏面板」的设计语义；
+			// 已知入口的用户经入口链接正常进入（HandleEntrance 写 Cookie 后回首页）。
+			c.String(http.StatusNotFound, "404 page not found")
 			return
 		}
 		// 真实静态资源（/assets/*、favicon 等）由 embed 文件系统输出（assets 带长缓存头）

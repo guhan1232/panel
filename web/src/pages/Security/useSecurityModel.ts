@@ -128,6 +128,8 @@ export function useSecurityModel() {
   const [scanning, setScanning] = useState(false)
   const [scanStep, setScanStep] = useState('')
   const pollTimer = useRef<number | null>(null)
+  const scanGen = useRef(0) // WEB-20：扫描流程代次——卸载/重启流程后迟到响应不再新建 timer
+  const mounted = useRef(true)
   const stopPoll = () => {
     if (pollTimer.current) { window.clearInterval(pollTimer.current); pollTimer.current = null }
   }
@@ -194,8 +196,11 @@ export function useSecurityModel() {
   }
 
   async function loadSummary() {
+
     try {
       const d: any = await api.get('/vulnscan/summary')
+      // WEB-20：卸载后返回不再写状态或新建 timer（此前 stopPoll 已跑过，新 timer 泄漏）
+      if (!mounted.current) return
       setScan(d.scan || null)
       setAiReady(!!d.ai_ready)
       setLoaded(true)
@@ -205,7 +210,7 @@ export function useSecurityModel() {
         pollTimer.current = window.setInterval(() => void pollStatus(), 2000)
       }
     } catch {
-      setLoaded(true)
+      if (mounted.current) setLoaded(true)
     }
   }
 
@@ -216,11 +221,14 @@ export function useSecurityModel() {
   }
 
   const runScan = async () => {
+
     try {
       await api.post('/vulnscan/run')
     } catch {
       return
     }
+    // WEB-20：卸载后返回不再新建 timer（新 timer 无 cleanup 会泄漏轮询）
+    if (!mounted.current) return
     setScanning(true)
     setScanStep('排队中')
     if (!pollTimer.current) pollTimer.current = window.setInterval(() => void pollStatus(), 2000)
@@ -357,6 +365,7 @@ export function useSecurityModel() {
     try {
       await api.post('/vulnscan/fix', components.length ? { components } : {})
     } catch { return }
+    if (!mounted.current) return // WEB-20：卸载后返回不再新建 fix timer
     setFixOpen(true)
     setFixJob({ running: true, step: '', lines: [], summary: '', total: components.length || fixableCount, upgraded: 0, no_fix: 0, failed: 0, finished: false })
     stopFixPoll()
@@ -369,12 +378,20 @@ export function useSecurityModel() {
   }
 
   useEffect(() => {
+    mounted.current = true
     const timer = window.setTimeout(() => {
       loadAll()
       void pollStatus(true)
       if (auth.role === 'admin') void loadCfg()
     }, 0)
-    return () => { window.clearTimeout(timer); stopPoll(); stopFixPoll() }
+    return () => {
+      // WEB-20：卸载递增代次——迟到响应不再新建 timer/轮询（ref 比对在卸载后的
+      // 迟到回调里进行，cleanup 递增正是其生效机制，exhaustive-deps 属误报）
+      mounted.current = false
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      scanGen.current++
+      window.clearTimeout(timer); stopPoll(); stopFixPoll()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

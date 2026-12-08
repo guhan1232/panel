@@ -86,6 +86,11 @@ type conn struct {
 	mu sync.Mutex
 }
 
+// execCancels 运行中脚本执行任务的取消函数注册表（execID → cancel）。
+// RUN-11 取消协议：面板下发 exec_cancel 时终止对应远端脚本进程——
+// 取消成功必须表示副作用停止，不靠面板侧放弃等待来伪造。
+var execCancels sync.Map
+
 func (c *conn) send(v any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -199,6 +204,13 @@ func run(server, token, nodeName, hostname, caPin string, quit <-chan os.Signal)
 		switch in.Type {
 		case "exec":
 			go handleExec(c, in)
+		case "exec_cancel":
+			// RUN-11 取消协议：终止对应执行任务的脚本进程（不存在时忽略——
+			// 可能已完成，面板侧对账会收到正常结束的结果）。
+			if fn, ok := execCancels.Load(in.ID); ok {
+				fn.(context.CancelFunc)()
+				slog.Info("已取消远端脚本执行", "id", in.ID)
+			}
 		case "file":
 			go handleFile(c, in)
 		case "term_open":
@@ -269,6 +281,11 @@ func handleExec(c *conn, in msgIn) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// RUN-11：注册取消函数，面板可经 exec_cancel 终止本脚本进程。
+	if in.ID != "" {
+		execCancels.Store(in.ID, cancel)
+		defer execCancels.Delete(in.ID)
+	}
 	output, exit, err := execx.RunShellContext(ctx, "agent:"+in.ID, in.Script)
 	res := msgOut{Type: "exec_result", ID: in.ID, Output: output, Exit: exit}
 	if err != nil {

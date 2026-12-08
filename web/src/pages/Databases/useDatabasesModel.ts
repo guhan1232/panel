@@ -31,6 +31,7 @@ export function useDatabasesModel() {
   const [dbStatus, setDBStatus] = useState<{ mysql?: { installed?: boolean }; pg?: { installed?: boolean } }>({})
   const [mysqlMissing, setMySQLMissing] = useState(false)
   const [pgMissing, setPGMissing] = useState(false)
+  const [probeError, setProbeError] = useState('') // WEB-21：探测失败区别于未安装
   const [installingDb, setInstallingDb] = useState<string | false>(false)
   const [dataLoading, setDataLoading] = useState(false)
 
@@ -82,21 +83,41 @@ export function useDatabasesModel() {
       if (selected === 'mysql') {
         if (!statusNow.mysql?.installed) { setMySQLMissing(true); return }
         setMySQLMissing(false)
-        const databases = await api.get('/dbmgr/mysql/databases') as Array<{ name: string }> & { installed?: boolean }
-        if (databases && typeof databases === 'object' && databases.installed === false) { setMySQLMissing(true); return }
-        setMySQLData({ dbs: databases, users: [] })
-        const users = await api.get('/dbmgr/mysql/users') as MySQLUser[]
-        setMySQLData((current) => ({ ...current, users }))
+        try {
+          const databases = await api.get('/dbmgr/mysql/databases') as Array<{ name: string }> & { installed?: boolean }
+          if (databases && typeof databases === 'object' && databases.installed === false) { setMySQLMissing(true); return }
+          setMySQLData({ dbs: databases, users: [] })
+          const users = await api.get('/dbmgr/mysql/users') as MySQLUser[]
+          setMySQLData((current) => ({ ...current, users }))
+          setProbeError('')
+        } catch (error) {
+          // WEB-21：网络/权限失败区别于未安装——保留连接配置与重试，不诱导重装
+          setProbeError((error as Error).message || '数据库查询失败')
+        }
       } else {
         if (!statusNow.pg?.installed) { setPGMissing(true); return }
         setPGMissing(false)
-        const databases = await api.get('/dbmgr/pg/databases') as string[] & { installed?: boolean }
-        if (databases && typeof databases === 'object' && databases.installed === false) { setPGMissing(true); return }
-        setPGData({ dbs: databases, users: [] })
-        const users = await api.get('/dbmgr/pg/users') as string[]
-        setPGData((current) => ({ ...current, users }))
+        try {
+          const databases = await api.get('/dbmgr/pg/databases') as string[] & { installed?: boolean }
+          if (databases && typeof databases === 'object' && databases.installed === false) { setPGMissing(true); return }
+          setPGData({ dbs: databases, users: [] })
+          const users = await api.get('/dbmgr/pg/users') as string[]
+          setPGData((current) => ({ ...current, users }))
+          setProbeError('')
+        } catch (error) {
+          setProbeError((error as Error).message || '数据库查询失败')
+        }
       }
     } finally { setDataLoading(false) }
+  }
+
+  // WEB-21：故障/未运行时保留连接配置与重新探测入口——错误端口、403、网络失败
+  // 均可在不重装情况下恢复管理（不诱导以重装解决网络问题）。
+  const openConfig = () => {
+    setMySQLMissing(false)
+    setPGMissing(false)
+    setProbeError('')
+    void loadStatus().then(() => { void loadData() })
   }
   const loadStatus = async () => {
     // 返回本次结果供同链后续调用使用（闭包里的 dbStatus 是旧的）
@@ -211,7 +232,7 @@ export function useDatabasesModel() {
       : { tone: 'neutral' as const, label: `${backupFiles.length} 个备份文件` }
 
   return {
-    engine, changeEngine, mysql, setMySQL, pg, setPG, mysqlData, pgData, dataLoading, svc, mysqlMissing, pgMissing, installingDb,
+    engine, changeEngine, mysql, setMySQL, pg, setPG, mysqlData, pgData, dataLoading, svc, mysqlMissing, pgMissing, probeError, openConfig, installingDb,
     backupDb, setBackupDb, backupFiles, backupRunning, bkLoading, runBackup, loadBackups, downloadBackup, deleteBackup,
     saveCfg, testConn, loadData, installDb, uninstallDb, createDb, dropDb, createUser, dropUser, grant
   }

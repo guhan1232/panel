@@ -82,7 +82,9 @@ type runHandle struct {
 }
 
 // NodeExecFunc 远程节点执行函数（node.ExecOnNode），可为 nil。
-type NodeExecFunc func(nodeID uint, script string, timeoutSec int) (string, int, error)
+// RUN-11：ctx 取消时尽力终止远端脚本并对账（详见 ExecOnNode 取消协议），
+// 停止结果如实反映远端状态，不伪造已停止。
+type NodeExecFunc func(ctx context.Context, nodeID uint, script string, timeoutSec int) (string, int, error)
 
 type Module struct {
 	db       *gorm.DB
@@ -273,7 +275,9 @@ func (m *Module) execute(ctx context.Context, t *Task) (exit int, err error, out
 				if timeout <= 0 {
 					timeout = 300
 				}
-				output, exit, err = m.nodeExec(t.NodeID, t.Command, timeout)
+				// RUN-11：ctx 传入节点执行——停止时终止远端脚本并对账，
+				// 远端未确认停止会如实体现在输出，不再等满超时伪造 stopped。
+				output, exit, err = m.nodeExec(ctx, t.NodeID, t.Command, timeout)
 			}
 		} else {
 			output, exit, err = execx.RunShellContext(ctx, fmt.Sprintf("task:%d", t.ID), t.Command)

@@ -746,9 +746,9 @@ type chunkMeta struct {
 
 // 分片长度必须可验证；可选 sha256 查询参数用于与客户端摘要核对。
 // 服务端始终保存长度/摘要清单，合并时再次逐片核对，兼容旧客户端。
+// DATA-07：分片接收不再占全局锁——每会话独立目录（chunks/<uploadID>）且分片
+// 文件互不冲突，慢上传与正常上传可并行；全局锁仅用于目录枚举快照与会话互斥。
 func (m *Module) uploadChunk(c *gin.Context) {
-	m.uploadMu.Lock()
-	defer m.uploadMu.Unlock()
 	uploadID := c.Query("upload_id")
 	idx, idxErr := strconv.Atoi(c.Query("index"))
 	if !uploadIDRe.MatchString(uploadID) || idxErr != nil || idx < 0 || idx >= 4096 || c.Query("path") == "" {
@@ -830,8 +830,6 @@ func validDigest(s string) bool {
 // 先校验全部分片齐全，再合并到同目录临时文件，成功后 rename 覆盖目标——
 // 分片缺失时不触碰目标文件（旧实现先 os.Create 会把目标截断为 0）。
 func (m *Module) uploadFinish(c *gin.Context) {
-	m.uploadMu.Lock()
-	defer m.uploadMu.Unlock()
 	var req struct {
 		Path     string `json:"path" binding:"required"`
 		UploadID string `json:"upload_id" binding:"required"`
@@ -843,6 +841,12 @@ func (m *Module) uploadFinish(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
+	// DATA-07：会话级互斥——同 uploadID 的合并/清理互斥，不同会话互不阻塞；
+	// 合并是慢操作（大文件逐片校验拷贝），不再占用全局锁阻塞其他上传。
+	sessLock, _ := uploadSessions.LoadOrStore(req.UploadID, &sync.Mutex{})
+	sess := sessLock.(*sync.Mutex)
+	sess.Lock()
+	defer sess.Unlock()
 	if req.Total < 1 || req.Total > 4096 {
 		core.Err(c, 400, "分片数量非法")
 		return
@@ -908,11 +912,13 @@ func (m *Module) uploadFinish(c *gin.Context) {
 }
 
 // CleanExpiredChunks 清理超过 24 小时未完成的分片目录（启动与每日定时调用）。
+// DATA-07：目录枚举加锁取快照，删除在锁外按 ModTime 逐目录执行（24h 窗口 +
+// ModTime 保护活跃会话），不再全程占用全局锁阻塞上传。
 func (m *Module) CleanExpiredChunks() {
 	m.uploadMu.Lock()
-	defer m.uploadMu.Unlock()
 	dir := filepath.Join(m.dataDir, "chunks")
 	entries, err := os.ReadDir(dir)
+	m.uploadMu.Unlock()
 	if err != nil {
 		return
 	}
@@ -930,3 +936,6 @@ func (m *Module) CleanExpiredChunks() {
 
 // uploadIDRe 分片上传会话 ID 白名单。
 var uploadIDRe = regexp.MustCompile(`^[a-f0-9]{32}$`)
+// uploadSessions 会话级互斥（DATA-07）：finish/清理按 uploadID 协调，
+// 全局锁只保护目录枚举快照，慢上传与合并不再互相阻塞。
+var uploadSessions sync.Map

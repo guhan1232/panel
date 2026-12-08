@@ -209,11 +209,29 @@ func incusMetaMap(r *incusResp) (map[string]any, error) {
 }
 
 // incusWait 等待异步操作完成（operation uuid；循环 wait，便于任务进度推进）。
+// RUN-11 取消协议与对账：
+//   - 任务请求取消时向 daemon 发送 DELETE 取消该 operation，并继续等待
+//     终态（对账）——停止等待不等于 daemon 停止操作，观察到 cancelled
+//     终态才算确认停止（返回 ErrTaskCanceled）；
+//   - 通信失败指数退避重试（1s 起、上限 15s），总期限 10 分钟，超时/中断
+//     如实报告「状态未知，操作可能仍在远端执行」；
+//   - 取消对账通道不随任务 ctx 中断（用户取消恰恰需要它确认远端已停）。
 func incusWait(ctx context.Context, t *Task, operation string, step string, base, span int) error {
 	// operation 形如 "/1.0/operations/<uuid>"
+	const total = 10 * time.Minute
+	deadline := time.Now().Add(total)
+	dctx, dcancel := context.WithDeadline(context.Background(), deadline)
+	defer dcancel()
+	backoff := time.Second
+	sentCancel := false
 	for {
-		resp, err := incusDo(ctx, http.MethodGet, operation+"/wait?timeout=15", nil)
+		reqCtx := ctx
+		if t != nil && t.cancelRequested() {
+			reqCtx = dctx // 取消对账模式：不随任务 ctx 中断
+		}
+		resp, err := incusDo(reqCtx, http.MethodGet, operation+"/wait?timeout=15", nil)
 		if err == nil {
+			backoff = time.Second
 			meta, _ := incusMetaMap(resp)
 			status, _ := meta["status"].(string)
 			switch strings.ToLower(status) {
@@ -221,27 +239,54 @@ func incusWait(ctx context.Context, t *Task, operation string, step string, base
 				return nil
 			case "failure":
 				return fmt.Errorf("Incus 操作失败: %v", meta["err"])
+			case "cancelled":
+				return ErrTaskCanceled
 			case "running":
-				if pct := base + span/2; t != nil {
-					t.setStep(step, pct)
+				if t != nil && t.cancelRequested() && !sentCancel {
+					if _, cerr := incusDo(dctx, http.MethodDelete, operation, nil); cerr != nil {
+						t.logf("请求取消 Incus 操作失败（将随重试再次尝试）: %v", cerr)
+					} else {
+						sentCancel = true
+						t.logf("已请求 Incus 取消操作，等待对账终态")
+					}
+				}
+				if t != nil {
+					t.setStep(step, base+span/2)
 				}
 				continue
 			default:
-				// cancelled 或未知状态：按等待中断处理
-				if t != nil && t.canceled() {
-					return fmt.Errorf("已取消")
-				}
 				return fmt.Errorf("Incus 操作状态异常: %s", status)
 			}
 		}
-		// wait 超时（无返回）：检查任务取消后继续等
-		if t != nil && t.canceled() {
-			return fmt.Errorf("已取消")
+		// 请求失败（断连/超时）：取消模式下重试取消请求；普通模式按退避重试。
+		if t != nil && t.cancelRequested() {
+			if !sentCancel {
+				if _, cerr := incusDo(dctx, http.MethodDelete, operation, nil); cerr != nil {
+					t.logf("请求取消 Incus 操作失败（将重试）: %v", cerr)
+				} else {
+					sentCancel = true
+					t.logf("已请求 Incus 取消操作，等待对账终态")
+				}
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("取消对账超时（Incus 操作状态未知，可能仍在远端执行: %s）", operation)
+			}
+			time.Sleep(backoff)
+			if backoff < 15*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("等待 Incus 操作超时（状态未知，可能仍在远端执行: %s）", operation)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		default:
+			return fmt.Errorf("等待被中断（Incus 操作状态未知，可能仍在远端执行）: %w", ctx.Err())
+		case <-time.After(backoff):
+			if backoff < 15*time.Second {
+				backoff *= 2
+			}
 		}
 	}
 }

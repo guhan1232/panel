@@ -1,6 +1,7 @@
 package cron
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -217,7 +218,7 @@ func TestTaskTimeoutStillApplies(t *testing.T) {
 func TestRunLogFailureDoesNotExecute(t *testing.T) {
 	m := testModule(t)
 	calls := 0
-	m.nodeExec = func(uint, string, int) (string, int, error) { calls++; return "", 0, nil }
+	m.nodeExec = func(context.Context, uint, string, int) (string, int, error) { calls++; return "", 0, nil }
 	task := Task{Name: "log-failure", Type: "shell", NodeID: 1}
 	if err := m.db.Create(&task).Error; err != nil { t.Fatal(err) }
 	const callback = "test:fail-log"

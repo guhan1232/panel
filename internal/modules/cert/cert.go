@@ -11,8 +11,10 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -61,7 +64,9 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/execx"
 	"cnb.cool/hanyuxin/panel/internal/modules/cdn"
 	dnsm "cnb.cool/hanyuxin/panel/internal/modules/dns"
+	"cnb.cool/hanyuxin/panel/internal/nginxcoord"
 	"cnb.cool/hanyuxin/panel/internal/notify"
+	"cnb.cool/hanyuxin/panel/internal/selfcert"
 )
 
 var domainRe = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
@@ -82,6 +87,9 @@ type certMeta struct {
 	DNSAPIKey    string             `json:"dns_api_key,omitempty"`
 	DNSAPISecret string             `json:"dns_api_secret,omitempty"`
 	DNSFields    map[string]string  `json:"dns_fields,omitempty"`
+	// DnsAccountID「域名解析」模块账户引用（CLOUD-08）：非 0 时续期运行时取
+	// 当前凭据（账户轮换后继续续期）；存量证书（仅快照）回退旧字段不中断。
+	DnsAccountID uint               `json:"dns_account_id,omitempty"`
 	// PanelTLS 该证书是面板 HTTPS 当前使用的证书（系统设置页签发）：自动续期成功后
 	// 经 panelHook 回写面板证书文件，TLS 握手按 mtime 动态加载，无需重启即生效。
 	PanelTLS bool      `json:"panel_tls,omitempty"`
@@ -107,6 +115,10 @@ type Module struct {
 	// panelHook 面板 HTTPS 证书续期成功后的回写回调（cmd/server 装配时注入 setting 模块），
 	// 把续期出的新证书写到面板证书路径；面板 TLS 握手按 mtime 动态加载，免重启生效。
 	panelHook func(certPEM, keyPEM []byte)
+	// CLOUD-07：按域的发布互斥（同域签发/续期/导入串行，避免交错写
+	// 同一目录留下失配的证书/元数据代次）。
+	certMu    sync.Mutex
+	certLocks map[string]*sync.Mutex
 }
 
 func New(db *gorm.DB, dataDir string) *Module {
@@ -211,32 +223,75 @@ func absPath(p string) string {
 	return p
 }
 
+// saveCert 发布一张证书（CLOUD-07 一致性边界）：
+//   - 按域串行——同域并发签发/续期不会交错写同一目录；
+//   - 元数据先原子落盘（tmp+rename）：失败立即中止，磁盘保留完整旧代；
+//     meta 描述的是同域签发来源与 DNS 账户引用（CLOUD-08），即使随后的
+//     证书对发布失败回滚，账户引用对新旧证书同样有效；
+//   - 证书/私钥复用 SEC-10 的成对发布（selfcert.WriteCertPair）：先内存
+//     配对校验，发布失败回滚，不留下 cert/key 失配的一代。
 func (m *Module) saveCert(domain string, certPEM, keyPEM []byte, meta certMeta) (string, error) {
+	unlock := m.lockDomain(domain)
+	defer unlock()
 	dir := filepath.Join(m.certsDir(), domain)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	meta.IssuedAt = time.Now()
-	if metaJSON, err := json.Marshal(meta); err == nil {
-		_ = os.WriteFile(filepath.Join(dir, "meta.json"), metaJSON, 0o600)
+	metaJSON, err := json.Marshal(meta)
+	if err != nil {
+		return "", err
+	}
+	metaPath := filepath.Join(dir, "meta.json")
+	if err := writeMetaAtomic(metaPath, metaJSON); err != nil {
+		return "", fmt.Errorf("写入证书元数据失败: %w", err)
 	}
 	certPath := filepath.Join(dir, "fullchain.pem")
 	keyPath := filepath.Join(dir, "privkey.pem")
-	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+	if err := selfcert.WriteCertPair(certPath, keyPath, certPEM, keyPEM); err != nil {
 		return "", err
 	}
 	m.afterCertChain(dir)
 	return dir, nil
 }
 
+// writeMetaAtomic 元数据原子写入：先写临时文件再 rename，中途失败不会
+// 留下半截 meta.json（旧内容完整保留），rename 失败清理 tmp 不留残料。
+func writeMetaAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// lockDomain 获取按域的发布互斥（同域签发/续期/导入串行，异域互不阻塞）。
+func (m *Module) lockDomain(domain string) func() {
+	m.certMu.Lock()
+	if m.certLocks == nil {
+		m.certLocks = map[string]*sync.Mutex{}
+	}
+	l := m.certLocks[domain]
+	if l == nil {
+		l = &sync.Mutex{}
+		m.certLocks[domain] = l
+	}
+	m.certMu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
 // afterCertChain 证书落盘后的链路同步（尽力而为，失败仅记日志不阻断）：
-// ① nginx reload——站点内存中的旧证书立即换新（此前续期只换文件不重载，站点会一直用旧证书到过期）；
+// ① nginx reload——经 nginxcoord 统一协调边界（CLOUD-07）：与站点编辑/
+//    日志格式升级全局串行，不再撞上候选配置校验窗口；nginx -t 校验失败
+//    不 reload，运行中的旧配置继续服务；
 // ② 引用该证书的站点若已接入恒枢云 CDN，自动把新证书推送绑定到边缘。
 func (m *Module) afterCertChain(certDir string) {
-	if _, _, err := execx.Run("cert-chain", 30*time.Second, "nginx", "-s", "reload"); err != nil {
+	if _, err := nginxcoord.Reload(); err != nil {
 		slog.Warn("证书更新后 nginx reload 未成功（nginx 未运行属正常，启动后配置即生效）", "err", err)
 	}
 	fp := filepath.Join(certDir, "fullchain.pem")
@@ -265,6 +320,9 @@ type dnsCfg struct {
 	APIKey    string            `json:"api_key"`  // 旧字段（兼容），并入 Fields
 	APISecret string            `json:"api_secret"`
 	Fields    map[string]string `json:"fields"`   // 各服务商凭据（key 见 DNS_PROVIDERS 元数据）
+	// AccountID「域名解析」模块账户引用（CLOUD-08）：非 0 时 meta 记录引用而非
+	// 仅快照——续期运行时取当前凭据，账户轮换后继续可用，不依赖长期明文副本。
+	AccountID uint `json:"account_id,omitempty"`
 }
 
 // fieldsMap 合并旧字段与新 Fields（旧字段优先级低）。
@@ -472,7 +530,13 @@ func dnsProvider(cfg *dnsCfg) (challenge.Provider, func(), error) {
 	vals := cfg.fieldsMap()
 
 	dnsEnvMu.Lock()
-	sets := map[string]string{}
+	// SEC-13：sets 改为「键 → 原值/原先是否存在」——cleanup 恢复原状
+	//（此前无条件 Unsetenv 会抹掉管理员预先设置的同名环境变量）。
+	sets := map[string]struct {
+		value   string
+		existed bool
+		prev    string
+	}{}
 	var missing []string
 	for _, f := range spec.Fields {
 		v := strings.TrimSpace(vals[f.Key])
@@ -481,19 +545,26 @@ func dnsProvider(cfg *dnsCfg) (challenge.Provider, func(), error) {
 			continue
 		}
 		if v != "" && f.Env != "" {
-			sets[f.Env] = v
+			prev, existed := os.LookupEnv(f.Env)
+			sets[f.Env] = struct {
+				value   string
+				existed bool
+				prev    string
+			}{v, existed, prev}
+			os.Setenv(f.Env, v)
 		}
 	}
 	if len(missing) > 0 {
 		dnsEnvMu.Unlock()
 		return nil, nil, fmt.Errorf("%s 需填写: %s", spec.Name, strings.Join(missing, "、"))
 	}
-	for k, v := range sets {
-		os.Setenv(k, v)
-	}
 	cleanup := func() {
-		for k := range sets {
-			os.Unsetenv(k)
+		for k, rec := range sets {
+			if rec.existed {
+				os.Setenv(k, rec.prev) // 恢复管理员预先设置的原值
+			} else {
+				os.Unsetenv(k)
+			}
 		}
 		dnsEnvMu.Unlock()
 	}
@@ -508,21 +579,50 @@ func dnsProvider(cfg *dnsCfg) (challenge.Provider, func(), error) {
 // buildDNSProvider 各服务商构造（默认读 env；特例走显式构造）。
 func buildDNSProvider(id string, cfg *dnsCfg, vals map[string]string) (challenge.Provider, error) {
 	switch id {
+	case "alidns":
+		// SEC-13：显式配置构造，凭据不进进程环境（高频 provider 逐个迁移）。
+		cfgA := alidns.NewDefaultConfig()
+		cfgA.APIKey = vals["api_key"]
+		cfgA.SecretKey = vals["api_secret"]
+		return alidns.NewDNSProviderConfig(cfgA)
+	case "tencentcloud":
+		cfgT := tencentcloud.NewDefaultConfig()
+		cfgT.SecretID = vals["secret_id"]
+		cfgT.SecretKey = vals["secret_key"]
+		return tencentcloud.NewDNSProviderConfig(cfgT)
+	case "huaweicloud":
+		cfgH := huaweicloud.NewDefaultConfig()
+		cfgH.AccessKeyID = vals["access_key"]
+		cfgH.SecretAccessKey = vals["secret_key"]
+		cfgH.Region = vals["region"]
+		return huaweicloud.NewDNSProviderConfig(cfgH)
+	case "cloudflare":
+		cfgC := cloudflare.NewDefaultConfig()
+		cfgC.AuthToken = vals["api_token"]
+		return cloudflare.NewDNSProviderConfig(cfgC)
+	case "route53":
+		cfgR := route53.NewDefaultConfig()
+		cfgR.AccessKeyID = vals["access_key"]
+		cfgR.SecretAccessKey = vals["secret_key"]
+		cfgR.Region = vals["region"]
+		return route53.NewDNSProviderConfig(cfgR)
 	case "gcloud":
 		if sa := strings.TrimSpace(vals["sa_json"]); sa != "" {
 			return gcloud.NewDNSProviderServiceAccountKey([]byte(sa))
 		}
 		return gcloud.NewDNSProvider()
 	case "dnspod":
-		// lego dnspod env 为完整 token："id,token"
-		if idTok := vals["api_key"] + "," + vals["api_secret"]; vals["api_key"] != "" && vals["api_secret"] != "" {
-			os.Setenv("DNSPOD_API_TOKEN", idTok)
-			os.Unsetenv("DNSPOD_ID")
-			os.Unsetenv("DNSPOD_TOKEN")
+		// CLOUD-19：lego v4.35.2 dnspod 读 DNSPOD_API_KEY（第一方注释写的
+		// DNSPOD_API_TOKEN 是错的），且环境变量是进程级全局——并发签发互相
+		// 覆盖、业务子进程继承秘密（SEC-13 边界）。改用显式配置构造：
+		// 身份完全来自本次表单，不依赖也不污染进程环境。
+		if vals["api_key"] == "" || vals["api_secret"] == "" {
+			return nil, fmt.Errorf("DNSPod 需要 API Token ID 与 API Token")
 		}
-		return dnspod.NewDNSProvider()
-	case "route53":
-		return route53.NewDNSProvider()
+		cfg := dnspod.NewDefaultConfig()
+		cfg.LoginToken = strings.TrimSpace(vals["api_key"]) + "," + strings.TrimSpace(vals["api_secret"])
+		return dnspod.NewDNSProviderConfig(cfg)
+
 	case "gandiv5":
 		// 新版 lego 用 PAT env；同时兼容旧 API_KEY
 		if tok := vals["api_token"]; tok != "" {
@@ -730,22 +830,37 @@ func (u *acmeUser) GetEmail() string                        { return u.email }
 func (u *acmeUser) GetRegistration() *registration.Resource { return u.reg }
 func (u *acmeUser) GetPrivateKey() crypto.PrivateKey        { return u.key }
 
-// accountFiles 每 CA 独立 ACME 账户文件（letsencrypt 沿用旧文件名，存量账户无缝续用）。
-func accountFiles(ca string) (string, string) {
-	if ca == "" || ca == "letsencrypt" {
+// accountFiles 按实际 CA 目录分区账户文件（CLOUD-15）：staging/生产/不同目录
+// 各自独立，不能把一个目录的账户 URI 复用到另一目录。letsencrypt 生产沿用旧
+// 文件名（存量账户无缝续用）；letsencrypt staging 与其他所有目录按目录 URL
+// 哈希命名。
+func accountFiles(dirURL string) (string, string) {
+	if dirURL == "https://acme-v02.api.letsencrypt.org/directory" {
 		return "account.key", "account.json"
 	}
-	return "account_" + ca + ".key", "account_" + ca + ".json"
+	sum := sha256.Sum256([]byte(dirURL))
+	tag := hex.EncodeToString(sum[:6])
+	return "account_" + tag + ".key", "account_" + tag + ".json"
 }
 
-func (m *Module) ensureAccount(ca, email, kid, hmac string) (*acmeUser, error) {
+// acmeMu 账户加载/注册/保存全程串行（CLOUD-16：并发首次创建会分叉账户身份，
+// 仅在写 json 时加锁不能恢复已分叉的身份；锁不含后续证书签发，不影响签发并发）。
+var acmeMu sync.Mutex
+
+func (m *Module) ensureAccount(dirURL, email, kid, hmac string) (*acmeUser, error) {
 	if err := os.MkdirAll(m.acmeDir(), 0o700); err != nil {
 		return nil, err
 	}
-	keyName, regName := accountFiles(ca)
+	keyName, regName := accountFiles(dirURL)
 	keyPath := filepath.Join(m.acmeDir(), keyName)
 	var key *ecdsa.PrivateKey
-	if data, err := os.ReadFile(keyPath); err == nil {
+	data, err := os.ReadFile(keyPath)
+	if err != nil && !os.IsNotExist(err) {
+		// CLOUD-16 故障入口一：读取错误（权限/IO/临时失败）不当作不存在——
+		// 生成并覆盖新密钥会造成「新 key＋旧账户 URI」的失配组合。
+		return nil, fmt.Errorf("读取 ACME 账户密钥失败（%v）——为避免覆盖既有账户已中止，请人工检查 %s", err, keyPath)
+	}
+	if err == nil {
 		block, _ := pem.Decode(data)
 		if block == nil {
 			return nil, fmt.Errorf("ACME 账户密钥损坏")
@@ -771,18 +886,30 @@ func (m *Module) ensureAccount(ca, email, kid, hmac string) (*acmeUser, error) {
 	u := &acmeUser{email: email, key: key}
 	if raw, err := os.ReadFile(filepath.Join(m.acmeDir(), regName)); err == nil {
 		var reg registration.Resource
-		if json.Unmarshal(raw, &reg) == nil {
+		// CLOUD-16 故障入口三：解析成功但 URI 为空（如 {} 残片）不算有效注册
+		// 资源——走注册/恢复分支重新取得身份。
+		if json.Unmarshal(raw, &reg) == nil && reg.URI != "" {
 			u.reg = &reg
 		}
 	}
 	return u, nil
 }
 
-func (m *Module) saveAccount(ca string, u *acmeUser) {
-	_, regName := accountFiles(ca)
-	if raw, err := json.Marshal(u.reg); err == nil {
-		_ = os.WriteFile(filepath.Join(m.acmeDir(), regName), raw, 0o600)
+func (m *Module) saveAccount(dirURL string, u *acmeUser) error {
+	_, regName := accountFiles(dirURL)
+	if u.reg == nil || u.reg.URI == "" {
+		// CLOUD-16 故障入口三：注册资源缺失/无效不写文件（调用方继续签发前必须拿到有效身份）
+		return fmt.Errorf("注册资源为空，拒绝写入账户文件（%s）", regName)
 	}
+	raw, err := json.Marshal(u.reg)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(m.acmeDir(), regName), raw, 0o600); err != nil {
+		// CLOUD-16：写入失败必须传播——此前静默忽略，调用方以为已持久化
+		return fmt.Errorf("保存 ACME 账户注册资源失败: %w", err)
+	}
+	return nil
 }
 
 // IssuePublicCert 面板 HTTPS 用：HTTP-01 给域名或 IP 签发公共免费 CA 证书（Let's Encrypt），
@@ -790,7 +917,31 @@ func (m *Module) saveAccount(ca string, u *acmeUser) {
 // 独立于「SSL 证书」页的常规签发（那边支持多 CA/DNS-01/泛域名/测试环境）。
 // IP 证书走 LE shortlived profile（约 6 天有效期），面板自动续期。
 func (m *Module) IssuePublicCert(domain, email string) (string, error) {
+	// CLOUD-18：面板签发入口写权威绑定记录（单一事实来源）——此后仅该域名的
+	// 续期可以回写面板，历史托管标记的迟到续期被核验拒绝。
+	if err := os.MkdirAll(m.acmeDir(), 0o700); err == nil {
+		core.SetSetting(m.db, core.KPanelTLSBinding, domain)
+	}
 	return m.issueDomains("letsencrypt", []string{domain}, email, false, nil, "", "", "http01", true)
+}
+
+// certIntents 同域签发意图版本（CLOUD-17）：发布前核验发起请求仍是当前意图——
+// HTTP 等待超时重试后，旧执行者的迟到结果不再覆盖同域目录。
+var certIntents sync.Map // domain → 最新意图序号
+var certIntentSeq atomic.Uint64
+
+func takeCertIntent(domain string) uint64 {
+	n := certIntentSeq.Add(1)
+	certIntents.Store(domain, n)
+	return n
+}
+
+func currentCertIntent(domain string) uint64 {
+	v, _ := certIntents.Load(domain)
+	if v == nil {
+		return 0
+	}
+	return v.(uint64)
 }
 
 // nginxMu 串行化 HTTP-01 签发期间的 nginx 让位（stop→签发→start），避免并发续期交错启停。
@@ -823,6 +974,10 @@ func yieldNginx80(tag string) func() {
 // IP 证书：仅 Let's Encrypt，强制 shortlived profile（短有效期 ~6 天），不支持 DNS 验证。
 // panelTLS：面板 HTTPS 用证书（自动续期后回写面板证书文件）。
 func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac, challenge string, panelTLS bool) (string, error) {
+	// CLOUD-17：登记本次签发意图——同域并发/超时重试后，旧执行者发布前核验失败
+	// 即放弃发布，迟到结果不再覆盖同域目录。
+	primary := domains[0]
+	intent := takeCertIntent(primary)
 	spec := FindCA(ca)
 	ipCert := hasIPCert(domains)
 	if ipCert {
@@ -847,16 +1002,22 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 			nginxMu.Unlock()
 		}
 	}
-	u, err := m.ensureAccount(spec.ID, email, eabKid, eabHmac)
+	// CLOUD-15：先确定实际生效目录，账户文件按该目录分区——staging/生产/Google
+	// 两套目录各自独立账户，测试账户 URI 不再被复用到生产目录。
+	caDir := spec.Dir
+	if staging && spec.DirStage != "" {
+		caDir = spec.DirStage
+	}
+	// CLOUD-16：账户加载/注册/保存全程串行——并发首次创建会分叉账户身份
+	//（仅在写 json 时加锁不能恢复已分叉的身份）；锁不含后续证书签发。
+	acmeMu.Lock()
+	u, err := m.ensureAccount(caDir, email, eabKid, eabHmac)
 	if err != nil {
+		acmeMu.Unlock()
 		return "", err
 	}
 	cfg := lego.NewConfig(u)
-	dir := spec.Dir
-	if staging && spec.DirStage != "" {
-		dir = spec.DirStage
-	}
-	cfg.CADirURL = dir
+	cfg.CADirURL = caDir
 	cfg.Certificate.KeyType = certcrypto.EC256
 	// LE 的 IP 证书拒绝 CSR 的 CommonName 含 IP（badCSR: "CSR contains IP address in
 	// Common Name"，finalize 阶段才报、挑战已通过）——IP 证书置空 CN（IP 只进 SAN）；
@@ -911,14 +1072,23 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 			}
 		}
 		u.reg = reg
-		m.saveAccount(spec.ID, u)
+		// CLOUD-16：注册资源保存失败必须传播——静默忽略会让调用方以为已持久化
+		if err := m.saveAccount(caDir, u); err != nil {
+			acmeMu.Unlock()
+			return "", err
+		}
 	}
+	acmeMu.Unlock()
 	res, err := client.Certificate.Obtain(certificate.ObtainRequest{Domains: domains, Bundle: true,
 		Profile: profileStr(ipCert)})
 	if err != nil {
 		return "", fmt.Errorf("签发失败: %w", err)
 	}
-	primary := domains[0]
+	// CLOUD-17：发布前意图核验——HTTP 等待已超时重试后，本次迟到结果不发布
+	if currentCertIntent(primary) != intent {
+		slog.Warn("证书签发结果因意图过期不发布（已有更新的签发请求）", "domain", primary, "ca", spec.ID)
+		return "", fmt.Errorf("该域名的签发已被更新的请求取代，本次结果不发布")
+	}
 	meta := certMeta{Domains: domains, Source: "acme", Email: email, Staging: staging,
 		CA: spec.ID, EABKid: eabKid, EABHmac: eabHmac, PanelTLS: panelTLS}
 	if dns != nil && dns.Provider != "" {
@@ -927,6 +1097,7 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 		meta.DNSAPIKey = dns.APIKey
 		meta.DNSAPISecret = dns.APISecret
 		meta.DNSFields = dns.Fields
+		meta.DnsAccountID = dns.AccountID // CLOUD-08：账户引用（续期运行时取当前凭据）
 	} else if challenge == "tlsalpn01" {
 		meta.Challenge = "tlsalpn01"
 	} else {
@@ -938,7 +1109,20 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	}
 	// 面板 HTTPS 证书：续期出的新证书立即回写面板路径（TLS 握手按 mtime 动态加载，免重启）
 	if meta.PanelTLS && m.panelHook != nil {
-		m.panelHook(res.Certificate, res.PrivateKey)
+		// CLOUD-18：权威绑定核验——仅当前面板仍绑定该证书时才回写；历史托管
+		// 标记（切换后残留）的迟到续期不得覆盖当前选择。绑定缺失时惰性迁移。
+		bound := core.GetSetting(m.db, core.KPanelTLSBinding)
+		if bound == "" {
+			if found := m.PanelManagedCert(); found != nil && len(found.Domains) > 0 {
+				core.SetSetting(m.db, core.KPanelTLSBinding, found.Domains[0])
+				bound = found.Domains[0]
+			}
+		}
+		if bound == "" || bound != primary {
+			slog.Warn("证书带面板托管标记但权威绑定已变更，跳过面板回写（CLOUD-18）", "cert", primary, "bound", bound)
+		} else {
+			m.panelHook(res.Certificate, res.PrivateKey)
+		}
 	}
 	slog.Info("证书签发成功", "ca", spec.ID, "domains", strings.Join(domains, ","), "staging", staging)
 	return certDir, nil
@@ -1096,7 +1280,8 @@ func (m *Module) issueAccount(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	dns := &dnsCfg{Provider: legoID, Fields: vals}
+	// CLOUD-08：dnsCfg 携带账户引用（meta 记录 DnsAccountID，续期运行时取当前凭据）
+	dns := &dnsCfg{Provider: legoID, Fields: vals, AccountID: req.DnsAccountID}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
 	defer cancel()
 	done := make(chan struct{})
@@ -1109,7 +1294,7 @@ func (m *Module) issueAccount(c *gin.Context) {
 	select {
 	case <-done:
 	case <-ctx.Done():
-		core.Err(c, 500, "签发超时（DNS 记录生效较慢时可能发生，可稍后重试）")
+			core.Err(c, 500, "签发已受理并转入后台继续执行；完成后可在证书列表查看结果（DNS 记录生效较慢时可能延迟数分钟，请勿重复发起同域签发）")
 		return
 	}
 	if issueErr != nil {
@@ -1120,6 +1305,27 @@ func (m *Module) issueAccount(c *gin.Context) {
 }
 
 // ---- 到期监控与自动续期 ----
+
+// renewDnsCfg 续期凭据解析（CLOUD-08）：优先按 meta.DnsAccountID 引用运行时取
+// 「域名解析」模块当前凭据（账户轮换后继续可用）；引用缺失/读取失败回退签发时
+// 快照（存量证书兼容，续期不中断）。返回 nil 表示非 DNS-01 续期。
+func (m *Module) renewDnsCfg(meta certMeta) *dnsCfg {
+	if meta.DnsAccountID > 0 {
+		dm := dnsm.New(m.db, "")
+		providerID, fields, err := dm.AccountCredentials(meta.DnsAccountID)
+		if err == nil {
+			if legoID, vals, lerr := dnsAccountToLego(providerID, fields); lerr == nil {
+				return &dnsCfg{Provider: legoID, Fields: vals, AccountID: meta.DnsAccountID}
+			}
+		}
+		slog.Warn("续期按账户引用取当前凭据失败，回退签发时快照", "account", meta.DnsAccountID, "err", err)
+	}
+	// 存量证书（仅快照）或引用失效：回退快照字段
+	if meta.DNSProvider == "" {
+		return nil
+	}
+	return &dnsCfg{Provider: meta.DNSProvider, APIKey: meta.DNSAPIKey, APISecret: meta.DNSAPISecret, Fields: meta.DNSFields}
+}
 
 // renewThresholdDays N13：续期阈值随有效期缩放——普通证书剩余 <30 天续期；短有效期
 // 证书（如 IP 证书 ≈6 天）按有效期的 2/3（至少 1 天）触发，避免签完即处于"待续期"状态。
@@ -1148,20 +1354,25 @@ func (m *Module) checkExpiry() {
 			}
 			m.alerted["renew:"+info.Domain] = time.Now()
 			slog.Info("证书即将到期，尝试自动续期", "domain", info.Domain, "days_left", info.DaysLeft)
-			// 续期沿用签发时的 DNS 凭据（若签发时保存于 meta）
+			// 续期凭据（CLOUD-08）：优先按 meta.DnsAccountID 引用运行时取「域名解析」
+			// 模块当前凭据（账户轮换后继续可用，不依赖长期明文快照）；引用缺失或
+			// 读取失败时回退签发时快照（存量证书兼容，续期不中断）。
 			var dns *dnsCfg
-			if meta.DNSProvider != "" {
-				dns = &dnsCfg{Provider: meta.DNSProvider, APIKey: meta.DNSAPIKey, APISecret: meta.DNSAPISecret, Fields: meta.DNSFields}
+			if meta.DNSProvider != "" || meta.DnsAccountID > 0 {
+				dns = m.renewDnsCfg(meta)
 			}
 			if _, err := m.issueDomains(meta.CA, meta.Domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge, meta.PanelTLS); err != nil {
 				slog.Warn("证书自动续期失败", "domain", info.Domain, "err", err)
-				// N13：失败通知同样 24h 去重，避免每轮扫描重复推送
+				// CLOUD-08：失败短退避——续期尝试去重键回拨，30 分钟后可重试
+				//（短暂故障恢复后及时重试；成功续期仍维持 24h 去重防 ACME 速率限制）。
+				m.alerted["renew:"+info.Domain] = time.Now().Add(-24*time.Hour + 30*time.Minute)
+				// N13：失败通知 24h 去重，避免每轮扫描重复推送
 				if last, ok := m.alerted["fail:"+info.Domain]; ok && time.Since(last) < 24*time.Hour {
 					continue
 				}
 				m.alerted["fail:"+info.Domain] = time.Now()
 				notify.Send(m.db, "证书续期失败: "+info.Domain,
-					fmt.Sprintf("域名 %s 证书剩余 %d 天，自动续期失败: %v", info.Domain, info.DaysLeft, err))
+					fmt.Sprintf("域名 %s 证书剩余 %d 天，自动续期失败: %v（30 分钟后自动重试）", info.Domain, info.DaysLeft, err))
 			}
 		case info.DaysLeft < 15 && info.DaysLeft > -15:
 			if last, ok := m.alerted[info.Domain]; ok && time.Since(last) < 7*24*time.Hour {

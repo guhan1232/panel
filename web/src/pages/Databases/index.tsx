@@ -64,6 +64,7 @@ function EnginePanel({ model, selected }: { model: ReturnType<typeof useDatabase
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {isMySQL ? <><Button type="primary" loading={model.installingDb === 'mysql'} onClick={() => void model.installDb('mysql')}>一键安装 MySQL（推荐）</Button><Button loading={model.installingDb === 'mariadb'} onClick={() => void model.installDb('mariadb')}>安装 MariaDB（备选）</Button></> : null}
+        <Button size="sm" onClick={() => void model.openConfig()}>打开连接配置并重新探测</Button>
         <Button type="danger-ghost" loading={model.installingDb === 'uninstall'} onClick={() => void model.uninstallDb(isMySQL ? 'mysql' : 'postgresql')}>卸载 / 清理残留</Button>
       </div>
     </div>

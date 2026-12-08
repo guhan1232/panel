@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -338,22 +339,64 @@ func (m *Module) appBackup(c *gin.Context) {
 	defer os.RemoveAll(root)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Hour)
 	defer cancel()
+	// RUN-04：应用一致性备份——有界停写。在线直接复制目录/卷只是崩溃一致
+	//（数据库跨事务时间点，归档字节正确不保证恢复可用）；备份前停写、完成后
+	// 恢复原运行状态（仅原本运行的服务）。停写失败明确中止（不得把崩溃一致
+	// 结果标记为应用一致成功）。
+	compose := filepath.Join(m.dir(name), "docker-compose.yml")
+	psOut, code, psErr := execx.Run("appstore:data", 60*time.Second, "docker", composeArgs(compose, "ps", "--services", "--filter", "status=running")...)
+	running := fieldsOfLines(psOut)
+	if psErr != nil && code != 0 {
+		core.Err(c, 500, "读取服务运行状态失败，无法保证应用一致备份: "+tailOf(psOut))
+		return
+	}
+	if len(running) > 0 {
+		if _, serr := m.dataRun(5*time.Minute, "docker", composeArgs(compose, "stop")...); serr != nil {
+			core.Err(c, 500, "停写失败，为保证应用一致备份已中止: "+serr.Error())
+			return
+		}
+	}
+	restart := func() { // 备份完成/失败后恢复原运行状态
+		if len(running) == 0 {
+			return
+		}
+		args := composeArgs(compose, "up", "-d")
+		args = append(args, running...)
+		if _, rerr := m.dataRun(15*time.Minute, "docker", args...); rerr != nil {
+			slog.Warn("备份已结束但恢复服务运行状态失败（备份安全，需手动启动）", "app", name, "err", rerr)
+		}
+	}
 	if _, err = m.stageAppBackup(ctx, name, root); err != nil {
+		restart()
 		core.Err(c, 500, err.Error())
 		return
 	}
 	file := name + "-" + time.Now().Format("20060102-150405") + ".tar.gz"
-	out := filepath.Join(appBackupDir(m.dataDir), file)
-	if err = packAppBackup(ctx, root, out); err != nil {
+	out2 := filepath.Join(appBackupDir(m.dataDir), file)
+	if err = packAppBackup(ctx, root, out2); err != nil {
+		restart()
 		core.Err(c, 500, err.Error())
 		return
 	}
-	info, err := os.Stat(out)
+	restart()
+	info, err := os.Stat(out2)
 	if err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
+	slog.Info("应用备份完成（停写-打包-恢复，应用一致）", "app", name, "file", file, "size", info.Size())
 	core.OK(c, gin.H{"file": file, "size": info.Size()})
+}
+
+// fieldsOfLines 按行拆分输出并去除空行（compose ps --services 的运行服务列表）。
+func fieldsOfLines(out string) []string {
+	var list []string
+	for _, ln := range strings.Split(out, "\n") {
+		if v := strings.TrimSpace(ln); v != "" {
+			list = append(list, v)
+		}
+	}
+	return list
 }
 
 // restoreAppBackup owns a complete rollback point, including actual named volumes.

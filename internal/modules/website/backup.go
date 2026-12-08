@@ -39,6 +39,13 @@ func (m *Module) siteBackup(c *gin.Context) {
 	_ = os.MkdirAll(siteBackupDir(m.dataDir), 0o700)
 	name := s.Name + "-" + time.Now().Format("20060102-150405") + ".tar.gz"
 	out := filepath.Join(siteBackupDir(m.dataDir), name)
+	// DATA-17：备份/恢复契约告知——打包保留软链（N5），但网站恢复走严格拒绝链接
+	// 策略；站点布局含软链时备份前明确警告「可备份但恢复不支持」，避免误以为
+	// 字节可恢复=应用可恢复。
+	var warn string
+	if hasSymlink(s.Root) {
+		warn = "该站点目录包含符号链接（如 current→release）：备份已保存链接条目，但当前恢复功能拒绝链接布局（安全保护），此备份的软链部分无法经恢复功能还原"
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Minute)
 	defer cancel()
 	paths := []string{s.Root}
@@ -54,7 +61,20 @@ func (m *Module) siteBackup(c *gin.Context) {
 	}
 	info, _ := os.Stat(out)
 	slog.Info("站点备份完成", "site", s.Name, "file", name, "size", info.Size())
-	core.OK(c, gin.H{"file": name, "size": info.Size()})
+	core.OK(c, gin.H{"file": name, "size": info.Size(), "warning": warn})
+}
+
+// hasSymlink 检测目录树是否包含符号链接（DATA-17 契约告知用，出错按无链接处理）。
+func hasSymlink(root string) bool {
+	found := false
+	_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err == nil && info != nil && info.Mode()&os.ModeSymlink != 0 {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 // siteBackupList 备份列表（全部站点合并）。

@@ -242,8 +242,9 @@ func streamDownload(ctx context.Context, url, dst string, t *Task) (int64, error
 				pct := int((offset + written) * 100 / total)
 				t.setStep(fmt.Sprintf("下载中 %.1f/%.1f MB", float64(offset+written)/(1<<20), float64(total)/(1<<20)), pct)
 			}
-			if t.canceled() {
-				return 0, fmt.Errorf("已取消（断点已保留，可续传）")
+			if t.cancelRequested() {
+				// 本地下载已停止（断点保留可续传），副作用确认停止（RUN-11）。
+				return 0, fmt.Errorf("%w（断点已保留，可续传）", ErrTaskCanceled)
 			}
 		}
 		if rerr == io.EOF {

@@ -18,6 +18,23 @@ func TarGz(ctx context.Context, src, out string) error {
 	return TarGzAt(ctx, filepath.Dir(src), []string{src}, out)
 }
 
+// tarStats 打包流式统计（DATA-17）：与通用解包器限制对齐——备份创建时即拒绝
+// 产出恢复入口无法接纳的规模（4GiB/100000 条目），而非备份成功后恢复才失败。
+type tarStats struct {
+	files int64
+	bytes int64
+}
+
+func (s *tarStats) overLimit() error {
+	if s.files > maxExtractFiles {
+		return fmt.Errorf("归档条目数 %d 超过恢复上限 %d，备份拒绝产出不可恢复的包", s.files, maxExtractFiles)
+	}
+	if s.bytes > maxExtractSize {
+		return fmt.Errorf("归档总大小超过上限（%d GB），与解压安全边界不一致，备份拒绝产出", maxExtractSize>>30)
+	}
+	return nil
+}
+
 // TarGzAt 以 base 为公共父目录，将多个绝对路径打包为 out，条目名为相对 base 的路径。
 func TarGzAt(ctx context.Context, base string, paths []string, out string) error {
 	f, err := os.Create(out)
@@ -29,8 +46,9 @@ func TarGzAt(ctx context.Context, base string, paths []string, out string) error
 	// 都在 Close 时写出，磁盘满/写失败不报错会产出无法校验的损坏包。
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
+	stats := &tarStats{}
 	for _, p := range paths {
-		if err := addTarEntry(ctx, tw, base, p); err != nil {
+		if err := addTarEntry(ctx, tw, base, p, stats); err != nil {
 			_ = tw.Close()
 			_ = gz.Close()
 			return err
@@ -46,13 +64,22 @@ func TarGzAt(ctx context.Context, base string, paths []string, out string) error
 	return f.Sync()
 }
 
-func addTarEntry(ctx context.Context, tw *tar.Writer, base, path string) error {
+func addTarEntry(ctx context.Context, tw *tar.Writer, base, path string, stats *tarStats) error {
 	return filepath.Walk(path, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		// DATA-17：打包预检——条目/字节累计，超恢复边界立即中止
+		//（备份创建即拒绝，而非恢复时才发现不可接纳）。
+		stats.files++
+		if info.Mode().IsRegular() {
+			stats.bytes += info.Size()
+		}
+		if err := stats.overLimit(); err != nil {
+			return err
 		}
 		hdr, err := tar.FileInfoHeader(info, "")
 		if err != nil {
@@ -177,6 +204,33 @@ func safeTarget(dest, name string) (string, error) {
 	return absTarget, nil
 }
 
+// noFollowParent 验证路径父目录链不含符号链接（SEC-07 问题一：词法前缀检查后
+// OpenFile/MkdirAll 仍会跟随 dest 内预置的软链写穿根外；逐段 Lstat 校验真实路径）。
+func noFollowParent(dest, target string) error {
+	rel, err := filepath.Rel(dest, target)
+	if err != nil {
+		return err
+	}
+	cur := dest
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if part == "" || part == "." || part == ".." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if os.IsNotExist(err) {
+			return nil // 剩余部分尚不存在，MkdirAll/OpenFile 将新建真实目录
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("路径 %s 是符号链接，拒绝写入（SEC-07）", cur)
+		}
+	}
+	return nil
+}
+
 // UnTarGz 解压 tar.gz 到 dest 目录（拒绝符号链接/硬链接条目；总量与条目数受限）。
 func UnTarGz(src, dest string) error {
 	return extractTarGz(src, dest, linkPolicyReject)
@@ -227,12 +281,17 @@ func extractTarGz(src, dest string, policy linkPolicy) error {
 		if err != nil {
 			return err
 		}
+		// SEC-07 问题一：父目录链 no-follow 校验——OpenFile/MkdirAll 仍会跟随
+		// dest 内预置的软链写穿根外，词法前缀检查不等于真实解析在根内。
+		if err := noFollowParent(dest, target); err != nil {
+			return err
+		}
 		switch hdr.Typeflag {
 		case tar.TypeSymlink, tar.TypeLink:
 			if policy == linkPolicyReject {
 				return fmt.Errorf("压缩包含符号链接/硬链接条目 %q，拒绝解压", hdr.Name)
 			}
-			if err := restoreLinkEntry(dest, target, hdr); err != nil {
+			if err := restoreLinkEntry(dest, target, hdr, &total); err != nil {
 				return err
 			}
 			continue
@@ -272,7 +331,8 @@ func extractTarGz(src, dest string, policy linkPolicy) error {
 }
 
 // restoreLinkEntry 安全还原单个链接条目（仅 linkPolicySafe 路径调用）。
-func restoreLinkEntry(dest, target string, hdr *tar.Header) error {
+// SEC-07 问题二：硬链接按复制还原的字节也计入总量预算（total 共享累计）。
+func restoreLinkEntry(dest, target string, hdr *tar.Header, total *int64) error {
 	if hdr.Typeflag == tar.TypeSymlink {
 		link := hdr.Linkname
 		if link == "" || filepath.IsAbs(link) || strings.HasPrefix(link, "\\") || filepath.VolumeName(link) != "" {
@@ -319,7 +379,11 @@ func restoreLinkEntry(dest, target string, hdr *tar.Header) error {
 		return nil
 	}
 	defer out.Close()
-	_, err = io.Copy(out, in)
+	n, err := io.Copy(out, in)
+	*total += n // SEC-07 问题二：硬链接复制字节共享总量预算
+	if *total > maxExtractSize {
+		return fmt.Errorf("解压总大小超过上限（%d GB），疑似压缩炸弹", maxExtractSize>>30)
+	}
 	return err
 }
 

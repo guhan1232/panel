@@ -99,11 +99,13 @@ func (m *Module) Start() error {
 	return nil
 }
 
-// client 构建 XinSSL 上游客户端（按加密落库的账户配置；未配置时回退内置默认密钥）。
+// client 构建 XinSSL 上游客户端（按加密落库的账户配置；CLOUD-01：未配置时
+// 明确报错引导管理员配置，不再回退内置共享凭据——编译常量随二进制分发不受
+// AES-GCM 保护）。
 func (m *Module) client() (*xinssl.Client, error) {
 	cfg := m.loadCfg()
 	if cfg.APIKey == "" {
-		return nil, fmt.Errorf("尚未配置 XinSSL API Key（请先填写账户密钥并保存）")
+		return nil, fmt.Errorf("尚未配置 XinSSL API Key（付费证书服务需要管理员在 /paidcert/config 填写账户密钥并保存；内置共享凭据已按安全要求移除）")
 	}
 	base := strings.TrimSpace(cfg.BaseURL)
 	if base == "" {

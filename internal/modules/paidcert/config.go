@@ -1,5 +1,7 @@
 // config.go XinSSL 账户配置：API Key / 接口地址，AES-GCM 加密落库（Setting KV）。
-// 密钥文件 dataDir/.paidcert.key（0600，与 DNS 模块同模式）；未配置时回退内置默认密钥（开箱即用）。
+// 密钥文件 dataDir/.paidcert.key（0600，与 DNS 模块同模式）。
+// CLOUD-01：不再内置共享计费 API 密钥——编译常量不受 AES-GCM 保护且随二进制分发，
+// 配置缺失时 client() 明确报错引导管理员配置，而非静默回退共享凭据。
 package paidcert
 
 import (
@@ -25,8 +27,6 @@ const KXinSSLCfg = "paidcert_xinssl_json"
 // 注意：www.xinssl.com 无 DNS 解析记录，站点与开放接口都在主域 xinssl.com。
 const defaultBaseURL = "https://xinssl.com"
 
-// defaultAPIKey 内置付费接口密钥（私有仓库分发，开箱即用；可在 /paidcert/config 覆盖）。
-const defaultAPIKey = "xssl_f3bd45fe65bc457e57f99cfa363d46c196c97420ae9030a9"
 
 type xinsslCfg struct {
 	APIKey  string `json:"api_key"`
@@ -82,8 +82,9 @@ func decryptString(hexStr string) string {
 	return string(plain)
 }
 
-// loadCfg 读取（解密）XinSSL 账户配置；未配置时回退内置默认密钥（开箱即用）。
-// 账户更换功能已取消：面板固定使用内置密钥，不再暴露修改入口。
+// loadCfg 读取（解密）XinSSL 账户配置；未配置时 APIKey 为空——client() 会
+// 明确报错引导管理员配置（CLOUD-01：不再回退内置共享凭据，编译常量随二进制
+// 分发不受 AES-GCM 保护）。
 func (m *Module) loadCfg() xinsslCfg {
 	var cfg xinsslCfg
 	raw := core.GetSetting(m.db, KXinSSLCfg)
@@ -91,9 +92,6 @@ func (m *Module) loadCfg() xinsslCfg {
 		if plain := decryptString(raw); plain != "" {
 			_ = json.Unmarshal([]byte(plain), &cfg)
 		}
-	}
-	if cfg.APIKey == "" {
-		cfg.APIKey = defaultAPIKey
 	}
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultBaseURL

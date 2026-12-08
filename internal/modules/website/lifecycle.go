@@ -7,17 +7,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/nginxcoord"
 	"gorm.io/gorm"
 )
 
 // nginxLifecycleMu 从读取站点开始覆盖整个生命周期，而不是仅锁写文件。
 // nginx -t/reload 会读取所有站点，故采用比单站点锁更强的全局串行化；
 // 跨 Module 的容器反代入口也必须使用它。不能阻止面板外的配置编辑/服务操作。
-var nginxLifecycleMu sync.Mutex
+// CLOUD-07：锁本体移至 internal/nginxcoord 与证书发布（cert 模块）共享——
+// 证书落盘后的 reload 不再绕过站点编辑的候选配置校验窗口。
+var nginxLifecycleMu = nginxcoord.LifecycleMu()
 
 // siteRuntime 仅注入 I/O 边界；测试用临时目录和模拟命令，不调用真实 nginx。
 type siteRuntime struct {

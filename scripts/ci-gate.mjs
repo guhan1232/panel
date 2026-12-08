@@ -37,9 +37,10 @@ export async function frontendGate(root, run = command) {
     const options = { cwd: work, env: { CI: 'true' }, inherit: true };
     await run('npm', ['ci', '--no-audit', '--no-fund'], options);
     const pkg = JSON.parse(await readFile(join(work, 'package.json'), 'utf8'));
-    for (const script of ['typecheck', 'test']) {
+    // REL-05：typecheck/lint/test 为必需脚本——缺失时报错而非静默跳过必需检查
+    for (const script of ['typecheck', 'lint', 'test']) {
       if (pkg.scripts?.[script]) await run('npm', ['run', script], options);
-      else console.log(`frontend ${script}: not defined; optional gate skipped`);
+      else throw new Error(`frontend ${script}: not defined in package.json (required gate)`);
     }
     // Intentionally mandatory, NOT --if-present, even when typecheck/tests exist.
     await run('npm', ['run', 'build'], options);
@@ -61,7 +62,9 @@ async function main() {
   if (!['all', 'frontend'].includes(mode)) throw new Error('usage: node scripts/ci-gate.mjs [all|frontend]');
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   if (mode === 'all') {
-    await command(process.execPath, ['--test', 'scripts/panel-release.test.mjs'], { cwd: root, inherit: true });
+    await command(process.execPath, ['--test', 'scripts/panel-release.test.mjs', 'scripts/safety.test.mjs'], { cwd: root, inherit: true });
+    // REL-05：补齐此前静默缺失的检查——桌面端嵌入资产冒烟测试（app.test.cjs）
+    await command(process.execPath, ['--test', 'internal/desktop/ui/app.test.cjs'], { cwd: root, inherit: true });
     await command('go', ['vet', './...'], { cwd: root, inherit: true });
     await command('go', ['test', './...'], { cwd: root, inherit: true });
   }

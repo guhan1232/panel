@@ -10,6 +10,18 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// REL-08：发布保留锁 fail-closed（不自动抢锁）是正确行为；锁异常人工恢复 runbook：
+//   1. 核验：git ls-remote origin refs/heads/ci-panel-release-lock 确认锁仍在；
+//      检查 origin/main 的 release/upgrade-manifest.json 版本与期望发布是否一致
+//      （manifest 已回写=发布实质完成，锁是残留；未回写=发布中断）。
+//   2. 残留清理：确认对应 tag 的 Release/双架构资产已存在且可下载后，人工
+//      git push origin --delete refs/heads/ci-panel-release-lock 释放锁；
+//      资产不完整则删除 tag 重推 CI 重发（不得保留半成品 Release）。
+//   3. 回滚目标评估：本仓库策略为「只保留最新一个正式 Release + 本地
+//      hanyuxin.bak-* 备份兜底回滚」，与 install.sh 升级备份链共同满足回滚需求；
+//      如需多版本保留须产品决策，不擅自改 cleanup 策略。
+//   完成信号：manifest 回写之后还有 latest 指针、旧 Release cleanup 与锁释放
+//   三个阶段，「二进制及清单可用」≠「发布全部完成」。
 export const LOCK_REF = 'refs/heads/ci-panel-release-lock';
 const MAIN_REF = 'refs/heads/main';
 const MANIFEST = 'release/upgrade-manifest.json';
@@ -20,17 +32,25 @@ const identity = {
 
 export function command(program, args, { cwd, env = {}, input, inherit = false } = {}) {
   return new Promise((accept, reject) => {
-    const child = spawn(program, args, {
+    // REL-06：Windows 上 npm 是 npm.cmd——spawn 不解析 .cmd 扩展名（ENOENT），
+    // 显式补扩展名；stdout/stderr 聚合加 4MB 总量上限，子进程输出不再无界。
+    const resolved = process.platform === 'win32' && ['npm', 'npx', 'node'].includes(program) ? `${program}.cmd` : program;
+    const child = spawn(resolved, args, {
       cwd, env: { ...process.env, ...env },
       stdio: ['pipe', inherit ? 'inherit' : 'pipe', inherit ? 'inherit' : 'pipe'],
     });
-    let out = '', err = '';
-    child.stdout?.on('data', data => { out += data; });
-    child.stderr?.on('data', data => { err += data; });
+    let out = '', err = '', outFull = false, errFull = false;
+    const cap = 4 << 20;
+    child.stdout?.on('data', data => {
+      if (out.length < cap) { out += data; if (out.length > cap) { out = out.slice(0, cap); outFull = true; } }
+    });
+    child.stderr?.on('data', data => {
+      if (err.length < cap) { err += data; if (err.length > cap) { err = err.slice(0, cap); errFull = true; } }
+    });
     child.on('error', reject);
     child.stdin.on('error', () => {}); // Report the process failure, not a secondary EPIPE.
     child.on('close', code => code === 0 ? accept(out.trim()) :
-      reject(new Error(`${program} ${args[0]} failed (${code}): ${err.trim()}`)));
+      reject(new Error(`${program} ${args[0]} failed (${code}): ${err.trim()}${errFull ? '\n…[stderr 已截断]' : ''}${outFull ? '\n…[stdout 已截断]' : ''}`)));
     child.stdin.end(input);
   });
 }

@@ -583,3 +583,65 @@ func TestSoftwareStoreVersionContracts(t *testing.T) {
 		}
 	}
 }
+
+// TestUpgradeWriteMissingFiles RUN-05：升级路径模板配置只在缺失时写入，
+// 用户已修改过的同名文件不被默认模板静默覆盖。
+func TestUpgradeWriteMissingFiles(t *testing.T) {
+	dir := t.TempDir()
+	// 预置用户自定义配置（升级前已存在）
+	if err := os.MkdirAll(filepath.Join(dir, "conf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "conf", "app.yml"), []byte("# user customized"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	written, err := writeMissingFiles(dir, map[string]string{
+		"conf/app.yml":  "# default template",
+		"conf/new.conf": "# newly introduced",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(written) != 1 || written[0] != "conf/new.conf" {
+		t.Fatalf("written = %v; want [conf/new.conf]", written)
+	}
+	if b, rerr := os.ReadFile(filepath.Join(dir, "conf", "app.yml")); rerr != nil || string(b) != "# user customized" {
+		t.Fatalf("existing file overwritten: %q err=%v", b, rerr)
+	}
+	if b, rerr := os.ReadFile(filepath.Join(dir, "conf", "new.conf")); rerr != nil || string(b) != "# newly introduced" {
+		t.Fatalf("missing file not written: %q err=%v", b, rerr)
+	}
+}
+
+// TestUpgradeRollbackBinary RUN-05 恢复点：发布失败后旧二进制回到原位；
+// 线上本无二进制（不该出现的升级路径）时移除新候选不留混合状态。
+func TestUpgradeRollbackBinary(t *testing.T) {
+	root := t.TempDir()
+	binPath := filepath.Join(root, "bin", "app")
+	stage := filepath.Join(root, "bin", ".upgrade")
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 场景一：线上有旧二进制 → 备份在 stage，回滚后原位可执行文件恢复。
+	if err := os.WriteFile(binPath, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(binPath, filepath.Join(stage, "old-binary")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rollbackBinary(binPath, stage, true)
+	if b, rerr := os.ReadFile(binPath); rerr != nil || string(b) != "old" {
+		t.Fatalf("rollback = %q err=%v; want old", b, rerr)
+	}
+	// 场景二：线上本无二进制 → 新候选被移除，不留半发布状态。
+	if err := os.WriteFile(binPath, []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rollbackBinary(binPath, stage, false)
+	if _, serr := os.Stat(binPath); !os.IsNotExist(serr) {
+		t.Fatalf("candidate not removed: stat=%v", serr)
+	}
+}

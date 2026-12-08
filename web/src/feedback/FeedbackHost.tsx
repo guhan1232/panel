@@ -76,7 +76,9 @@ function FeedbackDialog({ request }: { request: DialogRequest }) {
                 placeholder={request.placeholder}
                 onChange={(event) => setValue(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
+                  // WEB-09：输入法组合期间的 Enter 是选词确认，不关闭弹框；
+                  // 结束组合后的 Enter 才提交（用原生事件的 isComposing 判断）。
+                  if (event.key === 'Enter' && !(event.nativeEvent as KeyboardEvent).isComposing) {
                     event.preventDefault()
                     close(true)
                   }

@@ -407,21 +407,20 @@ test('frontend compares full filenames and content including missing/extra artif
   await assert.rejects(() => compareDist(embedded, rebuilt), /index.html/);
 });
 
-test('frontend optional typecheck/test run when present; npm ci/build and comparison are always mandatory', async t => {
+test('frontend typecheck/lint/test are mandatory (REL-05); npm ci/build and comparison are always mandatory', async t => {
   const dir = await temporary(t), web = join(dir, 'web');
   await mkdir(join(web, 'dist'), { recursive: true });
   await writeFile(join(web, 'dist', 'index.html'), 'checked in');
-  for (const scripts of [{ build: 'vite build' }, { build: 'vite build', typecheck: 'vue-tsc', test: 'node --test' }]) {
-    await writeFile(join(web, 'package.json'), JSON.stringify({ scripts }));
-    const calls = [];
-    await frontendGate(dir, async (program, args, options) => {
-      assert.equal(program, 'npm'); assert.equal(options.env.CI, 'true');
-      assert.notEqual(options.cwd, web);
-      calls.push(args.join(' '));
-      if (args.join(' ') === 'run build') await cp(join(web, 'dist'), join(options.cwd, 'dist'), { recursive: true });
-    });
-    assert.deepEqual(calls, ['ci --no-audit --no-fund', ...(scripts.test ? ['run typecheck', 'run test'] : []), 'run build']);
-  }
+  // REL-05：必需脚本齐全时按序运行
+  await writeFile(join(web, 'package.json'), JSON.stringify({ scripts: { build: 'vite build', typecheck: 'vue-tsc', lint: 'eslint', test: 'node --test' } }));
+  const calls = [];
+  await frontendGate(dir, async (program, args, options) => {
+    assert.equal(program, 'npm'); assert.equal(options.env.CI, 'true');
+    assert.notEqual(options.cwd, web);
+    calls.push(args.join(' '));
+    if (args.join(' ') === 'run build') await cp(join(web, 'dist'), join(options.cwd, 'dist'), { recursive: true });
+  });
+  assert.deepEqual(calls, ['ci --no-audit --no-fund', 'run typecheck', 'run lint', 'run test', 'run build']);
   const original = await hashFile(join(web, 'dist', 'index.html'));
   await frontendGate(dir, async (_program, args, options) => {
     if (args.join(' ') === 'run build') {
@@ -434,4 +433,7 @@ test('frontend optional typecheck/test run when present; npm ci/build and compar
   assert.equal(await readFile(join(web, 'dist', 'index.html'), 'utf8'), 'stale mismatch');
   assert.notEqual(await hashFile(join(web, 'dist', 'index.html')), original);
   await assert.rejects(() => frontendGate(dir, async () => { throw new Error('gate failed'); }), /gate failed/);
+  // REL-05：必需脚本缺失直接报错，不再静默跳过（可选项是文档指出的缺陷）
+  await writeFile(join(web, 'package.json'), JSON.stringify({ scripts: { build: 'vite build' } }));
+  await assert.rejects(() => frontendGate(dir, async () => {}), /frontend typecheck: not defined in package\.json \(required gate\)/);
 });

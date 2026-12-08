@@ -330,11 +330,24 @@ func (m *Module) append(entry auditEntry) {
 
 // readAll 倒序读取全部保留期内的审计记录（新文件在前，文件内行倒序）。
 func (m *Module) readAll() []auditEntry {
+	out := []auditEntry{}
+	m.forEach("", "", "", func(e auditEntry) bool {
+		out = append(out, e)
+		return true
+	})
+	return out
+}
+
+// forEach 流式遍历保留期内的审计记录（OBS-01：逐文件扫描、文件内行倒序、
+// 过滤后回调；回调返回 false 时提前终止）。与 readAll 相比内存为单文件行集 +
+// 回调自持状态，不随保留期总记录数线性增长；锁内完成，遍历期间阻塞追加
+// （追加方为请求路径，遍历为管理查询，可接受）。
+func (m *Module) forEach(method, q, u string, fn func(e auditEntry) bool) {
 	m.dataMu.Lock()
 	defer m.dataMu.Unlock()
 	entries, err := os.ReadDir(m.auditDir())
 	if err != nil {
-		return nil
+		return
 	}
 	files := []string{}
 	for _, e := range entries {
@@ -344,7 +357,6 @@ func (m *Module) readAll() []auditEntry {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(files))) // 文件名日期降序
-	out := []auditEntry{}
 	for _, name := range files {
 		f, err := os.Open(filepath.Join(m.auditDir(), name))
 		if err != nil {
@@ -364,10 +376,21 @@ func (m *Module) readAll() []auditEntry {
 		}
 		f.Close()
 		for i := len(lines) - 1; i >= 0; i-- {
-			out = append(out, lines[i])
+			e := lines[i]
+			if method != "" && e.Method != method {
+				continue
+			}
+			if q != "" && !strings.Contains(e.Path, q) {
+				continue
+			}
+			if u != "" && e.Username != u {
+				continue
+			}
+			if !fn(e) {
+				return
+			}
 		}
 	}
-	return out
 }
 
 // Register 审计查询 API（挂载于鉴权组；Web 前台已移除展示，接口保留供 APP 审计页与导出使用）。
@@ -390,31 +413,22 @@ func (m *Module) list(c *gin.Context) {
 	method := c.Query("method")
 	q := c.Query("q")
 	u := c.Query("username")
-	all := m.readAll()
-	items := []auditEntry{}
-	for _, e := range all {
-		if method != "" && e.Method != method {
-			continue
-		}
-		if q != "" && !strings.Contains(e.Path, q) {
-			continue
-		}
-		if u != "" && e.Username != u {
-			continue
-		}
-		items = append(items, e)
-	}
-	total := int64(len(items))
+	// OBS-01：流式分页——过滤在扫描层完成（forEach），内存仅持有当前页条目，
+	// 不随保留期总记录数线性增长；total 为过滤后全量计数（需扫全量，时间不变）。
+	var total int64
 	start := (page - 1) * size
-	if start > len(items) {
-		start = len(items)
-	}
 	end := start + size
-	if end > len(items) {
-		end = len(items)
-	}
+	pageItems := make([]auditEntry, 0, size)
+	m.forEach(method, q, u, func(e auditEntry) bool {
+		idx := int64(len(pageItems)) + int64(start) // 已收条目偏移起点
+		_ = idx
+		total++
+		if int(total) > start && int(total) <= end {
+			pageItems = append(pageItems, e)
+		}
+		return true
+	})
 	// 归属地查询时附加（ipinfo 包内缓存 12 小时），不写入审计文件本身
-	pageItems := items[start:end]
 	out := make([]gin.H, 0, len(pageItems))
 	for _, e := range pageItems {
 		raw, _ := json.Marshal(e)
@@ -490,34 +504,26 @@ func Middleware(m *Module) gin.HandlerFunc {
 	}
 }
 
-// exportCSV 审计日志全量导出（读文件，CSV 流式下载）。
+// exportCSV 审计日志全量导出（OBS-01：forEach 流式边读边写，内存不随保留期
+// 总记录数增长；过滤在扫描层完成）。
 func (m *Module) exportCSV(c *gin.Context) {
 	method := c.Query("method")
 	q := c.Query("q")
 	u := c.Query("username")
-	all := m.readAll()
 
 	c.Header("Content-Type", "text/csv; charset=utf-8")
 	c.Header("Content-Disposition", "attachment; filename=hanyuxin-audit.csv")
 	// BOM 使 Excel 正确识别 UTF-8
 	_, _ = c.Writer.WriteString("\ufeff")
 	_, _ = c.Writer.WriteString("id,time,username,method,path,status,action\n")
-	for _, it := range all {
-		if method != "" && it.Method != method {
-			continue
-		}
-		if q != "" && !strings.Contains(it.Path, q) {
-			continue
-		}
-		if u != "" && it.Username != u {
-			continue
-		}
+	m.forEach(method, q, u, func(it auditEntry) bool {
 		action := strings.ReplaceAll(strings.ReplaceAll(it.Action, "\n", " "), "\r", "")
 		action = strings.ReplaceAll(action, ",", "，")
 		fmt.Fprintf(c.Writer, "%d,%s,%s,%s,%s,%d,%s\n",
 			it.ID, it.CreatedAt, csvField(it.Username),
 			it.Method, it.Path, it.Status, action)
-	}
+		return true
+	})
 }
 
 // csvField CSV 单元格转义（引号包裹 + 双写内引号）。

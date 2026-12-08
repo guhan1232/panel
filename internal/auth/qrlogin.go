@@ -98,6 +98,8 @@ func (q *qrStore) sweep() {
 }
 
 // allow 滑动窗口限频：window 内最多 max 次。
+// SEC-08：独立限频器（bindRate 等实例）经已有 sweep() 纳入周期清扫，
+// 匿名状态表不再随请求基数无界增长。
 func (q *qrStore) allow(key string, max int, window time.Duration) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -115,6 +117,7 @@ func (q *qrStore) allow(key string, max int, window time.Duration) bool {
 	q.limiter[key] = append(keep, now)
 	return true
 }
+
 
 // get 取记录快照（SEC-03：返回副本而非解锁后的共享指针，避免与 mutate 并发竞争；
 // 过期的顺带删除并返回 nil）。

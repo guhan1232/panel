@@ -2527,21 +2527,17 @@ func (m *Module) installComposeData(name, content string) (string, error) {
 
 // ---- native 安装 ----
 
-func (m *Module) installNative(tpl *Template, name, version string, p map[string]string, srcID string) (string, error) {
-	if runtime.GOOS != "linux" {
-		return "", fmt.Errorf("原生应用部署仅支持在 Linux 服务器上执行")
-	}
-	spec := tpl.Native
-	arch := runtime.GOARCH
+// resolveNativeArtifact 解析 native 制品下载地址（安装与升级共用）。
+func (m *Module) resolveNativeArtifact(tpl *Template, version, arch string, p map[string]string, srcID string) (string, string, error) {
 	ghAccel := core.GetSetting(m.db, core.KGithubAccel)
-	var rawURL, sourceNote string
+	spec := tpl.Native
 	if version != "" && tpl.NativeVersionURL != nil && (version != tpl.DefaultVersion || tpl.Key == "minio") {
 		if !versionTokenRe.MatchString(version) {
-			return "", fmt.Errorf("版本号非法: %s", version)
+			return "", "", fmt.Errorf("版本号非法: %s", version)
 		}
 		u, uerr := tpl.NativeVersionURL(version, arch)
 		if uerr != nil {
-			return "", uerr
+			return "", "", uerr
 		}
 		versionParams := cloneParams(p)
 		versionParams["ver"] = version
@@ -2549,17 +2545,69 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 		if version != "latest" && len(spec.VersionMirrorPaths) > 0 {
 			paths = spec.VersionMirrorPaths
 		}
-		var rerr error
-		rawURL, sourceNote, rerr = resolveNativeURL(map[string]string{arch: u}, paths, arch, srcID, versionParams, ghAccel)
-		if rerr != nil {
-			return "", rerr
+		return resolveNativeURL(map[string]string{arch: u}, paths, arch, srcID, versionParams, ghAccel)
+	}
+	return resolveNativeURL(spec.URLs, spec.MirrorPaths, arch, srcID, p, ghAccel)
+}
+
+// downloadNativeArtifact 下载制品到 localPath；下载源提供旁车 .sha256 时校验
+// （RUN-10：区分「已验证」与「仅下载成功」，无摘要如实记录未验证）。
+func downloadNativeArtifact(rawURL, localPath, tplKey, arch string) error {
+	if _, code, err := execx.Run("appstore", 15*time.Minute, "curl", "-fSL", "--retry", "3", "--connect-timeout", "30", "-o", localPath, rawURL); err != nil {
+		return fmt.Errorf("下载失败(exit %d): %s", code, rawURL)
+	}
+	if sumOut, _, serr := execx.Run("appstore", 90*time.Second, "curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", rawURL+".sha256"); serr == nil {
+		fields := strings.Fields(strings.TrimSpace(sumOut))
+		if len(fields) > 0 {
+			f, err := os.Open(localPath)
+			if err != nil {
+				return fmt.Errorf("计算制品摘要失败: %w", err)
+			}
+			h := sha256.New()
+			_, cerr := io.Copy(h, f)
+			_ = f.Close()
+			if cerr != nil {
+				return fmt.Errorf("计算制品摘要失败: %w", cerr)
+			}
+			sum := hex.EncodeToString(h.Sum(nil))
+			if !strings.EqualFold(sum, fields[0]) {
+				return fmt.Errorf("制品完整性校验失败（sha256 不符：期望 %s… 实际 %s…）", fields[0][:12], sum[:12])
+			}
+			slog.Info("native 应用制品完整性校验通过", "app", tplKey, "arch", arch)
 		}
 	} else {
-		var rerr error
-		rawURL, sourceNote, rerr = resolveNativeURL(spec.URLs, spec.MirrorPaths, arch, srcID, p, ghAccel)
-		if rerr != nil {
-			return "", rerr
+		slog.Warn("native 应用制品来源未提供摘要，跳过完整性校验（未验证）", "app", tplKey, "arch", arch, "url", rawURL)
+	}
+	return nil
+}
+
+// writeMissingFiles 升级路径的配置写入策略（RUN-05）：模板 Files 只在目标
+// 不存在时落盘，已存在一律保留——用户自定义配置绝不被默认模板静默覆盖。
+// 返回本次新写入的相对路径（供日志/提示）。
+func writeMissingFiles(dir string, files map[string]string) ([]string, error) {
+	written := make([]string, 0, len(files))
+	for rel, content := range files {
+		path := filepath.Join(dir, rel)
+		if _, err := os.Stat(path); err == nil {
+			continue
 		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			return written, err
+		}
+		written = append(written, rel)
+	}
+	return written, nil
+}
+
+func (m *Module) installNative(tpl *Template, name, version string, p map[string]string, srcID string) (string, error) {
+	if runtime.GOOS != "linux" {
+		return "", fmt.Errorf("原生应用部署仅支持在 Linux 服务器上执行")
+	}
+	spec := tpl.Native
+	arch := runtime.GOARCH
+	rawURL, sourceNote, rerr := m.resolveNativeArtifact(tpl, version, arch, p, srcID)
+	if rerr != nil {
+		return "", rerr
 	}
 	dir, _ := filepath.Abs(m.nativeDir(name))
 	// N6：目录已存在（升级/重装路径）时失败不得整目录 RemoveAll——否则下载失败或服务
@@ -2578,39 +2626,10 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 		return err
 	}
 
-	// 1. 下载
+	// 1. 下载与校验
 	local := filepath.Join(dir, "download.tmp")
-	if _, code, err := execx.Run("appstore", 15*time.Minute, "curl", "-fSL", "--retry", "3", "--connect-timeout", "30", "-o", local, rawURL); err != nil {
-		return "", fail(fmt.Errorf("下载失败(exit %d): %s", code, rawURL))
-	}
-	// RUN-10：制品校验区分「已验证」与「仅下载成功」——发布源旁有 .sha256 则校验，
-	// 无摘要的来源如实记录「未验证」，不虚报完整性（native 模板未提供摘要字段）。
-	sha256SumFile := func(path string) (string, error) {
-		f, err := os.Open(path)
-		if err != nil {
-			return "", err
-		}
-		defer f.Close()
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return "", err
-		}
-		return hex.EncodeToString(h.Sum(nil)), nil
-	}
-	if sumOut, _, serr := execx.Run("appstore", 90*time.Second, "curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", rawURL+".sha256"); serr == nil {
-		fields := strings.Fields(strings.TrimSpace(sumOut))
-		if len(fields) > 0 {
-			sum, ferr := sha256SumFile(local)
-			if ferr != nil {
-				return "", fail(fmt.Errorf("计算制品摘要失败: %w", ferr))
-			}
-			if !strings.EqualFold(sum, fields[0]) {
-				return "", fail(fmt.Errorf("制品完整性校验失败（sha256 不符：期望 %s… 实际 %s…）", fields[0][:12], sum[:12]))
-			}
-			slog.Info("native 应用制品完整性校验通过", "app", tpl.Key, "arch", arch)
-		}
-	} else {
-		slog.Warn("native 应用制品来源未提供摘要，跳过完整性校验（未验证）", "app", tpl.Key, "arch", arch, "url", rawURL)
+	if err := downloadNativeArtifact(rawURL, local, tpl.Key, arch); err != nil {
+		return "", fail(err)
 	}
 
 	// 2. 解压或直接使用（{arch}=goarch，{vendor_arch}=厂商命名，如 Node.js 的 x64）
@@ -2704,6 +2723,189 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 		return "", fail(fmt.Errorf("服务未进入 active 状态（当前 %s），最近日志:\n%s", state, tailOf(logs)))
 	}
 	return fmt.Sprintf("服务已启动（%s，目录 %s，下载源: %s）", m.unitName(name), dir, sourceNote), nil
+}
+
+// rollbackBinary RUN-05 恢复点：把暂存的旧二进制放回原位（hadBin=false 时
+// 表示线上本无二进制，移除新候选即可）。
+func rollbackBinary(binPath, stage string, hadBin bool) {
+	if hadBin {
+		_ = os.Remove(binPath)
+		_ = os.Rename(filepath.Join(stage, "old-binary"), binPath)
+	} else {
+		_ = os.Remove(binPath)
+	}
+}
+
+// upgradeNative RUN-05：native 升级走候选暂存发布，不再复用"先删旧二进制"
+// 的安装路径。调用方须持有 appDataMu（与安装/卸载/备份/重装串行）。
+//
+// 发布序列：暂存目录下载/校验/解压（不触碰线上文件）→ 停服务 → 旧二进制
+// 与旧单元备份 → 候选原子就位 → 模板配置仅补缺失（用户自定义不覆盖）→
+// 新单元落盘 → 重启并确认 active → 落库版本。健康确认或落库失败时恢复
+// 旧二进制/单元并重启旧版本；旧版本不可恢复时错误信息如实说明。
+func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string]string, srcID string) (string, error) {
+	if runtime.GOOS != "linux" {
+		return "", fmt.Errorf("原生应用升级仅支持在 Linux 服务器上执行")
+	}
+	spec := tpl.Native
+	arch := runtime.GOARCH
+	rawURL, sourceNote, rerr := m.resolveNativeArtifact(tpl, version, arch, p, srcID)
+	if rerr != nil {
+		return "", rerr
+	}
+	dir, _ := filepath.Abs(m.nativeDir(name))
+	binPath := filepath.Join(dir, spec.Binary)
+
+	// 暂存目录在实例目录内（同文件系统保证 rename 原子性），整体进、整体清。
+	stage := filepath.Join(dir, ".upgrade")
+	_ = os.RemoveAll(stage)
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+
+	// 1. 候选制品：下载、校验、解压到暂存区；此阶段失败不影响线上任何文件。
+	local := filepath.Join(stage, "download.tmp")
+	if err := downloadNativeArtifact(rawURL, local, tpl.Key, arch); err != nil {
+		return "", err
+	}
+	alias := arch
+	if spec.ArchAlias != nil {
+		if a := spec.ArchAlias[arch]; a != "" {
+			alias = a
+		}
+	}
+	ver := version
+	if ver == "" {
+		ver = tpl.DefaultVersion
+	}
+	candidate := filepath.Join(stage, spec.Binary)
+	if spec.Archive {
+		if err := archive.UnTarGz(local, stage); err != nil {
+			return "", fmt.Errorf("解压失败: %w", err)
+		}
+		inArchive := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(spec.InArchive, "{arch}", arch), "{vendor_arch}", alias), "{ver}", ver)
+		src := filepath.Join(stage, inArchive)
+		if _, err := os.Stat(src); err != nil {
+			return "", fmt.Errorf("压缩包内未找到 %s", inArchive)
+		}
+		if inArchive != spec.Binary {
+			if err := os.Rename(src, candidate); err != nil {
+				return "", err
+			}
+		}
+	} else if err := os.Rename(local, candidate); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(candidate, 0o755); err != nil {
+		return "", err
+	}
+	for _, d := range spec.Dirs {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			return "", err
+		}
+	}
+	_, statErr := os.Stat(binPath)
+	hadBin := statErr == nil
+
+	// 2. 工具类：无服务健康检查，候选原子替换 + 软链原子切换，落库失败回滚。
+	if spec.Tool {
+		link := filepath.Join("/usr/local/bin", spec.Binary)
+		if hadBin {
+			if err := os.Rename(binPath, filepath.Join(stage, "old-binary")); err != nil {
+				return "", err
+			}
+		}
+		if err := os.Rename(candidate, binPath); err != nil {
+			rollbackBinary(binPath, stage, hadBin)
+			return "", err
+		}
+		tmpLink := link + ".hanyuxin-new"
+		_ = os.Remove(tmpLink)
+		if err := os.Symlink(binPath, tmpLink); err != nil {
+			rollbackBinary(binPath, stage, hadBin)
+			return "", fmt.Errorf("重建软链失败: %w", err)
+		}
+		if err := os.Rename(tmpLink, link); err != nil {
+			_ = os.Remove(tmpLink)
+			rollbackBinary(binPath, stage, hadBin)
+			return "", err
+		}
+		if err := m.db.Model(&AppInst{}).Where("name = ?", name).Update("version", version).Error; err != nil {
+			rollbackBinary(binPath, stage, hadBin)
+			return "", fmt.Errorf("工具二进制已更新但实例记录写入失败，已回滚旧版本: %w", err)
+		}
+		return fmt.Sprintf("工具已升级: %s → /usr/local/bin/%s（%s，下载源: %s）", binPath, spec.Binary, version, sourceNote), nil
+	}
+
+	// 3. 服务类发布。
+	unitName := m.unitName(name)
+	unitPath := filepath.Join("/etc/systemd/system", unitName+".service")
+	if _, _, err := execx.Run("appstore", 60*time.Second, "systemctl", "stop", unitName); err != nil {
+		return "", fmt.Errorf("停止旧服务失败，升级中止（旧版本未受影响）: %w", err)
+	}
+
+	// restore 恢复点：健康确认或落库失败后恢复旧二进制/旧单元并重启。
+	// 无旧单元备份（升级路径不该发生）时保留新单元并如实记录。
+	restore := func() {
+		rollbackBinary(binPath, stage, hadBin)
+		if old, rerr := os.ReadFile(filepath.Join(stage, "old-unit")); rerr == nil {
+			_ = os.WriteFile(unitPath, old, 0o644)
+		}
+		_, _, _ = execx.Run("appstore", 30*time.Second, "systemctl", "daemon-reload")
+		_, _, _ = execx.Run("appstore", 60*time.Second, "systemctl", "restart", unitName)
+	}
+
+	publishErr := func() error {
+		if hadBin {
+			if err := os.Rename(binPath, filepath.Join(stage, "old-binary")); err != nil {
+				return err
+			}
+		}
+		if err := os.Rename(candidate, binPath); err != nil {
+			return err
+		}
+		if err := os.Chmod(binPath, 0o755); err != nil {
+			return err
+		}
+		// 模板配置仅补缺失：用户已改过的文件保持原样（RUN-05 验收点）。
+		if spec.Files != nil {
+			if _, err := writeMissingFiles(dir, spec.Files(name, p)); err != nil {
+				return fmt.Errorf("写入配置失败: %w", err)
+			}
+		}
+		if old, uerr := os.ReadFile(unitPath); uerr == nil {
+			_ = os.WriteFile(filepath.Join(stage, "old-unit"), old, 0o644)
+		}
+		unit := buildUnit(tpl, name, dir, binPath, spec, p)
+		if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
+			return fmt.Errorf("写入 systemd 单元失败: %w", err)
+		}
+		if _, _, err := execx.Run("appstore", 30*time.Second, "systemctl", "daemon-reload"); err != nil {
+			return fmt.Errorf("daemon-reload 失败: %w", err)
+		}
+		if out, code, err := execx.Run("appstore", 60*time.Second, "systemctl", "enable", "--now", unitName); err != nil {
+			return fmt.Errorf("服务启动失败(exit %d): %s", code, tailOf(out))
+		}
+		time.Sleep(2 * time.Second)
+		stateOut, _, _ := execx.Run("appstore", 10*time.Second, "systemctl", "is-active", unitName)
+		if state := strings.TrimSpace(stateOut); state != "active" {
+			logs, _, _ := execx.Run("appstore", 15*time.Second, "journalctl", "-u", unitName, "-n", "30", "--no-pager")
+			return fmt.Errorf("新版本服务未进入 active 状态（当前 %s），最近日志:\n%s", state, tailOf(logs))
+		}
+		return nil
+	}()
+	if publishErr != nil {
+		restore()
+		return "", fmt.Errorf("升级未完成，已恢复旧版本并重启: %w", publishErr)
+	}
+
+	// 4. 新进程健康确认通过才提交版本；落库失败同样回滚（记录与实际一致）。
+	if err := m.db.Model(&AppInst{}).Where("name = ?", name).Update("version", version).Error; err != nil {
+		restore()
+		return "", fmt.Errorf("新版本已健康但实例记录写入失败，已回滚旧版本: %w", err)
+	}
+	return fmt.Sprintf("升级完成并确认服务健康（%s → %s，下载源: %s）", unitName, version, sourceNote), nil
 }
 
 func buildUnit(tpl *Template, name, dir, binary string, spec *NativeSpec, p map[string]string) string {
@@ -2834,9 +3036,14 @@ func (m *Module) logs(c *gin.Context) {
 	core.OK(c, gin.H{"content": out})
 }
 
-// upgrade 已装应用升级到指定版本：native 按版本重装（覆盖二进制后重启服务）；
-// package 经仓库安装指定版本；compose 应用提示用编排编辑改镜像版本。
+// upgrade 已装应用升级到指定版本：native 走候选暂存发布（RUN-05：健康确认
+// 后才提交版本，失败恢复旧版本与用户配置）；package 经仓库安装指定版本；
+// compose 应用提示用编排编辑改镜像版本。
 func (m *Module) upgrade(c *gin.Context) {
+	// RUN-05 实例级互斥：升级与卸载/重装/备份/数据部署串行，避免升级途中
+	// 目录被删或二进制被并发覆盖。
+	appDataMu.Lock()
+	defer appDataMu.Unlock()
 	id, _ := strconv.Atoi(c.Param("id"))
 	var row AppInst
 	if err := m.db.First(&row, id).Error; err != nil {
@@ -2868,12 +3075,10 @@ func (m *Module) upgrade(c *gin.Context) {
 			return
 		}
 	} else if row.Kind == "native" {
-		if _, err := m.installNative(tpl, row.Name, req.Version, p, req.Mirror); err != nil {
+		// 版本落库在 upgradeNative 的健康确认与恢复点内完成。
+		if _, err := m.upgradeNative(tpl, row.Name, req.Version, p, req.Mirror); err != nil {
 			core.Err(c, 500, err.Error())
 			return
-		}
-		if !row.Tool {
-			_, _, _ = execx.Run("appstore", 30*time.Second, "systemctl", "restart", m.unitName(row.Name))
 		}
 	} else {
 		core.Err(c, 400, "Compose 应用请用编排编辑修改镜像版本后应用")

@@ -13,7 +13,7 @@ export const FileTree = forwardRef<FileTreeHandle, { path: string; onSelect: (pa
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const rootRef = useRef<TreeNode | null>(null)
-  const sequence = useRef(0)
+  // WEB-02：per-node 请求代次见下方 seqByNode
   const pathRef = useRef(path)
   const commit = useCallback((node: TreeNode | null) => { rootRef.current = node; setRoot(node) }, [])
 
@@ -24,16 +24,32 @@ export const FileTree = forwardRef<FileTreeHandle, { path: string; onSelect: (pa
     commit(current.path === target.path ? target : update(current))
   }, [commit])
 
+  // WEB-02：按节点隔离请求代次——此前全局 sequence 使「展开 B 使 A 响应失效但
+  // A 留在 loading」；per-node seq 后 A/B 任意倒序响应各自结束自己的 loading。
+  const seqByNode = useRef<Map<string, number>>(new Map())
+
   const loadChildren = useCallback(async (node: TreeNode) => {
-    const request = ++sequence.current
-    const loadingNode = { ...node, loading: true }
-    replaceNode(loadingNode)
+    const seq = (seqByNode.current.get(node.path) || 0) + 1
+    seqByNode.current.set(node.path, seq)
+    replaceNode({ ...node, loading: true })
     try {
       const result = await api.get('/files/tree', { params: { path: node.path } }) as { path?: string; dirs?: Array<{ name: string; path: string; has_children?: boolean }> }
-      if (request !== sequence.current) return
+      // WEB-02：该节点有更新的请求（或已被清理）时丢弃本次响应
+      if (seqByNode.current.get(node.path) !== seq) return
+      seqByNode.current.delete(node.path)
       const children = (result.dirs || []).map((entry) => makeNode(entry.name, entry.path, !!entry.has_children, node.depth + 1))
-      replaceNode({ ...node, path: result.path || node.path, children, loaded: true, loading: false, hasChildren: children.length > 0 })
-    } catch (cause) { if (request === sequence.current) { replaceNode({ ...node, loading: false }); throw cause } }
+      // WEB-02：合并树中该节点的最新形态（用户在加载期间的展开动作不丢失，
+      // 此前 toggle 先写 expanded 再用旧快照加载，结果可恢复折叠）
+      const latest = findNode(rootRef.current, node.path)
+      const base = latest || node
+      replaceNode({ ...base, path: result.path || node.path, children, loaded: true, loading: false, hasChildren: children.length > 0 })
+    } catch (cause) {
+      if (seqByNode.current.get(node.path) !== seq) return
+      seqByNode.current.delete(node.path)
+      const latest = findNode(rootRef.current, node.path)
+      replaceNode({ ...(latest || node), loading: false })
+      throw cause
+    }
   }, [replaceNode])
 
   const init = useCallback(async () => {

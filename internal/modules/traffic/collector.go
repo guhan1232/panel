@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,7 +26,18 @@ const (
 	locBatch     = 8
 	locParallel  = 4
 	ipRetention  = 90 * 24 * time.Hour
+	// visitorLateDays 访客集合迟到窗口（OBS-02）：最近 N 天的日访客去重
+	// 集合保持活跃（迟到日志可精确去重）；窗口外的天视为封存——UV 已在
+	// 日汇总定稿、集合行被清理任务分批回收。轮转交接残余通常在下一次
+	// 分钟级扫描内追回，N=7 同时覆盖手动重导与短停机后的补齐。
+	visitorLateDays = 7
 )
+
+// visitorCutoff 返回封存边界日（YYYY-MM-DD）：早于该天的日访客集合已封存。
+// 包级函数变量，测试注入固定时钟用。
+var visitorCutoff = func() string {
+	return time.Now().AddDate(0, 0, -visitorLateDays).Format("2006-01-02")
+}
 
 // aggKey 显式日桶：同一 IP 跨天不能合并到最后一天。
 type aggKey struct {
@@ -139,14 +151,14 @@ func (m *Module) collectPath(site, path string) (int, error) {
 			return 0, err
 		}
 		if prev[0] != '\n' {
-			line, err := reader.ReadBytes('\n')
+			_, consumed, _, err := readLimitedLine(reader)
 			if err != nil {
 				if err == io.EOF {
 					return 0, nil
 				}
 				return 0, err
 			}
-			pos += int64(len(line))
+			pos += consumed
 		}
 	}
 	parsed := 0
@@ -171,24 +183,66 @@ func (m *Module) collectPath(site, path string) (int, error) {
 		start = pos
 		return nil
 	}
+	truncatedCount := 0
 	for {
-		line, readErr := reader.ReadBytes('\n')
+		line, consumed, truncated, readErr := readLimitedLine(reader)
 		if readErr != nil {
 			// ReadBytes 的 EOF 返回的是半行，即使 parseCombined 能匹配也不能计入。
 			if err := commit(); err != nil {
 				return parsed, err
+			}
+			if truncatedCount > 0 {
+				slog.Warn("访问日志存在超长行，已流式跳过（OBS-03）", "site", site, "lines", truncatedCount)
 			}
 			if readErr == io.EOF {
 				return parsed, nil
 			}
 			return parsed, readErr
 		}
+		if truncated {
+			truncatedCount++
+		}
 		batch = append(batch, line...)
-		pos += int64(len(line))
+		pos += consumed
 		if len(batch) >= collectBatch {
 			if err := commit(); err != nil {
 				return parsed, err
 			}
+			if truncatedCount > 0 {
+				slog.Warn("访问日志存在超长行，已流式跳过（OBS-03）", "site", site, "lines", truncatedCount)
+				truncatedCount = 0
+			}
+		}
+	}
+}
+
+// maxAccessLine 访问日志单行字节上限（OBS-03）：超长行流式跳过并记录计数，
+// 不让单行无界分配（此前 ReadBytes 先把完整单行读入内存）。上限需容纳合法的
+// 超长 UA 字段行（测试约 130KB），对真正的异常/攻击性超长行仍生效。
+const maxAccessLine = 256 << 10
+
+// readLimitedLine 逐字节累积读行（与 ReadBytes 语义一致：返回内容含换行符），
+// 单行不超过 maxAccessLine——超限部分继续读取但不入缓冲（保证消耗字节数正确，
+// 断点能越过超长行），返回截断标记。
+func readLimitedLine(br *bufio.Reader) (string, int64, bool, error) {
+	var sb strings.Builder
+	var consumed int64
+	truncated := false
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return sb.String(), consumed, truncated, err
+		}
+		consumed++
+		// 换行符在限幅内同样写入（保持 ReadBytes「内容含分隔符」语义，
+		// batch 按行拼接后 parseCombined 才能逐行识别）。
+		if sb.Len() < maxAccessLine {
+			sb.WriteByte(b)
+		} else {
+			truncated = true
+		}
+		if b == '\n' {
+			return sb.String(), consumed, truncated, nil
 		}
 	}
 }
@@ -259,6 +313,7 @@ func (m *Module) flushLocked() error {
 		return nil
 	}
 	now := time.Now()
+	cutoff := visitorCutoff()
 	err := trafficTransaction(m.db, func(tx *gorm.DB) error {
 		type dayKey struct{ site, day string }
 		days := make(map[dayKey]*SiteTrafficDaily)
@@ -276,17 +331,23 @@ func (m *Module) flushLocked() error {
 			}).Create(&row).Error; err != nil {
 				return err
 			}
-			visitor := SiteTrafficVisitor{Site: k.site, Day: k.day, IP: k.ip}
-			res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&visitor)
-			if res.Error != nil {
-				return res.Error
-			}
 			dk := dayKey{k.site, k.day}
 			if days[dk] == nil {
 				days[dk] = &SiteTrafficDaily{Site: k.site, Day: k.day, UpdatedAt: now}
 			}
 			days[dk].PV += v.pv
 			days[dk].BytesSent += v.bytes
+			if k.day < cutoff {
+				// OBS-02 封存天：去重集合已清理、UV 已在日汇总定稿。迟到日志
+				// 只累计 PV/字节，不插去重行、不再增 UV——删行后重插必然把
+				// 已计过的 IP 再算一次，宁可保守不虚增。
+				continue
+			}
+			visitor := SiteTrafficVisitor{Site: k.site, Day: k.day, IP: k.ip}
+			res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&visitor)
+			if res.Error != nil {
+				return res.Error
+			}
 			days[dk].UV += res.RowsAffected // 每日去重，与 IP 的 last_day 无关
 		}
 		for _, day := range days {
@@ -434,11 +495,28 @@ func (m *Module) cleanLoop() {
 }
 
 func (m *Module) cleanOnce() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	// 不取 m.mu：清理只做数据库删除，不触碰 buf/offsets 内存态；
+	// 大量行分批回收时分钟级采集不被阻塞（OBS-02 清理停顿受控）。
 	cut := time.Now().Add(-ipRetention)
 	if err := m.db.Where("last_at < ?", cut).Delete(&SiteTrafficIP{}).Error; err != nil {
 		slog.Warn("traffic: 清理过期 IP 明细失败", "err", err)
+	}
+	// OBS-02：封存窗口外的日访客去重集合分批清理。UV 已在日汇总定稿，
+	// flush 对封存天不再插去重行，迟到日志不会重复增 UV。每批独立提交，
+	// 批间让出数据库，避免单条大 DELETE 的长事务停顿。
+	cutoff := visitorCutoff()
+	const batch = 5000
+	for round := 0; round < 2000; round++ {
+		res := m.db.Where("day < ? AND rowid IN (SELECT rowid FROM site_traffic_visitors WHERE day < ? LIMIT ?)",
+			cutoff, cutoff, batch).Delete(&SiteTrafficVisitor{})
+		if res.Error != nil {
+			slog.Warn("traffic: 清理封存日访客集合失败", "err", res.Error)
+			break
+		}
+		if res.RowsAffected == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	// 日访客去重记录与日汇总一同保留，迟到日志不能因清理而重复增加 UV。
 	if err := m.db.Where("path NOT IN (SELECT '/var/log/nginx/hanyuxin_' || name || '.access.log' FROM sites)").
