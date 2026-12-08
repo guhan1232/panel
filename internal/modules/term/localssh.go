@@ -376,15 +376,18 @@ func localSSHEnableKey(c *gin.Context) {
 		return
 	}
 	// 有效配置已开启公钥认证则不动 sshd_config
+	var rollback func()
 	if out, terr := sshdTOutput(); terr == nil {
 		if parseSshdT(out)["pubkeyauthentication"] == "no" {
-			if err := setSshdOption("PubkeyAuthentication", "yes"); err != nil {
+			rb, err := setSshdOption("PubkeyAuthentication", "yes")
+			if err != nil {
 				core.Err(c, 500, "启用公钥认证失败: "+err.Error())
 				return
 			}
+			rollback = rb
 		}
 	}
-	if err := validateAndReload(); err != nil {
+	if err := validateAndReload(rollback); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
@@ -432,11 +435,12 @@ func localSSHPasswordAuth(c *gin.Context) {
 		}
 		value = "no"
 	}
-	if err := setSshdOption("PasswordAuthentication", value); err != nil {
+	rollback, err := setSshdOption("PasswordAuthentication", value)
+	if err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	if err := validateAndReload(); err != nil {
+	if err := validateAndReload(rollback); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
@@ -500,13 +504,23 @@ func backupFile(path string) (string, error) {
 
 // setSshdOption 修改 sshd 配置：备份 → 全部配置文件统一改写 →
 // sshd -T 生效值验证 → 失败回滚。语法校验与重载由调用方 validateAndReload 完成。
-func setSshdOption(key, value string) error {
+// DATA-12：关键字不存在的文件不追加（防 Include 子配置重复写入），仅主配置追加；
+// 任一文件写入失败立即回滚全部已改文件；返回 rollback 闭包供 validateAndReload
+// 在语法校验失败/reload+restart 双失败时恢复原文（此前失败路径未完整恢复）。
+func setSshdOption(key, value string) (func(), error) {
 	files := sshdConfigFiles()
 	if len(files) == 0 {
-		return errors.New("未找到 sshd 配置文件（" + sshdConfigPath + "）")
+		return nil, errors.New("未找到 sshd 配置文件（" + sshdConfigPath + "）")
 	}
 	originals := map[string]string{}
 	changed := map[string]bool{}
+	rollback := func() {
+		for path := range changed {
+			if orig, ok := originals[path]; ok {
+				_ = os.WriteFile(path, []byte(orig), 0o600)
+			}
+		}
+	}
 	for _, path := range files {
 		b, err := os.ReadFile(path)
 		if err != nil {
@@ -514,12 +528,16 @@ func setSshdOption(key, value string) error {
 		}
 		originals[path] = string(b)
 		newContent, did := rewriteSshdOption(string(b), key, value)
-		if did && newContent != originals[path] {
+		// DATA-12：关键字不存在的文件不追加（防 conf.d 子配置重复写入），仅主配置追加
+		appendHere := !did && path == sshdConfigPath
+		if (did || appendHere) && newContent != originals[path] {
 			if _, err := backupFile(path); err != nil {
-				return fmt.Errorf("备份 %s 失败: %w", path, err)
+				rollback()
+				return nil, fmt.Errorf("备份 %s 失败: %w（已回滚已修改文件）", path, err)
 			}
 			if err := os.WriteFile(path, []byte(newContent), 0o600); err != nil {
-				return fmt.Errorf("写入 %s 失败: %w", path, err)
+				rollback()
+				return nil, fmt.Errorf("写入 %s 失败: %w（已回滚已修改文件）", path, err)
 			}
 			changed[path] = true
 		}
@@ -533,17 +551,18 @@ func setSshdOption(key, value string) error {
 		ok = true // 无 sshd -T 环境时以 sshd -t 语法校验兜底（validateAndReload）
 	}
 	if !ok {
-		for path := range changed {
-			_ = os.WriteFile(path, []byte(originals[path]), 0o600)
-		}
-		return fmt.Errorf("修改 %s=%s 未生效（可能被 Include 或 Match 块覆盖），已自动回滚；请检查 %s", key, value, sshdConfigPath)
+		rollback()
+		return nil, fmt.Errorf("修改 %s=%s 未生效（可能被 Include 或 Match 块覆盖），已自动回滚；请检查 %s", key, value, sshdConfigPath)
 	}
 	slog.Info("sshd 配置已修改", "key", key, "value", value)
-	return nil
+	return rollback, nil
 }
 
 // validateAndReload sshd -t 语法校验 + 重载服务（校验不过不重载）。
-func validateAndReload() error {
+// DATA-12：语法校验失败、reload 与 restart 双失败时调用 rollback 恢复配置原文——
+// 此前语法校验失败仅提示「已保留原配置」而新配置仍在盘上（sshd 起不来即失联），
+// reload 失败继续 restart 掩盖风险；失败恢复而非用 restart 掩盖。
+func validateAndReload(rollback func()) error {
 	checked := false
 	for _, bin := range []string{"sshd", "/usr/sbin/sshd", "/usr/local/sbin/sshd"} {
 		if _, code, err := runLocal("localssh", 8*time.Second, bin, "-t"); err == nil && code == 0 {
@@ -552,15 +571,21 @@ func validateAndReload() error {
 		}
 	}
 	if !checked {
-		return errors.New("sshd 语法校验失败（sshd -t 未通过），已保留原配置；请检查 sshd_config")
+		if rollback != nil {
+			rollback()
+		}
+		return errors.New("sshd 语法校验失败（sshd -t 未通过），已回滚保留原配置；请检查 sshd_config")
 	}
 	name, _ := sshdService()
 	if name == "" {
 		return errors.New("未检测到 sshd 服务，请确认服务器已安装 OpenSSH Server")
 	}
 	if _, code, err := runLocal("localssh", 15*time.Second, "systemctl", "reload", name); err != nil || code != 0 {
-		if _, code, err := runLocal("localssh", 20*time.Second, "systemctl", "restart", name); err != nil || code != 0 {
-			return errors.New("sshd 配置已写入并校验，但重载服务失败，请手动执行 systemctl reload sshd")
+		if _, code, rerr := runLocal("localssh", 20*time.Second, "systemctl", "restart", name); rerr != nil || code != 0 {
+			if rollback != nil {
+				rollback()
+			}
+			return errors.New("sshd 重载与重启均失败，已回滚保留原配置；请手动检查 sshd 服务状态后重试")
 		}
 	}
 	return nil

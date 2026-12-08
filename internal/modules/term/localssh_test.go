@@ -389,9 +389,13 @@ func TestSetSshdOptionRollbackOnVerifyFail(t *testing.T) {
 	// 替身 sshd -T 恒返回 yes：目标 no 永远不生效 → 必须回滚
 	stubLocal(t, "port 22\npasswordauthentication yes\npubkeyauthentication yes\n")
 	tempSSHConfig(t, "Port 22\nPasswordAuthentication yes\n")
-	err := setSshdOption("PasswordAuthentication", "no")
+	rb, err := setSshdOption("PasswordAuthentication", "no")
 	if err == nil {
 		t.Fatal("生效值验证失败应报错")
+	}
+	// DATA-12：验证失败路径内部已回滚，rollback 应为 nil（无需调用方再回滚）
+	if rb != nil {
+		t.Fatal("验证失败路径内部已回滚，rollback 应为 nil")
 	}
 	content, _ := os.ReadFile(sshdConfigPath)
 	if !strings.Contains(string(content), "PasswordAuthentication yes") || strings.Contains(string(content), "PasswordAuthentication no") {
@@ -416,8 +420,12 @@ func TestSetSshdOptionWithIncludeOverrides(t *testing.T) {
 	if err := os.WriteFile(cloudInit, []byte("PasswordAuthentication yes\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := setSshdOption("PasswordAuthentication", "no"); err != nil {
+	rollback, err := setSshdOption("PasswordAuthentication", "no")
+	if err != nil {
 		t.Fatalf("改写失败: %v", err)
+	}
+	if rollback == nil {
+		t.Fatal("成功改写后应返回 rollback 闭包（供 validateAndReload 失败时恢复原文）")
 	}
 	for _, path := range []string{sshdConfigPath, cloudInit} {
 		content, _ := os.ReadFile(path)
