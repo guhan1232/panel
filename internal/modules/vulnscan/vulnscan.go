@@ -407,11 +407,18 @@ func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component,
 		wg.Add(1)
 		go func(bi int, batch []component) {
 			defer wg.Done()
-			sem <- struct{}{}
+			// OBS-09：获取并发槽监听扫描总 ctx——总超时/取消后不再排队执行
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				resCh <- batchRes{idx: bi, comps: batch, err: ctx.Err()}
+				return
+			}
 			defer func() { <-sem }()
 			call := func() ([]VulnFinding, error) {
-				// 批级超时：独立于扫描整体 ctx，单批失败不拖垮其他批
-				bctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSec)*time.Second)
+				// 批级超时：独立于扫描整体 ctx 的时长（单批失败不拖垮其他批），
+				// 但派生自总 ctx——整体取消时进行中的批次同步终止。
+				bctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutSec)*time.Second)
 				defer cancel()
 				return m.aiBatch(bctx, cfg, os, batch)
 			}

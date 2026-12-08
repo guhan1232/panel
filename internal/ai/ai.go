@@ -147,10 +147,15 @@ func (c Config) Chat(ctx context.Context, system, user string, jsonMode bool) (s
 	}
 
 	data, status, err := call(jsonMode, true)
-	if err == nil && status >= 400 && hasErr(data) {
+	// OBS-09：401/403 认证失败与 429 限流不触发参数兼容降级——参数调整不会改变
+	// 认证/限流结果，降级重试只会叠加无效请求；仅参数不支持类错误逐级降级。
+	notDegradable := func(s int) bool {
+		return s == http.StatusUnauthorized || s == http.StatusForbidden || s == http.StatusTooManyRequests
+	}
+	if err == nil && status >= 400 && hasErr(data) && !notDegradable(status) {
 		// 逐级降级：reasoning_effort 不被支持 → 去掉；response_format 不被支持 → 去掉
 		data, status, err = call(jsonMode, false)
-		if err == nil && status >= 400 && hasErr(data) && jsonMode {
+		if err == nil && status >= 400 && hasErr(data) && jsonMode && !notDegradable(status) {
 			data, status, err = call(false, false)
 		}
 	}

@@ -5,7 +5,9 @@
 package vulnscan
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -307,7 +309,12 @@ func (m *Module) runFixHandler(c *gin.Context) {
 	var body struct {
 		Components []string `json:"components"`
 	}
-	_ = c.ShouldBindJSON(&body) // 空体 = 全部
+	// OBS-10：畸形 JSON 不得静默降级为「全部目标」——解析失败直接 400 退出；
+	// 仅空请求体（EOF）或合法 JSON 未提供 components 时才回落扫描结果全量。
+	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
+		core.BindErr(c, err)
+		return
+	}
 	targets, err := m.fixTargets(body.Components)
 	if err != nil {
 		core.Err(c, 400, err.Error())
