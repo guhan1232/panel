@@ -41,3 +41,9 @@ app/build/
 # 本地开发工具与临时产物
 .zcode/
 azapp-gap/
+
+# 本地工件（全仓库优化审查 REL-09 仓库卫生）
+/node_modules/
+/web/tsconfig.tsbuildinfo
+/.security/
+/server.exe~

@@ -306,3 +306,94 @@ func TestSwitchFwFirewalldBatchAllow(t *testing.T) {
 		t.Fatalf("调用序列不符（应为批量放行）:\n got: %v\nwant: %v", calls, want)
 	}
 }
+// OBS-11：ufw 放行失败必须中止启用——enable 不得出现在命令序列中。
+func TestSwitchFwUfwAllowFailAbortsEnable(t *testing.T) {
+	oldRunner, oldPanel := runFirewall, panelListen
+	t.Cleanup(func() { runFirewall, panelListen = oldRunner, oldPanel; resetDetect() })
+	panelListen = ":27958"
+	resetDetect()
+	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case name == "firewall-cmd" && joined == "--version":
+			return "", 1, fmt.Errorf("not installed")
+		case name == "ufw" && joined == "--version":
+			return "ufw 0.36", 0, nil
+		case name == "sh" && (strings.Contains(joined, "ss -tlnp") || strings.Contains(joined, "sshd_config")):
+			return "", 0, nil // SSH 端口探测回退 22
+		case name == "ufw" && joined == "allow 22/tcp":
+			return "error: bad rule", 1, nil // 防自锁放行失败
+		}
+		t.Errorf("放行失败后不应继续执行: %s %s", name, joined)
+		return "", 0, nil
+	}
+	router := gin.New()
+	router.POST("/switch", switchFw)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/switch", strings.NewReader(`{"enabled":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Code == 0 {
+		t.Fatalf("放行失败必须报错而非启用成功: %s", w.Body.String())
+	}
+	if !strings.Contains(resp.Msg, "自锁") {
+		t.Fatalf("错误信息应说明防自锁中止原因: %q", resp.Msg)
+	}
+}
+
+// OBS-11：firewalld 批量放行失败必须回滚停用（disable），reload 不再执行。
+func TestSwitchFwFirewalldAllowFailRollsBack(t *testing.T) {
+	oldRunner, oldPanel := runFirewall, panelListen
+	t.Cleanup(func() { runFirewall, panelListen = oldRunner, oldPanel; resetDetect() })
+	panelListen = ":27958"
+	resetDetect()
+	rolledBack := false
+	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case name == "ufw" && joined == "--version":
+			return "", 1, fmt.Errorf("not installed")
+		case name == "firewall-cmd" && joined == "--version":
+			return "firewalld 1.2", 0, nil
+		case name == "sh" && strings.Contains(joined, "systemctl enable --now firewalld"):
+			return "", 0, nil
+		case name == "sh" && strings.Contains(joined, "disable --now firewalld"):
+			rolledBack = true
+			return "", 0, nil
+		case name == "sh" && (strings.Contains(joined, "ss -tlnp") || strings.Contains(joined, "sshd_config")):
+			return "", 0, nil
+		case name == "firewall-cmd" && strings.Contains(joined, "--add-port"):
+			return "", 1, nil // 批量放行失败
+		case name == "firewall-cmd" && joined == "--reload":
+			t.Fatal("放行失败后不得执行 reload")
+			return "", 0, nil
+		}
+		return "", 0, nil
+	}
+	router := gin.New()
+	router.POST("/switch", switchFw)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/switch", strings.NewReader(`{"enabled":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Code == 0 {
+		t.Fatalf("放行失败必须报错: %s", w.Body.String())
+	}
+	if !rolledBack {
+		t.Fatal("放行失败后未执行 firewalld 回滚停用")
+	}
+}

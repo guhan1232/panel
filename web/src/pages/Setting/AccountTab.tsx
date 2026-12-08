@@ -118,6 +118,16 @@ export default function AccountTab({ model }: { model: SettingModel }) {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {model.faReplacing ? (
+                <Input
+                  value={model.faOldCode}
+                  placeholder="旧验证器 6 位动态码"
+                  className="w-[210px] font-mono"
+                  maxLength={6}
+                  aria-label="旧两因素验证码"
+                  onChange={model.setFaOldCode}
+                />
+              ) : null}
               <Input
                 value={model.faCode}
                 placeholder="6 位动态码"
@@ -128,6 +138,19 @@ export default function AccountTab({ model }: { model: SettingModel }) {
               />
               <Button type="primary" loading={model.faSaving} onClick={() => void model.confirm2fa()}>确认启用</Button>
             </div>
+            {model.faReplacing ? (
+              <div className="mt-2">
+                <Input
+                  type="password"
+                  value={model.faPassword}
+                  placeholder="登录密码（更换 2FA 需要验证）"
+                  className="w-[280px]"
+                  autoComplete="current-password"
+                  aria-label="登录密码"
+                  onChange={model.setFaPassword}
+                />
+              </div>
+            ) : null}
           </>
         ) : (
           <Alert tone="neutral">尚未绑定或已解除。</Alert>

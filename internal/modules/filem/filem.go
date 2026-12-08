@@ -371,12 +371,10 @@ func (m *Module) delete(c *gin.Context) {
 		}
 		name := fmt.Sprintf("%d-%s", time.Now().UnixNano()+int64(i), filepath.Base(p))
 		if err := os.Rename(p, filepath.Join(recycle, name)); err != nil {
-			// 跨磁盘等场景回退为直接删除
-			if err2 := os.RemoveAll(p); err2 != nil {
-				msgs = append(msgs, fmt.Sprintf("%s: %v", p, err2))
-			} else {
-				msgs = append(msgs, fmt.Sprintf("%s: 已直接删除（无法移入回收站）", p))
-			}
+			// DATA-03：回收失败绝不退化为永久删除——无论跨盘还是其他错误，一律保留
+			// 原文件并明确提示；跨盘回收需要复制暂存+完整性验证后再删源，未实现前
+			// 保留源数据是唯一安全行为，用户可改为「移动到同盘路径」或手动处理。
+			msgs = append(msgs, fmt.Sprintf("%s: 无法移入回收站（%v），原文件已保留", p, err))
 			continue
 		}
 		_ = writeRecycleMeta(root, name, recycleMeta{

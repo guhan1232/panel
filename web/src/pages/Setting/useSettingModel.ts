@@ -214,6 +214,9 @@ export function useSettingModel() {
   const [faURL, setFaURL] = useState('')
   const [faCode, setFaCode] = useState('')
   const [faSaving, setFaSaving] = useState(false)
+  const [faReplacing, setFaReplacing] = useState(false) // SEC-04：已启用 2FA 的更换流程（需旧码+密码）
+  const [faOldCode, setFaOldCode] = useState('')
+  const [faPassword, setFaPassword] = useState('')
   const [revokingOthers, setRevokingOthers] = useState(false)
 
   const loadSessions = async () => {
@@ -268,6 +271,10 @@ export function useSettingModel() {
   }
 
   const setup2fa = async () => {
+    const st: any = await api.get('/setting/2fa/status')
+    setFaReplacing(!!st?.enabled)
+    setFaOldCode('')
+    setFaPassword('')
     const d: any = await api.post('/setting/2fa/setup')
     setFaSecret(d.secret)
     setFaURL(d.url)
@@ -275,9 +282,18 @@ export function useSettingModel() {
   }
 
   const confirm2fa = async () => {
+    // SEC-04：更换已启用的 2FA 需旧因子验证码 + 账号密码，仅凭会话不能覆盖旧因子
+    if (faReplacing && (!faOldCode || faOldCode.length < 6 || !faPassword)) {
+      toast.warning('更换两因素验证需输入旧验证码与登录密码')
+      return
+    }
     setFaSaving(true)
     try {
-      await api.post('/setting/2fa/enable', { secret: faSecret, code: faCode })
+      await api.post('/setting/2fa/enable', {
+        secret: faSecret, code: faCode,
+        old_code: faReplacing ? faOldCode : undefined,
+        password: faReplacing ? faPassword : undefined,
+      })
       toast.success('两因素验证已启用，下次登录需输入动态码')
       setFaSecret('')
     } finally {
@@ -820,12 +836,9 @@ export function useSettingModel() {
         certPath = c.cert_path
         keyPath = c.key_path
       }
-      // 已存在则先删除旧配置再重建（幂等）
-      if (proxySite) {
-        await api.delete('/website/' + proxySite.site?.id)
-        setProxySite(null)
-      }
-      await api.post('/sites', {
+      // WEB-19：重配反代优先更新既有站点（原 /website/:id 是错误路由 404 静默失效，
+      // 且"先删后建"在创建失败时留下反代失联窗口）；站点路由为 /sites/:id。
+      const payload = {
         name: 'panel-proxy',
         type: 'proxy',
         system: true,
@@ -835,7 +848,12 @@ export function useSettingModel() {
         ssl_key: keyPath,
         force_https: !!proxyForm.forceHttps && !!certPath,
         enabled: true
-      }, { timeout: 120000 })
+      }
+      if (proxySite?.site?.id) {
+        await api.put('/sites/' + proxySite.site.id, payload, { timeout: 120000 })
+      } else {
+        await api.post('/sites', payload, { timeout: 120000 })
+      }
       toast.success('反代已启用：请确认域名 A 记录已指向服务器公网 IP，然后用 https://' + domain + '/s/入口 访问')
       loadProxy()
     } finally {
@@ -1390,7 +1408,7 @@ export function useSettingModel() {
     sessions, loadSessions, revokingOthers, revokeOthers, revoke,
     newUsername, setNewUsername, savingName, saveUsername,
     pwdForm, updatePwdForm, saving, submit,
-    faSecret, faURL, faCode, setFaCode, faSaving, setup2fa, confirm2fa, disable2fa,
+    faSecret, faURL, faCode, setFaCode, faSaving, faReplacing, faOldCode, setFaOldCode, faPassword, setFaPassword, setup2fa, confirm2fa, disable2fa,
     sessionPolicy, updateSessionPolicy, policySaving, savePolicy, loadPolicy,
     /* API 与 MCP */
     apiToken, mcpToken, apiRevealed, setApiRevealed, tokenBusy, permSaving,

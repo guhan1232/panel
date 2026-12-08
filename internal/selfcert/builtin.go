@@ -3,6 +3,7 @@ package selfcert
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"embed"
 	"encoding/pem"
@@ -215,7 +216,17 @@ func ReplaceSelfSigned(certPath, keyPath string) (bool, error) {
 	return true, nil
 }
 
-func writeCertPair(certPath, keyPath string, certPEM, keyPEM []byte) error {
+// WriteCertPair 证书/私钥成对发布（SEC-10）：
+//  1. 先在内存验证新证书对可配对解析，拒绝发布不匹配的一对；
+//  2. 先发布证书、再发布私钥（热加载按 cert mtime 触发，中途窗口 LoadX509KeyPair
+//     失败会沿用已加载证书，握手不中断）；
+//  3. 私钥发布失败时把证书回滚为旧内容，保证最终留在磁盘上的是配对一致的一组，
+//     重启后不会出现"新 cert + 旧 key"或"旧 cert + 新 key"的失配。
+func WriteCertPair(certPath, keyPath string, certPEM, keyPEM []byte) error {
+	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+		return fmt.Errorf("新证书对配对校验失败: %w", err)
+	}
+	oldCert, certErr := os.ReadFile(certPath)
 	if err := os.WriteFile(certPath+".tmp", certPEM, 0o644); err != nil {
 		return err
 	}
@@ -223,15 +234,26 @@ func writeCertPair(certPath, keyPath string, certPEM, keyPEM []byte) error {
 		_ = os.Remove(certPath + ".tmp")
 		return err
 	}
-	if err := os.Rename(keyPath+".tmp", keyPath); err != nil {
-		_ = os.Remove(certPath + ".tmp")
+	if err := os.Rename(certPath+".tmp", certPath); err != nil {
 		_ = os.Remove(keyPath + ".tmp")
 		return err
 	}
-	if err := os.Rename(certPath+".tmp", certPath); err != nil {
+	if err := os.Rename(keyPath+".tmp", keyPath); err != nil {
+		// 回滚证书到旧内容：磁盘上保留 旧cert + 旧key 的有效配对
+		if certErr == nil {
+			_ = os.WriteFile(certPath, oldCert, 0o644)
+		} else {
+			_ = os.Remove(certPath)
+		}
+		_ = os.Remove(keyPath + ".tmp")
 		return err
 	}
 	return nil
+}
+
+// writeCertPair 内部调用统一走导出的成对发布实现。
+func writeCertPair(certPath, keyPath string, certPEM, keyPEM []byte) error {
+	return WriteCertPair(certPath, keyPath, certPEM, keyPEM)
 }
 
 func cleanSANs(ips []net.IP, dns []string) ([]net.IP, []string, error) {

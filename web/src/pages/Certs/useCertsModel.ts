@@ -127,12 +127,17 @@ export function useCertsModel() {
 
   const doIssue = async () => {
     if (!issue.domains || !issue.email) return toast.warning('请填写域名与邮箱')
+    // WEB-11：DNS-01 必须把服务商与凭据送到接口（后端 dns_provider/dns_fields 已支持），
+    // 其他挑战类型不发送无关 DNS 秘密；IP 证书不支持 DNS-01。
+    const isDnsChallenge = !isIPCert && issue.challenge === 'dns01'
+    if (isDnsChallenge && !issue.dns_provider) return toast.warning('DNS-01 验证需选择 DNS 服务商')
     setIssuing(true)
     try {
       await api.post('/certs/issue', {
         domains: issue.domains.split(/[,;\s]+/).filter(Boolean), email: issue.email, staging: issue.staging,
         ca: issue.ca, eab_kid: issue.eab_kid || '', eab_hmac: issue.eab_hmac || '',
-        challenge: isIPCert && issue.challenge === 'dns01' ? 'http01' : issue.challenge
+        challenge: isIPCert && issue.challenge === 'dns01' ? 'http01' : issue.challenge,
+        ...(isDnsChallenge ? { dns_provider: issue.dns_provider, dns_fields: issue.dns_fields } : {})
       }, { timeout: 200000 })
       toast.success('签发成功')
       setIssueDlg(false)

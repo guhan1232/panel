@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 )
@@ -77,8 +79,17 @@ func randomToken(n int) string {
 func Load(path string) (*Config, error) {
 	cfg := &Config{}
 	if data, err := os.ReadFile(path); err == nil {
+		// SEC-09：空/全空白配置文件会被 yaml 解析成空结构，默认补齐逻辑不会恢复
+		// 入口与 TLS——拒绝静默降级启动，保留原文件便于从备份恢复。
+		if len(bytes.TrimSpace(data)) == 0 {
+			return nil, fmt.Errorf("配置文件 %s 为空，拒绝静默降级启动（请从备份恢复 config.yaml）", path)
+		}
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("解析配置 %s: %w", path, err)
+		}
+		// 缺少安全入口的配置不属于有效配置（无入口面板不可访问）；报错而非无声生成。
+		if cfg.Server.Entrance == "" {
+			return nil, fmt.Errorf("配置文件 %s 缺少安全入口（server.entrance），拒绝静默降级启动（请从备份恢复）", path)
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -138,7 +149,14 @@ func applyDefaults(cfg *Config) {
 	}
 }
 
+// saveMu 保存串行化（SEC-09）：临时文件名固定，并发保存不能交错写出。
+var saveMu sync.Mutex
+
+// Save 原子化写入配置（SEC-09）：同目录临时文件 + fsync + rename 替换，
+// 避免写一半/磁盘满/中断在 config.yaml 留下空内容导致重启后入口与 TLS 丢失。
 func (c *Config) Save(path string) error {
+	saveMu.Lock()
+	defer saveMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -146,5 +164,29 @@ func (c *Config) Save(path string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// Go 的 os.Rename 在 Windows/Linux 上均覆盖已存在目标（MoveFileEx REPLACE_EXISTING / rename(2)）
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }

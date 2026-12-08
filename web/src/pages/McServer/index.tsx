@@ -226,7 +226,7 @@ export default function McServerPage() {
               <NumberField value={model.form.port} min={1024} max={65535} aria-label="端口" onChange={(value) => model.updateForm({ port: value })} />
             </FormField>
             <FormField label="下载源">
-              <SelectField value={model.form.source} options={model.sourceOptions} ariaLabel="下载源" onChange={(value) => model.updateForm({ source: String(value) })} />
+              <SelectField value={model.form.source} options={model.sourceOptions} ariaLabel="下载源" onChange={(value) => void model.onSourceChange(String(value))} />
             </FormField>
           </div>
 

@@ -209,27 +209,32 @@ func (m *Module) execute(scan *VulnScan) {
 	} else if len(extraNotes) > 0 {
 		aiSummary += "\n\n" + strings.Join(extraNotes, "\n")
 	}
-	if len(findings) > 0 {
-		m.db.Where("scan_id = ?", scan.ID).Delete(&VulnFinding{})
-		for i := range findings {
-			findings[i].ScanID = scan.ID
-			findings[i].CreatedAt = time.Now()
-		}
-		m.db.CreateInBatches(findings, 100)
-	}
+	// OBS-08：发现与完成状态/计数同事务提交，任何一步失败不得把扫描标为 done
+	//（分步写+忽略错误会让"done 但无发现"或"部分提交"伪装成成功）。
 	now := time.Now()
-	scan.FinishedAt = &now
-	scan.Status = "done"
-	scan.ComponentCount = len(comps)
-	scan.HighCount, scan.MedCount, scan.LowCount = high, med, low
-	scan.OSVOK = osvOK
-	scan.OSVAttempted = osvAttempted
-	scan.Summary = aiSummary
-	m.db.Model(&VulnScan{}).Where("id = ?", scan.ID).Updates(map[string]any{
-		"finished_at": now, "status": "done", "step": "",
-		"component_count": len(comps), "high_count": high, "med_count": med, "low_count": low,
-		"osv_ok": osvOK, "osv_attempted": osvAttempted, "summary": aiSummary, "error": "",
+	err := m.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("scan_id = ?", scan.ID).Delete(&VulnFinding{}).Error; err != nil {
+			return err
+		}
+		if len(findings) > 0 {
+			for i := range findings {
+				findings[i].ScanID = scan.ID
+				findings[i].CreatedAt = time.Now()
+			}
+			if err := tx.CreateInBatches(findings, 100).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Model(&VulnScan{}).Where("id = ?", scan.ID).Updates(map[string]any{
+			"finished_at": now, "status": "done", "step": "",
+			"component_count": len(comps), "high_count": high, "med_count": med, "low_count": low,
+			"osv_ok": osvOK, "osv_attempted": osvAttempted, "summary": aiSummary, "error": "",
+		}).Error
 	})
+	if err != nil {
+		slog.Error("扫描结果落库失败，扫描不标 done（可重试）", "scan", scan.ID, "err", err)
+		return
+	}
 	slog.Info("漏洞扫描完成", "scan", scan.ID, "components", len(comps), "findings", len(findings))
 	m.pruneHistory(20)
 }
@@ -247,8 +252,14 @@ func (m *Module) pruneHistory(keep int) {
 	if len(ids) == 0 {
 		return
 	}
-	m.db.Where("id IN ?", ids).Delete(&VulnFinding{})
-	m.db.Where("id IN ?", ids).Delete(&VulnScan{})
+	// OBS-08：发现表按 scan_id 关联删除（原误用发现自身主键 id，会误删其他扫描的
+	// 发现并留下孤儿）；两表删除同事务，任一失败整体回滚不产生半清状态。
+	_ = m.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("scan_id IN ?", ids).Delete(&VulnFinding{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id IN ?", ids).Delete(&VulnScan{}).Error
+	})
 }
 
 // matchOSV 对系统包批量做 OSV 单包查询，按组件聚合为发现行。

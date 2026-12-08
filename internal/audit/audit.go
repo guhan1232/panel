@@ -44,9 +44,19 @@ func truncate(s string, n int) string {
 
 var sensitiveKeys = regexp.MustCompile(`(?i)(pass(word|wd|phrase)|pwd|secret|token|bind[_ -]?key|api[_ -]?key|private[_ -]?key|auth|credential)`)
 
+// 路由级零秘密策略（SEC-01）：正文携带密码/旧密码但键名（old/new）不命中通用敏感键
+// 规则的路由，直接不记录请求正文——只保留操作者、动作、状态与耗时元信息。
+// 历史记录读取时经过同一净化，旧日志中已落盘的秘密不会再展示。
+var secretFreeRoutes = map[string]bool{
+	"/api/setting/password": true, // 改密：old/new 为新旧密码，任何分支（成功/失败）都不落盘
+}
+
 // 认证端点默认不记录任何自由字段；登录仅保留已知的非秘密标识。
 // 不对认证秘密生成摘要，历史记录也在读取时经过同一白名单。
 func sanitizeRequestBody(path string, raw []byte) string {
+	if secretFreeRoutes[path] {
+		return "{}"
+	}
 	if path == "/api/auth" || strings.HasPrefix(path, "/api/auth/") {
 		out := map[string]any{}
 		var fields map[string]any

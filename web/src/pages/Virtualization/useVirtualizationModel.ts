@@ -215,12 +215,15 @@ export function useVirtualizationModel() {
     if (!f.vcpu || !f.memGB || !f.diskGB) return toast.warning('请填写 CPU / 内存 / 磁盘')
     if (f.engine === 'kvm' && !f.image.trim()) return toast.warning(f.mode === 'iso' ? '请选择 ISO 镜像' : '请选择云镜像')
     if (f.engine === 'kvm' && f.mode === 'cloud' && !f.password.trim()) return toast.warning('请填写注入密码（cloud-init）')
+    // WEB-17：Incus 用户选择的是镜像别名（f.alias），此前提交仍取 f.image 发送空值——
+    // 按引擎区分：Incus 把 alias 映射到后端 image 字段。
+    if (f.engine === 'incus' && !f.alias.trim()) return toast.warning('请选择镜像别名')
     setCreating(true)
     try {
       await api.post('/virt/instances', {
         engine: f.engine, type: f.engine === 'kvm' ? 'vm' : f.type,
         name: f.name, vcpu: f.vcpu, memory_mb: Math.round(f.memGB * 1024), disk_gb: f.diskGB,
-        dist: f.dist, release: f.release, image: f.image, mode: f.mode,
+        dist: f.dist, release: f.release, image: f.engine === 'incus' ? f.alias : f.image, mode: f.mode,
         user: f.user, password: f.password, bridge: f.bridge, macvtap: f.macvtap
       }, { timeout: 60000 })
       toast.success('创建任务已开始（模板/镜像下载需数分钟），请关注任务进度')

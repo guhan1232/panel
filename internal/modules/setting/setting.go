@@ -378,12 +378,10 @@ func (m *Module) SyncPanelCert(certPEM, keyPEM []byte) {
 		slog.Error("面板私钥续期回写：创建目录失败", "dir", filepath.Dir(keyPath), "err", err)
 		return
 	}
-	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+	// SEC-10：成对发布——配对校验 + 失败回滚，绝不留下 cert/key 失配的落盘状态
+	//（热加载会沿用已加载证书，但重启后读盘就是失配对）。
+	if err := selfcert.WriteCertPair(certPath, keyPath, certPEM, keyPEM); err != nil {
 		slog.Error("面板证书续期回写失败", "cert", certPath, "err", err)
-		return
-	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
-		slog.Error("面板私钥续期回写失败", "key", keyPath, "err", err)
 		return
 	}
 	slog.Info("面板 HTTPS 证书已自动续期并回写（免重启生效）", "cert", certPath)
@@ -397,12 +395,9 @@ func (m *Module) writePanelCertAndRestart(certPEM, keyPEM []byte, panelDir, mode
 	}
 	certPath := filepath.Join(panelDir, "panel.crt")
 	keyPath := filepath.Join(panelDir, "panel.key")
-	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
-		slog.Error("写证书失败", "err", err)
-		return
-	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
-		slog.Error("写私钥失败", "err", err)
+	// SEC-10：成对发布（配对校验 + 失败回滚）；证书落盘失败不得继续写配置/重启
+	if err := selfcert.WriteCertPair(certPath, keyPath, certPEM, keyPEM); err != nil {
+		slog.Error("写面板证书对失败", "err", err)
 		return
 	}
 	m.cfg.Server.TLS.Enabled = true

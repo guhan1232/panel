@@ -131,7 +131,9 @@ export function useMcServerModel() {
 
   const [createDlg, setCreateDlg] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [form, setForm] = useState<McCreateForm>(emptyCreateForm())
+  // WEB-16：form 用 useRefState（ref 与 state 成对更新）——换核心/换源后异步回调
+  // 读 formRef 拿「当下」值，避免闭包旧值请求上一个核心/源。
+  const [form, formRef, setForm] = useRefState<McCreateForm>(emptyCreateForm())
   const [versions, setVersions] = useState<any[]>([])
   const [versLoading, setVersLoading] = useState(false)
 
@@ -266,6 +268,8 @@ export function useMcServerModel() {
     setForm((current) => ({ ...current, name: '', mc_version: '' }))
     setCreateDlg(true)
     if (!meta.cores?.length) void loadAllRef.current()
+    // WEB-16：首次打开加载默认核心（paper）的版本列表，创建时版本非空校验才成立
+    void loadVersions(form.core || 'paper', form.source)
   }
 
   const onCoreChange = async (core: string) => {
@@ -274,17 +278,34 @@ export function useMcServerModel() {
     if (!core) return
     if (core === 'bds') { updateForm({ port: 19132, java_major: 0 }); return }
     updateForm({ port: 25565 })
-    await loadVersions()
+    // WEB-16：显式传入刚选择的核心——闭包里的 form.core 还是旧值
+    await loadVersions(core, formRef.current.source)
   }
 
-  const loadVersions = async () => {
+  const onSourceChange = async (source: string) => {
+    updateForm({ source })
+    // WEB-16：换源后版本列表需要按新源重新加载
+    if (formRef.current.core && formRef.current.core !== 'bds') await loadVersions(formRef.current.core, source)
+  }
+
+  // WEB-16：版本请求代次——旧请求迟到不得覆盖新选择
+  const versSeq = useRef(0)
+
+  const loadVersions = async (coreArg?: string, sourceArg?: string) => {
+    const core = coreArg ?? formRef.current.core
+    const source = sourceArg ?? formRef.current.source
+    if (!core || core === 'bds') return
+    const seq = ++versSeq.current
     setVersLoading(true)
     try {
-      const d: any = await api.get('/mcservers/versions', { params: { core: form.core, source: form.source } })
+      const d: any = await api.get('/mcservers/versions', { params: { core, source } })
+      if (seq !== versSeq.current) return
       setVersions(d.versions || [])
     } catch {
-      setVersions([])
-    } finally { setVersLoading(false) }
+      if (seq === versSeq.current) setVersions([])
+    } finally {
+      if (seq === versSeq.current) setVersLoading(false)
+    }
   }
 
   const onVersionChange = () => {
@@ -527,7 +548,7 @@ export function useMcServerModel() {
     loading, servers, javas, jLoading, meta,
     createDlg, setCreateDlg, creating, form, updateForm, openCreate,
     coreOptions, sourceOptions: mcSourceOptions, versionOptions, versionHelp, javaOptions,
-    onCoreChange, onVersionChange, loadVersions, doCreate,
+    onCoreChange, onSourceChange, onVersionChange, loadVersions, doCreate,
     instDlg, setInstDlg, instTask, instServerId, setInstServerId, instServerName, instLabel, instTone,
     act, onMore,
     editDlg, setEditDlg, saving, editForm, updateEditForm, doEdit,

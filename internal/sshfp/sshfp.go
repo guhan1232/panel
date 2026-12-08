@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -46,10 +47,12 @@ func fingerprint(pubKey []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Callback 返回带 TOFU 校验的 HostKeyCallback：
-//   - 无记录：记录当前指纹并放行（首次信任）；
+// Callback 返回带 TOFU 校验的 HostKeyCallback（SEC-06：错误 fail-closed）：
+//   - 无记录（且仅 RecordNotFound）：记录当前指纹并放行（首次信任）；
 //   - 有记录且一致：放行；
-//   - 有记录但不一致：拒绝（错误含两侧指纹，提示可能存在中间人或主机重装）。
+//   - 有记录但不一致：拒绝（错误含两侧指纹，提示可能存在中间人或主机重装）；
+//   - 查询的其他错误（缺表/数据库故障）与首次写入失败：一律拒绝连接——
+//     TOFU 失去保护比拒绝连接更危险，不能把「查不到」当「首次」。
 //
 // db 为 nil 时退化为仅日志记录的宽松模式（桌面端等无库场景），不中断连接。
 func Callback(db *gorm.DB, host string, port int) ssh.HostKeyCallback {
@@ -62,14 +65,27 @@ func Callback(db *gorm.DB, host string, port int) ssh.HostKeyCallback {
 		}
 		var rec HostFP
 		err := db.Where("host_port = ?", key).First(&rec).Error
-		if err != nil {
-			// 首次连接：TOFU 记录并放行
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("SSH 指纹查询失败（%v），已拒绝连接：无法确认主机身份，请检查数据库后重试", err)
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// 首次连接：TOFU 记录并放行；写入失败（含并发首次信任的唯一键冲突）按已存记录重读比对
 			rec = HostFP{HostPort: key, Fingerprint: fp, FirstSeen: time.Now(), UpdatedAt: time.Now()}
 			if cerr := db.Create(&rec).Error; cerr != nil {
-				slog.Warn("SSH 指纹记录失败（放行本次连接）", "host", key, "err", cerr)
-			} else {
-				slog.Info("SSH 主机指纹已记录（首次连接）", "host", key, "sha256", fp)
+				var existing HostFP
+				if qerr := db.Where("host_port = ?", key).First(&existing).Error; qerr != nil {
+					return fmt.Errorf("SSH 指纹记录失败（%v），已拒绝连接：无法完成首次信任", cerr)
+				}
+				if subtle.ConstantTimeCompare([]byte(fp), []byte(existing.Fingerprint)) != 1 {
+					return fmt.Errorf(
+						"SSH 主机密钥变更：%s 此前指纹 %s，本次 %s。"+
+							"若主机确已重装/换钥，请在 SSH 主机管理中重置该主机指纹后重连；否则可能存在中间人攻击，请勿继续",
+						key, shortFp(existing.Fingerprint), shortFp(fp))
+				}
+				slog.Warn("SSH 指纹并发写入冲突，已按已存记录比对放行", "host", key, "sha256", fp)
+				return nil
 			}
+			slog.Info("SSH 主机指纹已记录（首次连接）", "host", key, "sha256", fp)
 			return nil
 		}
 		if subtle.ConstantTimeCompare([]byte(fp), []byte(rec.Fingerprint)) == 1 {

@@ -240,7 +240,10 @@ func (m *Module) afterCertChain(certDir string) {
 	}
 	fp := filepath.Join(certDir, "fullchain.pem")
 	var ids []uint
-	if err := m.db.Table("sites").Where("ssl_cert = ?", fp).Pluck("id", &ids); err != nil {
+	// CLOUD-06：Pluck 返回 *gorm.DB，错误必须读 .Error——原代码把结果对象当 error，
+	// 正常成功也会提前 return，证书更新后的 CDN 边缘推送永远不可达。
+	if err := m.db.Table("sites").Where("ssl_cert = ?", fp).Pluck("id", &ids).Error; err != nil {
+		slog.Warn("证书更新后查询绑定站点失败，跳过 CDN 推送", "err", err)
 		return
 	}
 	for _, id := range ids {
@@ -794,9 +797,13 @@ var nginxMu sync.Mutex
 
 // yieldNginx80 nginx 正在运行时临时停止以释放 80 端口（HTTP-01 挑战需要）；
 // 返回恢复函数（未运行或停止失败时返回 nil，无需恢复）。
+// CLOUD-05：is-active --quiet 在服务活跃时退出码 0 且**无任何 stdout**——必须依据
+// 退出码判断；此前误判"stdout != active"会把正常运行中的 nginx 判为未运行，
+// 让位失败导致独占监听的 HTTP-01 挑战必然失败。
 func yieldNginx80(tag string) func() {
-	out, _, err := execx.RunShell(tag, 10*time.Second, "systemctl is-active --quiet nginx")
-	if err != nil || strings.TrimSpace(out) != "active" {
+	_, _, err := execx.RunShell(tag, 10*time.Second, "systemctl is-active --quiet nginx")
+	if err != nil {
+		// 退出码非 0（inactive/failed）或执行失败：无需让位
 		return nil
 	}
 	if _, _, err := execx.RunShell(tag, 30*time.Second, "systemctl stop nginx"); err != nil {

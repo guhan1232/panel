@@ -6,11 +6,14 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/smtp"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,18 +74,36 @@ func SaveWebhook(db *gorm.DB, c WebhookConfig) error {
 	return core.SetSetting(db, core.KNotifyWebhook, string(data))
 }
 
+// maskPlaceholder 只读配置中秘密字段的占位符（与前端约定：回传该值表示未修改）。
+const maskPlaceholder = "******"
+
+// redactErr 从错误文本中打码秘密（SMTP 口令、含 bot token/push key 的 URL），
+// 避免凭据经日志或测试通知的 API 响应泄露（SEC-12）。
+func redactErr(err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	for _, s := range secrets {
+		if s != "" {
+			msg = strings.ReplaceAll(msg, s, maskPlaceholder)
+		}
+	}
+	return errors.New(msg)
+}
+
 // Send 向所有启用渠道推送通知（失败仅记日志，不阻塞调用方）。
 func Send(db *gorm.DB, title, content string) {
 	if e := GetEmail(db); e.Enabled {
 		if err := sendMail(e, title, content); err != nil {
-			slog.Warn("邮件通知发送失败", "err", err)
+			slog.Warn("邮件通知发送失败", "err", redactErr(err, e.Pass))
 		} else {
 			slog.Info("邮件通知已发送", "to", strings.Join(e.To, ","))
 		}
 	}
 	if w := GetWebhook(db); w.Enabled {
 		if err := sendWebhook(w, title, content); err != nil {
-			slog.Warn("Webhook 通知发送失败", "err", err)
+			slog.Warn("Webhook 通知发送失败", "err", redactErr(err, w.URL))
 		} else {
 			slog.Info("Webhook 通知已发送", "type", w.Type)
 		}
@@ -90,7 +111,7 @@ func Send(db *gorm.DB, title, content string) {
 }
 
 func sendMail(c EmailConfig, subject, body string) error {
-	addr := fmt.Sprintf("%s:%d", c.Host, c.Port)
+	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port)) // IPv6 host 兼容
 	from := c.From
 	if from == "" {
 		from = c.User
@@ -102,48 +123,69 @@ func sendMail(c EmailConfig, subject, body string) error {
 	buf.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n")
 	buf.WriteString(body)
 
-	auth := smtp.PlainAuth("", c.User, c.Pass, c.Host)
+	// OBS-12：整条 SMTP 会话有界（拨号 15s + 会话统一 deadline 60s）——卡住的
+	// greeting/认证/DATA 不再无限阻塞唯一告警评估循环。
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	var conn net.Conn
+	var err error
 	if c.SSL {
-		conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: c.Host})
-		if err != nil {
-			return err
-		}
-		defer conn.Close()
-		cl, err := smtp.NewClient(conn, c.Host)
-		if err != nil {
-			return err
-		}
-		defer cl.Close()
-		if err := cl.Auth(auth); err != nil {
-			return err
-		}
-		if err := cl.Mail(from); err != nil {
-			return err
-		}
-		for _, to := range c.To {
-			if err := cl.Rcpt(to); err != nil {
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: c.Host})
+	} else {
+		conn, err = dialer.Dial("tcp", addr)
+	}
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+	cl, err := smtp.NewClient(conn, c.Host)
+	if err != nil {
+		return err
+	}
+	defer cl.Close()
+	if !c.SSL {
+		// 明文路径：服务器支持时显式升级 STARTTLS（与 smtp.SendMail 行为一致且更明确）
+		if ok, _ := cl.Extension("STARTTLS"); ok {
+			if err := cl.StartTLS(&tls.Config{ServerName: c.Host}); err != nil {
 				return err
 			}
 		}
-		w, err := cl.Data()
-		if err != nil {
-			return err
-		}
-		if _, err := w.Write(buf.Bytes()); err != nil {
-			return err
-		}
-		if err := w.Close(); err != nil {
-			return err
-		}
-		return cl.Quit()
 	}
-	return smtp.SendMail(addr, auth, from, c.To, buf.Bytes())
+	auth := smtp.PlainAuth("", c.User, c.Pass, c.Host)
+	if err := cl.Auth(auth); err != nil {
+		return err
+	}
+	if err := cl.Mail(from); err != nil {
+		return err
+	}
+	for _, to := range c.To {
+		if err := cl.Rcpt(to); err != nil {
+			return err
+		}
+	}
+	w, err := cl.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(buf.Bytes()); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return cl.Quit()
 }
 
 // sharedHTTPClient 通知外呼共享客户端（带超时；D8：避免无超时的默认客户端悬挂 goroutine）。
 var sharedHTTPClient = &http.Client{Timeout: 15 * time.Second}
 
+// sendWebhook 对外出口统一脱敏：url.Error 会回显完整 URL（含 bot token/push key），
+// 必须在返回前打码，保证日志与测试通知响应不含凭据（SEC-12）。
 func sendWebhook(c WebhookConfig, title, content string) error {
+	return redactErr(sendWebhookRaw(c, title, content), c.URL)
+}
+
+func sendWebhookRaw(c WebhookConfig, title, content string) error {
 	text := title + "\n" + content
 	var payload any
 	switch c.Type {
@@ -224,9 +266,15 @@ func (m *Module) Register(api gin.IRouter) {
 func (m *Module) getConfig(c *gin.Context) {
 	e := GetEmail(m.db)
 	if e.Pass != "" {
-		e.Pass = "******"
+		e.Pass = maskPlaceholder
 	}
-	core.OK(c, gin.H{"email": e, "webhook": GetWebhook(m.db)})
+	w := GetWebhook(m.db)
+	if w.URL != "" {
+		// SEC-12：Webhook URL（Telegram bot token / Server酱 push key / Bark key 等）
+		// 属于凭据，只读配置不下发原文，仅返回「已设置」掩码。
+		w.URL = maskPlaceholder
+	}
+	core.OK(c, gin.H{"email": e, "webhook": w})
 }
 
 func (m *Module) saveEmail(c *gin.Context) {
@@ -250,6 +298,9 @@ func (m *Module) saveWebhook(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
+	}
+	if req.URL == maskPlaceholder { // 掩码占位 = 未修改，保留已存凭据
+		req.URL = GetWebhook(m.db).URL
 	}
 	if err := SaveWebhook(m.db, req); err != nil {
 		core.Err(c, 500, err.Error())
@@ -277,6 +328,12 @@ func (m *Module) test(c *gin.Context) {
 		err = sendWebhook(w, title, content)
 	}
 	if err != nil {
+		// 错误文本可能回显完整 URL（含 token/key）或 SMTP 拒绝详情，统一打码后再返回
+		if req.Channel == "email" {
+			err = redactErr(err, GetEmail(m.db).Pass)
+		} else {
+			err = redactErr(err, GetWebhook(m.db).URL)
+		}
 		core.Err(c, 500, "发送失败: "+err.Error())
 		return
 	}

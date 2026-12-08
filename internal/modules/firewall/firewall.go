@@ -204,10 +204,20 @@ func switchFw(c *gin.Context) {
 	if *req.Enabled {
 		sshPorts := detectSSHPorts()
 		if tool == "ufw" {
+			// OBS-11：防自锁放行逐条核验——任一失败即中止启用（此时 ufw 尚未 enable，
+			// 无自锁风险）；不能带着放行失败继续 enable 切断 SSH/面板。
 			for _, p := range sshPorts {
-				_, _, _ = runFirewall("firewall", 15*time.Second, "ufw", "allow", p+"/tcp")
+				_, acode, aerr := runFirewall("firewall", 15*time.Second, "ufw", "allow", p+"/tcp")
+				if aerr != nil || acode != 0 {
+					core.Err(c, 500, fmt.Sprintf("放行 SSH 端口 %s 失败(exit %d)，已取消启用以避免自锁", p, acode))
+					return
+				}
 			}
-			_, _, _ = runFirewall("firewall", 15*time.Second, "ufw", "allow", panelPort()+"/tcp")
+			_, acode, aerr := runFirewall("firewall", 15*time.Second, "ufw", "allow", panelPort()+"/tcp")
+			if aerr != nil || acode != 0 {
+				core.Err(c, 500, fmt.Sprintf("放行面板端口 %s 失败(exit %d)，已取消启用以避免自锁", panelPort(), acode))
+				return
+			}
 			out, code, err = runFirewall("firewall", 60*time.Second, "ufw", "--force", "enable")
 		} else {
 			out, code, err = runFirewall("firewall", 60*time.Second, "sh", "-c", "systemctl enable --now firewalld")
@@ -220,8 +230,21 @@ func switchFw(c *gin.Context) {
 					args = append(args, "--add-port="+p+"/tcp")
 				}
 				args = append(args, "--add-port="+panelPort()+"/tcp")
-				_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", args...)
-				_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
+				// OBS-11：放行或 reload 失败必须回滚停用——服务已启用而管理端口未放行
+				// 是最危险的自锁状态，不能把失败响应成"已放行"。
+				_, acode, aerr := runFirewall("firewall", 30*time.Second, "firewall-cmd", args...)
+				if aerr != nil || acode != 0 {
+					_, _, _ = runFirewall("firewall", 60*time.Second, "sh", "-c", "systemctl disable --now firewalld")
+					core.Err(c, 500, fmt.Sprintf("放行 SSH(%s)/面板(%s) 失败(exit %d)，已停用 firewalld 防自锁，请排查后重试",
+						strings.Join(sshPorts, "/"), panelPort(), acode))
+					return
+				}
+				_, acode, aerr = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
+				if aerr != nil || acode != 0 {
+					_, _, _ = runFirewall("firewall", 60*time.Second, "sh", "-c", "systemctl disable --now firewalld")
+					core.Err(c, 500, "规则重载失败，已停用 firewalld 防自锁；请排查后再启用")
+					return
+				}
 			}
 		}
 		if err != nil || code != 0 {
@@ -831,12 +854,21 @@ func install(c *gin.Context) {
 			core.Err(c, 500, fmt.Sprintf("安装 ufw 失败(exit %d): %s", code, out))
 			return
 		}
+		// OBS-11：放行逐条核验，失败禁止 enable（ufw 刚安装尚未启用，中止无自锁风险）
 		for _, p := range sshPorts {
-			_, _, _ = runFirewall("firewall", 30*time.Second, "ufw", "allow", p+"/tcp")
+			_, acode, aerr := runFirewall("firewall", 30*time.Second, "ufw", "allow", p+"/tcp")
+			if aerr != nil || acode != 0 {
+				core.Err(c, 500, fmt.Sprintf("放行 SSH 端口 %s 失败(exit %d)，已取消启用 ufw 以避免自锁", p, acode))
+				return
+			}
 		}
-		_, _, _ = runFirewall("firewall", 30*time.Second, "ufw", "allow", panelPort()+"/tcp")
+		_, acode, aerr := runFirewall("firewall", 30*time.Second, "ufw", "allow", panelPort()+"/tcp")
+		if aerr != nil || acode != 0 {
+			core.Err(c, 500, fmt.Sprintf("放行面板端口 %s 失败(exit %d)，已取消启用 ufw 以避免自锁", panelPort(), acode))
+			return
+		}
 		out, code, err = runFirewall("firewall", 30*time.Second, "ufw", "--force", "enable")
-		if err != nil {
+		if err != nil || code != 0 {
 			core.Err(c, 500, fmt.Sprintf("启用 ufw 失败(exit %d): %s（已放行 SSH %s 与面板端口 %s）", code, out, strings.Join(sshPorts, "/"), panelPort()))
 			return
 		}
@@ -847,12 +879,27 @@ func install(c *gin.Context) {
 			core.Err(c, 500, fmt.Sprintf("安装 firewalld 失败(exit %d): %s", code, out))
 			return
 		}
-		// 防自锁：SSH（全部实际监听端口）与面板端口一并放行
+		// 防自锁：SSH（全部实际监听端口）与面板端口一并放行；OBS-11：
+		// 放行/reload 失败必须回滚停用，不能把未生效状态报成安装成功。
+		args := make([]string, 0, len(sshPorts)+2)
+		args = append(args, "--permanent")
 		for _, p := range sshPorts {
-			_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+p+"/tcp")
+			args = append(args, "--add-port="+p+"/tcp")
 		}
-		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--permanent", "--add-port="+panelPort()+"/tcp")
-		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
+		args = append(args, "--add-port="+panelPort()+"/tcp")
+		_, acode, aerr := runFirewall("firewall", 30*time.Second, "firewall-cmd", args...)
+		if aerr != nil || acode != 0 {
+			_, _, _ = runFirewall("firewall", 60*time.Second, "sh", "-c", "systemctl disable --now firewalld")
+			core.Err(c, 500, fmt.Sprintf("放行 SSH(%s)/面板(%s) 失败(exit %d)，已停用 firewalld 防自锁，请排查后重试",
+				strings.Join(sshPorts, "/"), panelPort(), acode))
+			return
+		}
+		_, acode, aerr = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
+		if aerr != nil || acode != 0 {
+			_, _, _ = runFirewall("firewall", 60*time.Second, "sh", "-c", "systemctl disable --now firewalld")
+			core.Err(c, 500, "规则重载失败，已停用 firewalld 防自锁；请排查后重新安装")
+			return
+		}
 	}
 	slog.Info("防火墙安装完成", "tool", tool, "panel_port", panelPort(), "ssh_ports", strings.Join(sshPorts, "/"))
 	resetDetect() // 新装的工具立即被识别，无需等探测缓存过期

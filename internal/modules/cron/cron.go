@@ -502,17 +502,22 @@ func (m *Module) runLogRotate(ctx context.Context, t *Task) (string, error) {
 	if p.KeepDays <= 0 {
 		p.KeepDays = 30
 	}
+	// RUN-03：归档命名带任务标识（.task<ID>.gz），清理只删本任务产生的归档——
+	// 原实现对 pattern 目录递归 find -name "*.gz" 删除，会连带清掉无关工具/用户的
+	// 到期压缩包；切割用临时文件 + mv 原子落位，压缩失败不截断源文件。
 	script := fmt.Sprintf(`set -e
 SIZE=$((%d*1024*1024))
 for f in %s; do
   [ -f "$f" ] || continue
   s=$(stat -c%%s "$f" 2>/dev/null || echo 0)
   if [ "$s" -ge "$SIZE" ]; then
-    gzip -c "$f" > "$f.$(date +%%Y%%m%%d%%H%%M%%S).gz" && : > "$f" && echo "rotated: $f"
+    out="$f.$(date +%%Y%%m%%d%%H%%M%%S).task%d.gz"
+    tmp="$out.part"
+    gzip -c "$f" > "$tmp" && mv "$tmp" "$out" && : > "$f" && echo "rotated: $f"
   fi
 done
-find %s -name "*.gz" -mtime +%d -delete 2>/dev/null || true
-echo "日志切割任务完成"`, p.SizeMB, p.Pattern, shQuote(filepath.Dir(p.Pattern)), p.KeepDays)
+find %s -name "*.task%d.gz" -mtime +%d -delete 2>/dev/null || true
+echo "日志切割任务完成"`, p.SizeMB, p.Pattern, t.ID, shQuote(filepath.Dir(p.Pattern)), t.ID, p.KeepDays)
 	output, _, err := execx.RunShellContext(ctx, fmt.Sprintf("task:%d", t.ID), script)
 	return output, err
 }

@@ -27,12 +27,13 @@ const (
 	qrTicketTTL = 60 * time.Second  // 兑换票据有效期
 )
 
-// QR 状态机：pending → scanned → confirmed → used（expired 为查询时对失效态的呈现）。
+// QR 状态机：pending → scanned → confirmed → exchanging → used（expired 为查询时对失效态的呈现）。
 const (
-	qrPending   = "pending"
-	qrScanned   = "scanned"
-	qrConfirmed = "confirmed"
-	qrUsed      = "used"
+	qrPending    = "pending"
+	qrScanned    = "scanned"
+	qrConfirmed  = "confirmed"
+	qrExchanging = "exchanging" // SEC-03：已领取兑换权、会话创建中（并发兑换在此拦截）
+	qrUsed       = "used"
 )
 
 // qrRecord 一个扫码登录密钥的完整状态。
@@ -115,7 +116,8 @@ func (q *qrStore) allow(key string, max int, window time.Duration) bool {
 	return true
 }
 
-// get 取记录（过期的顺带删除并返回 nil）。
+// get 取记录快照（SEC-03：返回副本而非解锁后的共享指针，避免与 mutate 并发竞争；
+// 过期的顺带删除并返回 nil）。
 func (q *qrStore) get(key string) *qrRecord {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -127,7 +129,8 @@ func (q *qrStore) get(key string) *qrRecord {
 		delete(q.m, key)
 		return nil
 	}
-	return r
+	snap := *r
+	return &snap
 }
 
 func (q *qrStore) put(r *qrRecord) {
@@ -149,6 +152,26 @@ func (q *qrStore) mutate(key string, fn func(r *qrRecord)) bool {
 	}
 	fn(r)
 	return true
+}
+
+// redeemTicket 原子领取兑换权（SEC-03）：confirmed → exchanging 的转换在锁内完成，
+// 同一张票据并发兑换只有一个调用者领取成功，返回领取时的记录快照。
+func (q *qrStore) redeemTicket(key string) (qrRecord, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	r, ok := q.m[key]
+	if !ok || time.Now().After(r.ExpiresAt) {
+		if ok {
+			delete(q.m, key)
+		}
+		return qrRecord{}, false
+	}
+	if r.State != qrConfirmed || r.Ticket == "" {
+		return qrRecord{}, false
+	}
+	r.State = qrExchanging
+	snap := *r
+	return snap, true
 }
 
 // ---- 对外地址推导 ----
@@ -271,14 +294,21 @@ func (s *Service) qrConfirm(c *gin.Context) {
 		return
 	}
 	uid := c.GetUint("uid")
+	var conflict bool
 	ok := s.qr.mutate(key, func(r *qrRecord) {
-		r.UID = uid
 		if r.State == qrPending {
+			r.UID = uid // 首次扫码绑定身份
 			r.State = qrScanned
+		} else if r.UID != uid {
+			conflict = true // SEC-03：已绑定的扫码身份不可被其他用户改写
 		}
 	})
 	if !ok {
 		core.Err(c, 404, "二维码已过期，请刷新后重试")
+		return
+	}
+	if conflict {
+		core.Err(c, 409, "该二维码已被其他用户扫码")
 		return
 	}
 	slog.Info("扫码登录：APP 已扫码", "uid", uid, "ip", c.ClientIP())
@@ -305,8 +335,16 @@ func (s *Service) qrApprove(c *gin.Context) {
 		return
 	}
 	uid := c.GetUint("uid")
+	var conflict bool
 	ok := s.qr.mutate(key, func(r *qrRecord) {
-		r.UID = uid // 未走 confirm 直接 approve 时兜底
+		if r.State == qrPending {
+			r.UID = uid // 未走 confirm 直接 approve 时兜底绑定身份
+			r.State = qrScanned
+		}
+		if r.UID != uid && r.UID != 0 {
+			conflict = true // SEC-03：confirmed 身份不可被后续 approve 改写
+			return
+		}
 		r.State = qrConfirmed
 		r.Ticket = randomToken(32)
 		r.TicketAt = time.Now()
@@ -315,12 +353,18 @@ func (s *Service) qrApprove(c *gin.Context) {
 		core.Err(c, 404, "二维码已过期，请刷新后重试")
 		return
 	}
+	if conflict {
+		core.Err(c, 409, "该二维码已被其他用户扫码")
+		return
+	}
 	slog.Info("扫码登录：APP 已确认", "uid", uid, "ip", c.ClientIP(), "web_ip", rec.WebIP)
 	core.OK(c, gin.H{"ok": true})
 }
 
 // qrExchange Web 拿 key + ticket 兑换会话 Cookie（匿名可，入口校验之后）。
 // 会话按 create 时记录的 Web 侧 IP/UA 与 approve 用户的身份创建，client=web、24h。
+// SEC-03：兑换权在锁内原子领取（confirmed → exchanging），同票据并发兑换只有一个
+// 能创建会话；票据不符/过期/会话创建失败均明确作废票据，不允许不确定重试。
 func (s *Service) qrExchange(c *gin.Context) {
 	if !s.qr.allow("exchange:"+c.ClientIP(), 20, time.Minute) {
 		core.Err(c, 429, "请求过于频繁，请稍后再试")
@@ -335,25 +379,30 @@ func (s *Service) qrExchange(c *gin.Context) {
 		return
 	}
 	key := strings.TrimSpace(req.Key)
-	rec := s.qr.get(key)
-	if rec == nil || rec.State != qrConfirmed {
+	rec, ok := s.qr.redeemTicket(key)
+	if !ok {
 		core.Err(c, 400, "二维码状态无效或已过期")
 		return
 	}
+	invalidate := func() { s.qr.mutate(key, func(r *qrRecord) { r.State = qrUsed; r.Ticket = "" }) }
 	if rec.Ticket == "" || subtle.ConstantTimeCompare([]byte(rec.Ticket), []byte(strings.TrimSpace(req.Ticket))) != 1 {
-		core.Err(c, 400, "兑换票据无效")
+		invalidate() // 票据不符：作废防猜测重试
+		core.Err(c, 400, "兑换票据无效，请重新扫码")
 		return
 	}
 	if time.Since(rec.TicketAt) > qrTicketTTL {
+		invalidate()
 		core.Err(c, 400, "兑换票据已过期，请重新扫码")
 		return
 	}
 	var u core.User
 	if err := s.db.First(&u, rec.UID).Error; err != nil {
+		invalidate()
 		core.Err(c, 401, "扫码用户不存在")
 		return
 	}
 	if u.Disabled {
+		invalidate()
 		core.Err(c, 403, "账号已被禁用")
 		return
 	}
@@ -363,13 +412,12 @@ func (s *Service) qrExchange(c *gin.Context) {
 		Client: SessionClientWeb, ExpiresAt: time.Now().Add(24 * time.Hour),
 	}
 	if err := s.db.Create(&sess).Error; err != nil {
-		core.Err(c, 500, "创建会话失败")
+		// 数据库失败：明确作废票据，禁止重试对同一票据产生第二个会话
+		invalidate()
+		core.Err(c, 500, "创建会话失败，请重新扫码")
 		return
 	}
-	s.qr.mutate(key, func(r *qrRecord) { // 票据一次性：用后作废
-		r.State = qrUsed
-		r.Ticket = ""
-	})
+	invalidate() // 票据一次性：用后作废
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: CookieSession, Value: token, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, MaxAge: 86400,

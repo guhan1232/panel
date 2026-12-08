@@ -774,21 +774,41 @@ func (s *Service) twoFASetup(c *gin.Context) {
 	core.OK(c, gin.H{"secret": secret, "url": url})
 }
 
-// twoFAEnable 校验验证码后启用 2FA。
+// twoFAEnable 校验验证码后启用 2FA。SEC-04：首次绑定与更换分开——
+// 更换已有 2FA 必须同时出示旧因子验证码与账号密码，仅凭有效会话不能覆盖旧因子
+//（安全强度不低于需要密码的 disable）。
 func (s *Service) twoFAEnable(c *gin.Context) {
 	var req struct {
-		Secret string `binding:"required"`
-		Code   string `binding:"required"`
+		Secret   string `binding:"required"`
+		Code     string `binding:"required"`
+		OldCode  string `json:"old_code"`
+		Password string `json:"password"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
 	}
+	uid := c.GetUint("uid")
+	var u core.User
+	if err := s.db.First(&u, uid).Error; err != nil {
+		core.Err(c, 404, "用户不存在")
+		return
+	}
+	if u.TOTPSecret != "" {
+		// 更换已有因子：旧因子验证码 + 密码双重确认
+		if req.Password == "" || bcrypt.CompareHashAndPassword([]byte(u.Password), []byte(req.Password)) != nil {
+			core.Err(c, 400, "更换 2FA 需要验证账号密码")
+			return
+		}
+		if req.OldCode == "" || !totpVerify(u.TOTPSecret, req.OldCode) {
+			core.Err(c, 400, "旧两因素验证码错误，无法更换")
+			return
+		}
+	}
 	if !totpVerify(req.Secret, req.Code) {
 		core.Err(c, 400, "验证码错误，请核对时间与密钥")
 		return
 	}
-	uid := c.GetUint("uid")
 	if err := s.db.Model(&core.User{}).Where("id = ?", uid).Update("totp_secret", req.Secret).Error; err != nil {
 		core.Err(c, 500, err.Error())
 		return

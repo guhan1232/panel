@@ -203,6 +203,68 @@ func TestSanitizeBodyOversized(t *testing.T) {
 	}
 }
 
+// SEC-01：改密路由 old/new 不命中通用敏感键规则，必须整条路由零秘密——
+// 成功与失败分支都不落正文；历史已落盘记录在读取时经过同一净化。
+func TestChangePasswordRouteSecretFree(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	m := New(nil, dir)
+	m.clean = time.Now().Format(auditDateLayout + "-15")
+	r := gin.New()
+	r.Use(Middleware(m))
+	r.POST("/api/setting/password", func(c *gin.Context) {
+		var req struct {
+			Old string `json:"old"`
+			New string `json:"new"`
+		}
+		_ = c.ShouldBindJSON(&req)
+		if req.Old == "SYNTHETIC_OLD_OK" { // 模拟成功分支
+			c.Status(200)
+			return
+		}
+		c.JSON(200, gin.H{"code": 400, "msg": "原密码错误"}) // 失败分支同样会产生审计
+	})
+	const oldPass, newPass = "SYNTHETIC_OLD_OK", "SYNTHETIC_NEW_SECRET"
+	payload := `{"old":"` + oldPass + `","new":"` + newPass + `"}`
+	for _, variant := range []string{payload, `{"Old":"` + oldPass + `","New":"` + newPass + `"}`, "not-json"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/setting/password", strings.NewReader(variant))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+	}
+	logs, _ := filepath.Glob(filepath.Join(m.auditDir(), "*.log"))
+	if len(logs) != 1 {
+		t.Fatalf("logs=%v", logs)
+	}
+	raw, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{oldPass, newPass, "not-json"} {
+		if bytes.Contains(raw, []byte(s)) {
+			t.Fatalf("改密路由正文落盘: %s", s)
+		}
+	}
+	// 历史记录（模拟净化前已落盘的日志）读取时必须净化
+	history := auditEntry{Path: "/api/setting/password", Body: payload, IP: "127.0.0.1"}
+	b, _ := json.Marshal(history)
+	f, err := os.OpenFile(logs[0], os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(append(b, '\n'))
+	f.Close()
+	for _, e := range m.readAll() {
+		if e.Path == "/api/setting/password" && strings.Contains(e.Body, oldPass) {
+			t.Fatal("历史改密记录读取时未净化")
+		}
+	}
+	// 其他业务路由不受影响：old/new 键名在非秘密路由仍按原规则记录
+	if out := sanitizeRequestBody("/api/other", []byte(`{"old":"v1","new":"v2"}`)); !strings.Contains(out, "v1") {
+		t.Fatalf("非秘密路由的 old/new 不应被误屏蔽，实际 %q", out)
+	}
+}
+
 // 敏感键递归匹配应覆盖 SSH 安装的实际字段名。
 func TestSensitiveKeys(t *testing.T) {
 	for _, k := range []string{"password", "PASSPHRASE", "private_key", "privateKey", "secret", "token", "api-key", "apiKey", "credential", "auth"} {

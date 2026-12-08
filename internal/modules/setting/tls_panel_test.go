@@ -1,6 +1,7 @@
 package setting
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -113,18 +114,26 @@ func TestAcmeEmailDefault(t *testing.T) {
 
 // SyncPanelCert 续期回写：优先写 config 当前生效的证书路径（首启兜底 Ensure 路径 / 设置页
 // 签发路径均可被续期覆盖），config 未配置时回退默认 panel/panel.crt。TLS 握手按 mtime
-// 动态加载，免重启生效。
+// 动态加载，免重启生效。SEC-10：回写走成对发布（配对校验），fixture 用真实签发证书对。
 func TestSyncPanelCert(t *testing.T) {
 	dir := t.TempDir()
+	caPEM, caKeyPEM, err := selfcert.BuiltinCA(selfcert.BuiltinFRPCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM, err := selfcert.IssueFromCA(caPEM, caKeyPEM, nil, []string{"renew.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// 回退默认路径（config 未配置 cert/key）
 	m := &Module{cfg: &config.Config{DataDir: dir}}
-	m.SyncPanelCert([]byte("cert-pem"), []byte("key-pem"))
+	m.SyncPanelCert(certPEM, keyPEM)
 	data, err := os.ReadFile(filepath.Join(dir, "certs", "panel", "panel.crt"))
-	if err != nil || string(data) != "cert-pem" {
+	if err != nil || !bytes.Equal(data, certPEM) {
 		t.Fatalf("panel.crt 默认路径回写失败: %v %q", err, data)
 	}
 	kdata, err := os.ReadFile(filepath.Join(dir, "certs", "panel", "panel.key"))
-	if err != nil || string(kdata) != "key-pem" {
+	if err != nil || !bytes.Equal(kdata, keyPEM) {
 		t.Fatalf("panel.key 默认路径回写失败: %v %q", err, kdata)
 	}
 
@@ -133,11 +142,11 @@ func TestSyncPanelCert(t *testing.T) {
 	keyPath := filepath.Join(dir, "certs", "panel.key")
 	m2 := &Module{cfg: &config.Config{DataDir: dir,
 		Server: config.ServerConfig{TLS: config.TLSConfig{Cert: certPath, Key: keyPath}}}}
-	m2.SyncPanelCert([]byte("cert-new"), []byte("key-new"))
-	if data, err := os.ReadFile(certPath); err != nil || string(data) != "cert-new" {
+	m2.SyncPanelCert(certPEM, keyPEM)
+	if data, err := os.ReadFile(certPath); err != nil || !bytes.Equal(data, certPEM) {
 		t.Fatalf("config 生效路径回写失败: %v %q", err, data)
 	}
-	if data, err := os.ReadFile(keyPath); err != nil || string(data) != "key-new" {
+	if data, err := os.ReadFile(keyPath); err != nil || !bytes.Equal(data, keyPEM) {
 		t.Fatalf("config 生效路径回写失败: %v %q", err, data)
 	}
 }

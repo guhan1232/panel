@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -250,16 +251,33 @@ func (m *Module) powerAction(action string) gin.HandlerFunc {
 			core.Err(c, 400, "该实例所属入口未安装")
 			return
 		}
-		// 启动虚拟机时：运行中虚拟机内存之和不超过可分配（§6.10）
+		// 启动虚拟机时：运行中虚拟机内存之和不超过可分配（§6.10）。
+		// RUN-12：「总量检查→启动→状态写入」在同一互斥内完成——先读总量后启动无预占，
+		// 双请求可同时通过检查造成内存超卖。
 		warn := ""
 		if action == "start" && row.Type == TypeVM {
+			vmStartMu.Lock()
 			host := m.cachedHost()
 			alloc := AllocableMem(host.MemTotalGB, m.GetInstalledKinds(), m.cfg)
 			if ok, short := VMStartCheck(m.runningVMMem(), float64(row.MemoryMB)/1024, alloc); !ok {
+				vmStartMu.Unlock()
 				core.Err(c, 400, fmt.Sprintf("内存预留不足：运行中虚拟机内存已超可分配上限，还差 %.1fG（总内存 %.0fG − 预留 %.1fG）",
 					short, host.MemTotalGB, alloc))
 				return
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), 120 * time.Second)
+			if err := m.engineOf(row.Engine).Power(ctx, row.Name, action); err != nil {
+				vmStartMu.Unlock()
+				cancel()
+				core.Err(c, 500, "操作失败: "+err.Error())
+				return
+			}
+			m.db.Model(row).Update("status", InstRunning)
+			vmStartMu.Unlock()
+			cancel()
+			go func() { _, _ = m.SyncInstances(row.Engine) }() // 异步刷新（IP 等信息）
+			core.OK(c, gin.H{"status": InstRunning})
+			return
 		}
 		// 容器的内存只是上限、不预占：超额只提示不拦截（§6.10）
 		if action == "start" && row.Type == TypeContainer {
@@ -286,6 +304,10 @@ func (m *Module) powerAction(action string) gin.HandlerFunc {
 		core.OK(c, out)
 	}
 }
+
+// vmStartMu RUN-12：VM 启动准入互斥——「总量检查→启动→状态写入」原子化，
+// 防止双请求同时通过内存检查造成超卖。
+var vmStartMu sync.Mutex
 
 // createReq 创建实例请求（§6.6 创建流程）。
 type createReq struct {
@@ -418,16 +440,24 @@ func (m *Module) resizeH(c *gin.Context) {
 
 // deleteH DELETE /virt/instances/:id?disks=1：删除实例（仅 admin；「是否删磁盘」默认不删；
 // 两段确认由前端完成）。
+// RUN-01：保盘删除的引擎能力矩阵——KVM 磁盘是独立文件可保留；LXC 根盘随容器销毁、
+// Incus DELETE 连带根盘，均无独立「保磁盘」语义。请求保盘时如实拒绝（若继续删除
+// 并同步清掉 DB 记录，用户会以为数据还在而实际已丢失），界面确认按引擎准确说明影响。
 func (m *Module) deleteH(c *gin.Context) {
 	row, err := m.loadInstance(c.Param("id"))
 	if err != nil {
 		core.Err(c, 400, err.Error())
 		return
 	}
+	eng := m.engineOf(row.Engine)
 	disks := c.Query("disks") == "1"
+	if !disks && eng.Kind() != "kvm" {
+		core.Err(c, 400, fmt.Sprintf("%s 引擎删除实例必然连带根盘，无法保留磁盘；如需保留数据请先备份/导出后再选择彻底删除", row.Engine))
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 180 * time.Second)
 	defer cancel()
-	if err := m.engineOf(row.Engine).Remove(ctx, row.Name, disks); err != nil {
+	if err := eng.Remove(ctx, row.Name, disks); err != nil {
 		core.Err(c, 500, "删除失败: "+err.Error())
 		return
 	}

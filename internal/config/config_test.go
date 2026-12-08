@@ -1,6 +1,7 @@
 package config
 
 import (
+
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,7 +27,7 @@ func TestLoadAcmeFirstBoot(t *testing.T) {
 	}
 	// 场景 2：老配置无该字段（向后兼容，解析为 false 不报错）
 	p2 := filepath.Join(dir, "b.yaml")
-	if err := os.WriteFile(p2, []byte("server:\n  listen: :27958\n  tls:\n    enabled: true\ndata_dir: data\n"), 0o600); err != nil {
+	if err := os.WriteFile(p2, []byte("server:\n  listen: :27958\n  entrance: 02b93ca4\n  tls:\n    enabled: true\ndata_dir: data\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg2, err := Load(p2)
@@ -47,5 +48,57 @@ func TestLoadAcmeFirstBoot(t *testing.T) {
 	}
 	if cfg3.Server.TLS.AcmeFirstBoot {
 		t.Fatal("Save(false) 后重新 Load 应为 false")
+	}
+}
+// SEC-09：空/截断配置与缺少安全入口的配置必须拒绝静默降级，不以默认值无声启动。
+func TestLoadRejectsBlankAndEntranceless(t *testing.T) {
+	dir := t.TempDir()
+	// 空白文件（WriteFile 中断/磁盘满的典型残留）→ 拒绝启动
+	p1 := filepath.Join(dir, "blank.yaml")
+	if err := os.WriteFile(p1, []byte("   \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p1); err == nil {
+		t.Fatal("空白配置应拒绝启动而非静默降级")
+	}
+	// 零字节文件 → 拒绝启动
+	p2 := filepath.Join(dir, "empty.yaml")
+	if err := os.WriteFile(p2, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p2); err == nil {
+		t.Fatal("零字节配置应拒绝启动而非静默降级")
+	}
+	// 解析成功但缺 server.entrance → 拒绝启动（无入口面板不可访问）
+	p3 := filepath.Join(dir, "noent.yaml")
+	if err := os.WriteFile(p3, []byte("server:\n  listen: :27958\ndata_dir: data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p3); err == nil {
+		t.Fatal("缺少 entrance 的配置应拒绝启动")
+	}
+	// 原文件在拒绝后必须原样保留，便于人工从备份恢复
+	data, rerr := os.ReadFile(p1)
+	if rerr != nil || string(data) != "   \n" {
+		t.Fatal("拒绝启动后原配置文件应保持不变")
+	}
+}
+
+// SEC-09：Save 采用临时文件+rename 原子替换，成功后不留 .tmp 残留。
+func TestSaveAtomicNoTmpResidue(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	cfg := defaultConfig()
+	if err := cfg.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p + ".tmp"); err == nil {
+		t.Fatal("Save 成功后不应残留 .tmp 临时文件")
+	}
+	cfg2, err := Load(p)
+	if err != nil {
+		t.Fatalf("原子保存后的配置应可正常读回: %v", err)
+	}
+	if cfg2.Server.Entrance != cfg.Server.Entrance {
+		t.Fatal("Save/Load 往返应保留 entrance")
 	}
 }

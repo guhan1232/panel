@@ -129,12 +129,14 @@ export function useWebsiteModel() {
     const a = left.version.split('.').map(Number); const b = right.version.split('.').map(Number)
     return (b[0] || 0) - (a[0] || 0) || (b[1] || 0) - (a[1] || 0)
   })
-  const cdnPackages = Array.from((cdnStatus.packages || []).reduce((map: Map<number, any>, item: any) => {
+  // WEB-12：从 Map.values 构造稳定套餐对象数组——此前 Array.from(Map) 得到键值元组
+  // 迭代器，按套餐对象取 package_id 取不到、两次消费结果不一致。
+  const cdnPackages: any[] = Array.from((cdnStatus.packages || []).reduce((map: Map<number, any>, item: any) => {
     if (!item?.package_id || (item.expires_at && new Date(item.expires_at) <= new Date())) return map
     const previous = map.get(item.package_id)
     if (!previous || String(item.expires_at || '') > String(previous.expires_at || '')) map.set(item.package_id, item)
     return map
-  }, new Map<number, any>())).values()
+  }, new Map<number, any>()).values())
 
   const loadCdnMap = async () => {
     try { const list = await api.get('/cdn/bindings') as any[]; const map: Record<number, any[]> = {}; for (const binding of list || []) (map[binding.site_id] = map[binding.site_id] || []).push(binding); setCDNMap(map) } catch { setCDNMap({}) }

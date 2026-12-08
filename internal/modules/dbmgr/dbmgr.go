@@ -251,11 +251,17 @@ func (m *Module) installMySQL(c *gin.Context) {
 			isDebian = true
 		}
 		if isDebian {
-			// 手动配置 MySQL 官方 APT 仓库；先卸 MariaDB 释放 3306（默认 MySQL）
-			// trixie 上官方只有 mysql-innovation（9.x）组件；bookworm 为 mysql-8.0
+			// DATA-02：默认安装只面向确认无冲突实例的新环境——检测到已有
+			// MariaDB/MySQL 服务或非空数据目录时拒绝隐式转换（不卸载、不清空、
+			// 不改 root 认证），防止把用户既有数据库静默删掉。
+			// 附带说明：repo.mysql.com 官方签名 key 的分发地址需与发行版核对后启用
+			// signed-by（此处保留 trusted=yes 属已知限制，签名校验的启用需另行核实
+			// 官方 key 资料后切换，不在本次凭空引入固定指纹）。
 			script := `set -e; ` +
+				`if dpkg -l 2>/dev/null | grep -qE 'ii +(mariadb-server|mysql-server|mysql-community-server)'; then echo ALREADY_INSTALLED; exit 3; fi; ` +
+				`if [ -d /var/lib/mysql ] && [ -n "$(ls -A /var/lib/mysql 2>/dev/null)" ]; then echo DATA_DIR_NOT_EMPTY; exit 3; fi; ` +
+				// 预检保证目录为空/不存在，此处的清理只可能触碰空目录残壳，不会丢数据
 				`systemctl stop mariadb mysql 2>/dev/null || true; ` +
-				`DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq mariadb-server mariadb-server-* 2>/dev/null || true; ` +
 				`rm -rf /var/lib/mysql; ` +
 				`rm -f /etc/apt/sources.list.d/mysql.list; ` +
 				`apt-get update -qq; ` +
@@ -277,7 +283,13 @@ func (m *Module) installMySQL(c *gin.Context) {
 		core.Err(c, 400, "未识别的包管理器（仅支持 apt/dnf/yum）")
 		return
 	}
-	if err != nil {
+	if err != nil || code != 0 {
+		// DATA-02：预检命中（已有实例/非空数据目录）时给出保护性明确提示
+		if strings.Contains(out, "ALREADY_INSTALLED") || strings.Contains(out, "DATA_DIR_NOT_EMPTY") {
+			core.Err(c, 409, "检测到本机已有 MySQL/MariaDB 实例或非空数据目录：为保护既有数据，默认安装不会卸载或清空。"+
+				"请先备份并迁移数据，或手动卸载后再安装（engine 转换请走独立迁移流程）。")
+			return
+		}
 		core.Err(c, 500, fmt.Sprintf("MySQL 安装失败(exit %d): %s。Debian 可改用「安装 MariaDB」备选，或检查外网可达性。", code, tailMsg(out)))
 		return
 	}
@@ -921,7 +933,16 @@ func (m *Module) backupCreate(c *gin.Context) {
 		core.Err(c, 400, "数据库名非法")
 		return
 	}
-	out := filepath.Join(m.backupsDir(), fmt.Sprintf("db-%s-%s-%s.sql.gz", req.Engine, req.Database, time.Now().Format("20060102-150405")))
+	// DATA-09：任务唯一暂存文件 + 完整性校验 + 成功后原子发布——同秒并发不互相覆盖，
+	// 失败残留（.tmp-*）不会出现在可恢复备份列表中。
+	final := filepath.Join(m.backupsDir(), fmt.Sprintf("db-%s-%s-%s.sql.gz", req.Engine, req.Database, time.Now().Format("20060102-150405")))
+	for n := 1; n < 100; n++ {
+		if _, e := os.Stat(final); e != nil {
+			break
+		}
+		final = filepath.Join(m.backupsDir(), fmt.Sprintf("db-%s-%s-%s-%d.sql.gz", req.Engine, req.Database, time.Now().Format("20060102-150405"), n))
+	}
+	out := fmt.Sprintf("%s.tmp-%d", final, time.Now().UnixNano())
 	var script string
 	if req.Engine == "mysql" {
 		var cfg struct {
@@ -963,16 +984,28 @@ func (m *Module) backupCreate(c *gin.Context) {
 		script = fmt.Sprintf("set -o pipefail\nexport PGPASSWORD=%s\nexport PGSSLMODE=%s\npg_dump -h %s -p %d -U %s -d %s | gzip > %s",
 			shQuote(cfg.Password), shQuote(cfg.SSLMode), shQuote(cfg.Host), cfg.Port, shQuote(cfg.User), shQuote(req.Database), shQuote(out))
 	}
-	if out2, code, err := execx.RunShell("dbmgr:backup", 20*time.Minute, script); err != nil {
+	if out2, code, err := execx.RunShell("dbmgr:backup", 20*time.Minute, script); err != nil || code != 0 {
+		_ = os.Remove(out)
 		core.Err(c, 500, fmt.Sprintf("备份失败(exit %d): %s", code, tailOf(out2)))
 		return
 	}
-	fi, _ := os.Stat(out)
+	// DATA-09：压缩流完整性校验通过才发布；失败材料仅用于诊断，不进入备份列表
+	if _, code, err := execx.RunShell("dbmgr:backup-verify", 5*time.Minute, "gzip -t "+shQuote(out)); err != nil || code != 0 {
+		_ = os.Remove(out)
+		core.Err(c, 500, "备份完整性校验失败（压缩流损坏），该备份未发布")
+		return
+	}
+	if err := os.Rename(out, final); err != nil {
+		_ = os.Remove(out)
+		core.Err(c, 500, "备份发布失败: "+err.Error())
+		return
+	}
+	fi, _ := os.Stat(final)
 	var size int64
 	if fi != nil {
 		size = fi.Size()
 	}
-	core.OK(c, gin.H{"file": filepath.Base(out), "size": size})
+	core.OK(c, gin.H{"file": filepath.Base(final), "size": size})
 }
 
 func (m *Module) backupList(c *gin.Context) {

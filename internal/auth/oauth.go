@@ -23,6 +23,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -45,10 +46,11 @@ import (
 )
 
 const (
-	oauthStateTTL    = 10 * time.Minute  // 授权流程 state 有效期
-	oauthTicketTTL   = 5 * time.Minute   // 未绑定身份的绑定票据有效期
-	oauthHTTPTimeout = 15 * time.Second  // 对提供商的出站请求超时
+	oauthStateTTL    = 10 * time.Minute         // 授权流程 state 有效期
+	oauthTicketTTL   = 5 * time.Minute          // 未绑定身份的绑定票据有效期
+	oauthHTTPTimeout = 15 * time.Second         // 对提供商的出站请求超时
 	oauthBoundURL    = "/setting?oauth_bound=1" // link 成功后的回跳（设置页）
+	oauthFlowCookie  = "oauth_flow"             // SEC-02：流程浏览器绑定 Cookie
 )
 
 // OAuthProvCfg 单个自定义 OAuth/OIDC 提供商配置（管理员可添加多个，ID 持久化）。
@@ -153,6 +155,8 @@ type oauthStateRec struct {
 	Subject   string // bind 模式缓存的第三方身份
 	UserName  string // bind 模式缓存的第三方显示名
 	IP        string
+	Flow      string // SEC-02：发起浏览器的流程标识（HttpOnly Cookie），回调时核对防跨浏览器完成流程
+	Session   string // link 模式发起会话的 token，回调时校验原会话仍然成立（注销后绑定不能继续）
 	ExpiresAt time.Time
 }
 
@@ -503,7 +507,11 @@ func (s *Service) oauthStart(c *gin.Context) {
 	}
 	st := &oauthStateRec{Key: randomToken(16), Provider: id, Mode: "login",
 		IP: c.ClientIP(), ExpiresAt: time.Now().Add(oauthStateTTL)}
+	// SEC-02：流程 Cookie 绑定发起浏览器——回调必须由同一浏览器完成，防止合法授权
+	// 流程被跨浏览器消费形成登录 CSRF。
+	st.Flow = randomToken(8)
 	s.oau.put(st)
+	s.oauthSetFlowCookie(c, st.Flow)
 	authURL := s.oauthAuthURL(c, p, st.Key)
 	if authURL == "" {
 		oauthRedirectErr(c, "提供商授权地址配置无效")
@@ -531,8 +539,20 @@ func (s *Service) oauthLink(c *gin.Context) {
 	}
 	st := &oauthStateRec{Key: randomToken(16), Provider: id, Mode: "link",
 		UID: c.GetUint("uid"), IP: c.ClientIP(), ExpiresAt: time.Now().Add(oauthStateTTL)}
+	// SEC-02：绑定发起浏览器 + 记录发起会话，回调时校验原会话仍然成立
+	st.Flow = randomToken(8)
+	st.Session = c.GetString("session")
 	s.oau.put(st)
+	s.oauthSetFlowCookie(c, st.Flow)
 	c.Redirect(http.StatusFound, s.oauthAuthURL(c, p, st.Key))
+}
+
+// oauthSetFlowCookie 写短期 HttpOnly 流程 Cookie（SEC-02）：绑定 OAuth 流程与发起浏览器。
+func (s *Service) oauthSetFlowCookie(c *gin.Context, flow string) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name: oauthFlowCookie, Value: flow, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, MaxAge: 15 * 60, Secure: s.secureCookies(),
+	})
 }
 
 // oauthCallback GET /auth/oauth/:id/callback（匿名）：提供商回调统一入口。
@@ -546,6 +566,11 @@ func (s *Service) oauthCallback(c *gin.Context) {
 	st := s.oau.take(strings.TrimSpace(c.Query("state")))
 	if st == nil || st.Provider != id {
 		oauthRedirectErr(c, "授权状态无效或已过期，请重新发起登录")
+		return
+	}
+	// SEC-02：流程必须由发起浏览器完成——核对流程 Cookie（缺失/不匹配均拒绝）
+	if ck, cerr := c.Cookie(oauthFlowCookie); cerr != nil || subtle.ConstantTimeCompare([]byte(ck), []byte(st.Flow)) != 1 {
+		oauthRedirectErr(c, "授权流程不属于当前浏览器，请重新发起登录")
 		return
 	}
 	if code == "" {
@@ -578,6 +603,14 @@ func (s *Service) oauthCallback(c *gin.Context) {
 
 	// link 模式：绑定到发起会话的用户
 	if st.Mode == "link" {
+		// SEC-02：原会话必须仍然成立——发起后注销/被踢出的会话不能继续完成绑定
+		var scnt int64
+		s.db.Model(&core.Session{}).Where("token = ? AND user_id = ? AND expires_at > ?",
+			st.Session, st.UID, time.Now()).Count(&scnt)
+		if scnt == 0 {
+			oauthRedirectErr(c, "发起绑定的会话已失效，请重新登录后再绑定")
+			return
+		}
 		var cnt int64
 		s.db.Model(&core.OAuthIdentity{}).Where("provider = ? AND subject = ?", id, info.Subject).Count(&cnt)
 		if cnt > 0 {
@@ -645,7 +678,8 @@ func (s *Service) oauthCallback(c *gin.Context) {
 	// 未绑定：签发一次性绑定票据，跳登录页绑定表单
 	ticket := randomToken(16)
 	s.oau.put(&oauthStateRec{Key: "ticket:" + ticket, Provider: id, Mode: "bind",
-		Subject: info.Subject, UserName: info.DisplayName, IP: ip, ExpiresAt: time.Now().Add(oauthTicketTTL)})
+		Subject: info.Subject, UserName: info.DisplayName, IP: ip,
+		Flow: st.Flow, ExpiresAt: time.Now().Add(oauthTicketTTL)})
 	c.Redirect(http.StatusFound, fmt.Sprintf("/login?oauth_bind=%s&p=%s&u=%s",
 		ticket, url.QueryEscape(id), url.QueryEscape(info.DisplayName)))
 }
@@ -705,6 +739,11 @@ func (s *Service) oauthBind(c *gin.Context) {
 	st := s.oau.peek("ticket:" + strings.TrimSpace(req.Ticket))
 	if st == nil || st.Mode != "bind" {
 		core.Err(c, 400, "绑定票据无效或已过期，请重新发起第三方登录")
+		return
+	}
+	// SEC-02：绑定票据也绑定发起浏览器——跨浏览器提交票据拒绝
+	if ck, cerr := c.Cookie(oauthFlowCookie); cerr != nil || subtle.ConstantTimeCompare([]byte(ck), []byte(st.Flow)) != 1 {
+		core.Err(c, 400, "绑定流程不属于当前浏览器，请重新发起第三方登录")
 		return
 	}
 	ip := c.ClientIP()

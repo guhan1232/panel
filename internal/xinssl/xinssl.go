@@ -81,7 +81,12 @@ func (c *Client) CreateOrder(productID int, domains []string, validate string, m
 		"domains":    domains,
 		"validate":   validate,
 	}
+	// CLOUD-04：extra 只能携带扩展字段（联系人/CSR 模式等），不得覆盖核心订单键——
+	// 冲突直接拒绝，防止本地镜像记录覆盖前值而上游实际请求被改写。
 	for k, v := range extra {
+		if _, core := payload[k]; core {
+			return nil, fmt.Errorf("下单扩展字段 %q 与核心订单字段冲突，已拒绝", k)
+		}
 		payload[k] = v
 	}
 	return c.json("POST", "/orders", payload, nil)

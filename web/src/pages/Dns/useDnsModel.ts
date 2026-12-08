@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import api from '../../api'
 import { confirmBox, toast } from '../../feedback'
 
@@ -119,13 +119,30 @@ export function useDnsModel() {
     setZoneLoading(true)
     try { setZones(await api.get(`/dns/accounts/${accountId}/zones`, { timeout: 60000 }) as DNSZone[]) } catch { setZones([]) } finally { setZoneLoading(false) }
   }
+  // WEB-13：记录请求代次 + 写操作目标快照——迟到响应不得回填新上下文，
+  // 弹框/确认期间切换账户或域名也不得把写操作发送到错目标。
+  const recSeq = useRef(0)
+  const recDlgCtx = useRef<{ accountId: string; zone: string } | null>(null)
+
   const loadRecords = async () => {
     if (!recAccountId || !recZone) return
+    const seq = ++recSeq.current
+    const accountId = recAccountId
+    const zone = recZone
     setRecLoading(true)
-    try { setRecords(await api.get(`/dns/accounts/${recAccountId}/records`, { params: { zone: recZone }, timeout: 60000 }) as DNSRecord[]) } catch { setRecords([]) } finally { setRecLoading(false) }
+    try {
+      const data = await api.get(`/dns/accounts/${accountId}/records`, { params: { zone }, timeout: 60000 }) as DNSRecord[]
+      if (seq !== recSeq.current) return
+      setRecords(data || [])
+    } catch {
+      if (seq === recSeq.current) setRecords([])
+    } finally {
+      if (seq === recSeq.current) setRecLoading(false)
+    }
   }
-  const openAddRecord = () => { setRecForm(emptyRecord()); setRecDlg(true) }
+  const openAddRecord = () => { recDlgCtx.current = { accountId: recAccountId, zone: recZone }; setRecForm(emptyRecord()); setRecDlg(true) }
   const openEditRecord = (row: DNSRecord) => {
+    recDlgCtx.current = { accountId: recAccountId, zone: recZone } // WEB-13：捕获弹框目标上下文
     const suffix = new RegExp(`\\.${recZone.replace(/\./g, '\\.')}$`)
     setRecForm({ id: row.id, sub: row.name === recZone ? '@' : row.name.replace(suffix, ''), type: row.type, value: row.value, ttl: row.ttl || 600 })
     setRecDlg(true)
@@ -133,11 +150,13 @@ export function useDnsModel() {
   const updateRecord = <K extends keyof ReturnType<typeof emptyRecord>>(key: K, value: ReturnType<typeof emptyRecord>[K]) => setRecForm((current) => ({ ...current, [key]: value }))
   const saveRecord = async () => {
     if (!recForm.value.trim()) return toast.warning('请填写记录值')
+    const ctx = recDlgCtx.current
+    if (!ctx) return toast.warning('弹框上下文丢失，请重新打开')
     setRecSaving(true)
     try {
-      const body = { zone: recZone, sub: recForm.sub, type: recForm.type, value: recForm.value, ttl: recForm.ttl }
-      if (recForm.id) await api.put(`/dns/accounts/${recAccountId}/records/${encodeURIComponent(recForm.id)}`, body, { timeout: 60000 })
-      else await api.post(`/dns/accounts/${recAccountId}/records`, body, { timeout: 60000 })
+      const body = { zone: ctx.zone, sub: recForm.sub, type: recForm.type, value: recForm.value, ttl: recForm.ttl }
+      if (recForm.id) await api.put(`/dns/accounts/${ctx.accountId}/records/${encodeURIComponent(recForm.id)}`, body, { timeout: 60000 })
+      else await api.post(`/dns/accounts/${ctx.accountId}/records`, body, { timeout: 60000 })
       toast.success(recForm.id ? '已更新' : '已创建')
       setRecDlg(false)
       void loadRecords()
@@ -145,8 +164,10 @@ export function useDnsModel() {
     } finally { setRecSaving(false) }
   }
   const delRecord = async (row: DNSRecord) => {
+    const accountId = recAccountId // WEB-13：确认前捕获目标，确认期间切换不影响本次删除
+    const zone = recZone
     try { await confirmBox({ title: '删除记录', content: `确认删除记录 ${row.name}（${row.type} → ${row.value}）？`, danger: true }) } catch { return }
-    await api.delete(`/dns/accounts/${recAccountId}/records/${encodeURIComponent(row.id)}`, { params: { zone: recZone }, timeout: 60000 })
+    await api.delete(`/dns/accounts/${accountId}/records/${encodeURIComponent(row.id)}`, { params: { zone }, timeout: 60000 })
     void loadRecords()
   }
 

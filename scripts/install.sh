@@ -80,8 +80,8 @@ else
   # 按架构取 arch.<arch>.url/sha256；无清单、无地址或无哈希一律失败，不再降级为未校验安装。
   ARCH_KEY="${ARTIFACT##*-linux-}"   # amd64 | arm64
   MANIFEST_URL="$REPO/-/git/raw/main/release/upgrade-manifest.json"
-  MANIFEST="$(curl -fsSL "$MANIFEST_URL" 2>/dev/null || true)"
-  BIN_URL="" ; BIN_SHA=""
+  # REL-04：外呼设连接/总超时边界，失败快速进入失败分支而非悬挂
+  MANIFEST="$(curl -fsSL --connect-timeout 10 --max-time 30 "$MANIFEST_URL" 2>/dev/null || true)"  BIN_URL="" ; BIN_SHA=""
   if [[ -n "$MANIFEST" ]]; then
     if command -v python3 >/dev/null 2>&1; then
       ARCH_ROW="$(printf '%s' "$MANIFEST" | ARCH_KEY="$ARCH_KEY" python3 -c 'import json,sys,os
@@ -102,7 +102,7 @@ except Exception: print("")' 2>/dev/null || true)"
   fi
   [[ -n "$BIN_URL" ]] || die "无法获取版本清单或缺少 $ARCH_KEY 下载地址（$MANIFEST_URL）"
   [[ -n "$BIN_SHA" ]] || die "版本清单未提供 sha256，拒绝安装未经校验的二进制"
-  curl -fL --retry 3 --retry-delay 2 -o "$INSTALL_DIR/hanyuxin.tmp" "$BIN_URL" || die "二进制下载失败: $BIN_URL"
+  curl -fL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 600 -o "$INSTALL_DIR/hanyuxin.tmp" "$BIN_URL" || die "二进制下载失败: $BIN_URL"
   # 校验是 ELF 而非 HTML 错误页
   head -c 4 "$INSTALL_DIR/hanyuxin.tmp" | grep -q "ELF" || die "下载内容不是有效的 ELF 二进制（检查 Release 是否已上传）"
   # E4：SHA256 校验强制——清单必有哈希（缺失已在上方 die），系统缺 sha256sum 则中止
@@ -112,7 +112,7 @@ except Exception: print("")' 2>/dev/null || true)"
   else
     die "系统缺少 sha256sum，无法完成完整性校验"
   fi
-  # 升级模式：备份旧二进制（失败可一键回滚）
+  # REL-03：升级模式统一备份旧二进制（下载与 --bin 两条路径同等恢复能力；失败可一键回滚）
   if [[ "$UPGRADE" == "1" && -f "$INSTALL_DIR/hanyuxin" ]]; then
     BAK="$INSTALL_DIR/hanyuxin.bak-$(date +%Y%m%d%H%M%S)"
     cp -f "$INSTALL_DIR/hanyuxin" "$BAK"
@@ -165,6 +165,12 @@ if [[ "$CERT_MODE" == "custom" ]]; then
   mkdir -p "$INSTALL_DIR/certs"
   PANEL_IP=$(curl -fss --max-time 5 ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')
   PANEL_IP=${PANEL_IP:-127.0.0.1}
+  # REL-04：拼入 SAN 前校验为合法 IPv4，探测返回错误页/垃圾响应时回退 127.0.0.1，
+  # 不把任意响应写入证书
+  if [[ ! "$PANEL_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+    log "公网 IP 探测结果非 IPv4（${PANEL_IP}），SAN 回退为 127.0.0.1"
+    PANEL_IP=127.0.0.1
+  fi
   END_STR=$(openssl x509 -in "$CA_DIR/ca.crt" -noout -enddate | cut -d= -f2)
   date -d "$END_STR" +%s >/dev/null 2>&1 || die "无法解析 CA 有效期"
   CA_DAYS=$(( ($(date -d "$END_STR" +%s) - $(date +%s)) / 86400 ))
@@ -249,23 +255,31 @@ else
 fi
 
 # ---- 4.5 系统轻量化（幂等；仅小内存机生效；失败不阻断安装）----
-# journald 日志上限（省 ~70MB 常驻内存与磁盘；功能不变，删本文件并重启 journald 即恢复）
+# journald 日志上限（REL-01 说明：这是影响整机日志策略的全局副作用，不限低内存分支；
+# 功能不变，删除本文件并重启 journald 即恢复默认）
 if [ ! -f /etc/systemd/journald.conf.d/90-hanyuxin.conf ]; then
   mkdir -p /etc/systemd/journald.conf.d 2>/dev/null || true
   printf "[Journal]\nSystemMaxUse=30M\nRuntimeMaxUse=15M\n" > /etc/systemd/journald.conf.d/90-hanyuxin.conf 2>/dev/null \
     && systemctl restart systemd-journald 2>/dev/null || true
 fi
 # swap：≤4GB 内存且尚无 swap 时创建 2G（OOM 兜底，防面板/数据库把小机挤崩）
+# REL-01：只创建/清理本脚本本次创建的 /swapfile——进入创建分支前先确认该路径不存在，
+# 已存在的同名文件（用户数据/他人 swap）绝不覆盖、绝不删除；失败清理仅限本次资源。
 MEM_TOTAL_KB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
 if [ "${MEM_TOTAL_KB:-0}" -gt 0 ] && [ "${MEM_TOTAL_KB}" -le 4194304 ] && ! swapon --show 2>/dev/null | grep -q .; then
-  if fallocate -l 2G /swapfile 2>/dev/null && chmod 600 /swapfile && mkswap -q /swapfile 2>/dev/null && swapon /swapfile 2>/dev/null; then
-    grep -q "^/swapfile" /etc/fstab 2>/dev/null || echo "/swapfile none swap sw 0 0" >> /etc/fstab
-    sysctl -qw vm.swappiness=10 2>/dev/null || true
-    grep -q "^vm.swappiness" /etc/sysctl.conf 2>/dev/null || echo "vm.swappiness=10" >> /etc/sysctl.conf
-    ok "已创建 2G swap（小内存机 OOM 兜底）"
+  if [[ -e /swapfile ]]; then
+    log "/swapfile 已存在（非本次创建），跳过自动配置；如需启用请自行验证该文件后手动处理"
   else
-    rm -f /swapfile 2>/dev/null || true
-    log "swap 创建失败（不影响安装，可稍后手动配置）"
+    if fallocate -l 2G /swapfile 2>/dev/null && chmod 600 /swapfile && mkswap -q /swapfile 2>/dev/null && swapon /swapfile 2>/dev/null; then
+      grep -q "^/swapfile" /etc/fstab 2>/dev/null || echo "/swapfile none swap sw 0 0" >> /etc/fstab
+      sysctl -qw vm.swappiness=10 2>/dev/null || true
+      grep -q "^vm.swappiness" /etc/sysctl.conf 2>/dev/null || echo "vm.swappiness=10" >> /etc/sysctl.conf
+      ok "已创建 2G swap（小内存机 OOM 兜底）"
+    else
+      # 此处 /swapfile 只能是本次 fallocate 留下的半成品（进入分支前已确认路径不存在），可安全清理
+      rm -f /swapfile 2>/dev/null || true
+      log "swap 创建失败（不影响安装，可稍后手动配置）"
+    fi
   fi
 fi
 
@@ -340,7 +354,8 @@ if [[ "$SCHEME" == "https" ]]; then
         echo "           失败自动回退内置 CA/自签；结果确认: journalctl -u $SERVICE -n 50"
       else
         echo " 证书说明: 面板首启自动签发（内置 ML-DSA-65 CA；系统 OpenSSL<3.5 时自动降级本地自签）"
-        echo " 根证书: $INSTALL_DIR/certs/ca/rootcag.crt（内置 CA 签发成功时，客户端可导入信任）"
+        echo " 根证书: $INSTALL_DIR/certs/ca/rootcag.crt（签发私钥公开分发，仅用于传输加密与客户端指纹比对；"
+        echo "         请勿导入系统/浏览器受信任根——正式身份认证请用 Let's Encrypt 或私钥不出本机的自有 CA）"
         echo " 签发结果确认: journalctl -u $SERVICE -n 20"
       fi
       ;;

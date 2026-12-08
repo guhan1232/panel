@@ -455,21 +455,24 @@ func (e *kvmEngine) SetForward(ctx context.Context, name string, f ForwardSpec, 
 	return fmt.Errorf("KVM 入口的端口转发在后续版本提供（当前仅 Incus 入口支持）")
 }
 
-// Resize 调整规格：virsh setmaxmem / setvcpu --config（重启虚拟机后生效）。
+// Resize 调整规格：virsh setmaxmem / setvcpus --config（重启虚拟机后生效）。
+// RUN-13：setmaxmem/setmem 默认单位是 KiB——裸数字传 MB 值会把 2GiB 设成 2MiB，
+// 必须显式换算 MB→KiB；CPU 命令为 setvcpus（setvcpu 不是有效 virsh 命令）。
 func (e *kvmEngine) Resize(ctx context.Context, name string, spec Spec) error {
 	if !nameValid(name) {
 		return fmt.Errorf("实例名非法")
 	}
 	if spec.MemoryMB > 0 {
-		if _, err := virshRun(ctx, "virt:kvm", "setmaxmem", name, strconv.Itoa(spec.MemoryMB), "--config"); err != nil {
+		kib := strconv.Itoa(spec.MemoryMB * 1024)
+		if _, err := virshRun(ctx, "virt:kvm", "setmaxmem", name, kib, "--config"); err != nil {
 			return err
 		}
-		if _, err := virshRun(ctx, "virt:kvm", "setmem", name, strconv.Itoa(spec.MemoryMB), "--config"); err != nil {
+		if _, err := virshRun(ctx, "virt:kvm", "setmem", name, kib, "--config"); err != nil {
 			return err
 		}
 	}
 	if spec.VCPU > 0 {
-		if _, err := virshRun(ctx, "virt:kvm", "setvcpu", name, strconv.Itoa(spec.VCPU), "--config"); err != nil {
+		if _, err := virshRun(ctx, "virt:kvm", "setvcpus", name, strconv.Itoa(spec.VCPU), "--config"); err != nil {
 			return err
 		}
 	}
