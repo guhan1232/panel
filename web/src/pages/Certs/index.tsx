@@ -1,6 +1,6 @@
-import { ChevronDown, RefreshCw, Stamp } from 'lucide-react'
+import { RefreshCw, Stamp } from 'lucide-react'
 import { Switch } from '@heroui/react/switch'
-import { Alert, Button, DataTable, Dialog, DropdownMenu, Drawer, FormField, Input, Panel, PasswordInput, RadioGroup, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
+import { Alert, Button, DataTable, Dialog, Drawer, FormField, Input, Panel, PasswordInput, RadioGroup, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
 import { PaidCertPanel } from '../../components/certs/PaidCertPanel'
 import { sourceLabel, useCertsModel, type CertRow } from './useCertsModel'
 
@@ -15,21 +15,10 @@ export default function CertsPage() {
     {
       key: 'actions', header: '操作', width: 220, align: 'end', cell: (row) => (
         <div className="flex justify-end items-center gap-1">
+          {/* 三按钮均为 HeroButton 同规格（tertiary/tertiary/danger-soft），视觉完全统一；
+              下载经 Dialog 选格式，避开表格行内 DropdownMenu 的样式覆盖与溢出问题 */}
           <Button type="text" size="sm" onClick={() => void model.openDeploy(row)}>部署</Button>
-          {/* Dropdown.Trigger 自带默认按钮样式，与相邻 text 按钮不一致——
-              triggerClassName 覆盖为同规格文字按钮（h-8/text-13/无边框），高度与间距对齐 */}
-          <DropdownMenu
-            triggerClassName="h-8 items-center gap-1 rounded-lg border-0 bg-transparent px-2 text-[13px] text-foreground shadow-none hover:bg-surface-tertiary hover:text-foreground"
-            trigger={<>下载<ChevronDown className="size-3 text-muted" /></>}
-            items={[
-              { id: 'pem', label: '证书链 PEM' },
-              { id: 'key', label: '私钥 KEY' },
-              { id: 'crt', label: '单证书 CER' },
-              { id: 'pfx', label: 'PFX（含私钥）' },
-              { id: 'zip', label: 'ZIP 打包迁移' }
-            ]}
-            onAction={(id: string | number) => void model.download(row, String(id))}
-          />
+          <Button type="text" size="sm" onClick={() => model.openDownloadDlg(row)}>下载</Button>
           <Button type="danger-ghost" size="sm" onClick={() => void model.del(row)}>删除</Button>
         </div>
       )
@@ -104,6 +93,37 @@ export default function CertsPage() {
         <Alert tone="neutral">上传后将校验证书与私钥是否配对；fullchain 与私钥需同时提供。</Alert>
         <FormField label="证书 PEM"><TextAreaField value={model.up.cert} onChange={(cert) => model.setUp((current) => ({ ...current, cert }))} rows={7} className="font-mono text-xs" placeholder="-----BEGIN CERTIFICATE-----（fullchain）" /></FormField>
         <FormField label="私钥 PEM"><TextAreaField value={model.up.key} onChange={(key) => model.setUp((current) => ({ ...current, key }))} rows={5} className="font-mono text-xs" placeholder="-----BEGIN PRIVATE KEY-----" /></FormField>
+      </Dialog>
+
+      <Dialog
+        open={model.downDlg}
+        title={`下载证书（${model.downRow?.domain || ''}）`}
+        width={560}
+        showCancel
+        confirmLoading={model.downBusy}
+        okText="下载"
+        onOpenChange={model.setDownDlg}
+        onOk={() => void model.doDownload()}
+      >
+        <Alert tone="neutral">后端自动转换格式；PEM/KEY 用于 Nginx/Caddy，CER 用于 Windows 信任库，PFX 用于 Windows/IIS 导入，ZIP 打包证书+私钥+配置说明便于整体迁移。</Alert>
+        <FormField label="导出格式">
+          <SelectField
+            value={model.downFormat}
+            onChange={(value) => model.setDownFormat(String(value))}
+            options={[
+              { value: 'zip', label: 'ZIP 打包（证书 + 私钥 + 说明，推荐迁移用）' },
+              { value: 'pem', label: '证书链 PEM（fullchain.pem）' },
+              { value: 'key', label: '私钥 KEY（privkey.pem）' },
+              { value: 'crt', label: '单证书 CER（DER，Windows 信任库）' },
+              { value: 'pfx', label: 'PFX 含私钥（Windows/IIS 导入）' }
+            ]}
+          />
+        </FormField>
+        {model.downFormat === 'pfx' ? (
+          <FormField label="PFX 导出密码" help="导入 Windows/IIS 时需要输入此密码；留空使用默认密码 hanyuxin。">
+            <PasswordInput value={model.downPass} onChange={model.setDownPass} autoComplete="new-password" placeholder="留空则使用默认密码" />
+          </FormField>
+        ) : null}
       </Dialog>
     </main>
   )

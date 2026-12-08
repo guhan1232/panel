@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import api from '../../api'
-import { confirmBox, promptBox, toast } from '../../feedback'
+import { confirmBox, toast } from '../../feedback'
 
 export interface CertRow {
   domain: string
@@ -171,26 +171,41 @@ export function useCertsModel() {
     sites: sites.map((site) => ({ value: String(site.id), label: `${site.name}（${site.domains}）` }))
   }), [cas, dnsProviders, sites])
 
-  // 证书多格式下载（pem/key/crt/pfx/zip，后端自动转换）：blob 保存触发浏览器下载；
-  // PFX 需要导出密码（Windows/IIS 导入时输入）。
-  const download = async (row: CertRow, format: string) => {
-    let password = ''
-    if (format === 'pfx') {
-      try {
-        password = (await promptBox({ title: 'PFX 导出密码', content: '导入 Windows/IIS 时需输入此密码；留空则使用默认密码 hanyuxin', type: 'password' })).value || ''
-      } catch { return }
-    }
+
+  // ---- 证书多格式下载 ----
+  // 用 Button+Dialog 而非 DropdownMenu：操作列三个按钮同为 HeroButton（tertiary/
+  // tertiary/danger-soft 同规格），视觉完全统一；格式选择/PFX 密码在对话框完成，
+  // 避免表格行内下拉菜单的样式覆盖与溢出问题（v0.42.143 triggerClassName 教训）。
+  const [downDlg, setDownDlg] = useState(false)
+  const [downRow, setDownRow] = useState<CertRow | null>(null)
+  const [downFormat, setDownFormat] = useState('zip')
+  const [downPass, setDownPass] = useState('')
+  const [downBusy, setDownBusy] = useState(false)
+
+  const openDownloadDlg = (row: CertRow) => {
+    setDownRow(row)
+    setDownFormat('zip')
+    setDownPass('')
+    setDownDlg(true)
+  }
+
+  const doDownload = async () => {
+    if (!downRow) return
+    setDownBusy(true)
     try {
-      const blob = await api.post(`/certs/${encodeURIComponent(row.domain)}/download`, { format, password }, { responseType: 'blob' }) as Blob
-      const ext = format === 'key' ? 'key.pem' : format === 'crt' ? 'cer' : format
+      const blob = await api.post(`/certs/${encodeURIComponent(downRow.domain)}/download`, { format: downFormat, password: downPass }, { responseType: 'blob' }) as Blob
+      const ext = downFormat === 'key' ? 'key.pem' : downFormat === 'crt' ? 'cer' : downFormat
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
-      a.download = `${row.domain.replace(/\*/g, '_')}.${ext}`
+      a.download = `${downRow.domain.replace(/\*/g, '_')}.${ext}`
       a.click()
       URL.revokeObjectURL(a.href)
       toast.success(`已下载 ${a.download}`)
+      setDownDlg(false)
     } catch (error) {
       toast.error((error as Error).message || '下载失败')
+    } finally {
+      setDownBusy(false)
     }
   }
 
@@ -198,6 +213,8 @@ export function useCertsModel() {
     certs, loading, expiringCount, issue, curCA, curDnsFields, isIPCert, challengeOptions, options,
     issueDlg, issuing, upDlg, uploading, up, deployDlg, deployRow, deploySite, deploying,
     load, openIssue, updateIssue, updateDNSField, setIssueDlg, setUpDlg, setUp,
-    download, openDeploy, setDeployDlg, setDeploySite, doDeploy, doIssue, doUpload, del
+    downDlg, setDownDlg, downRow, downFormat, setDownFormat, downPass, setDownPass, downBusy,
+    openDownloadDlg, doDownload,
+    openDeploy, setDeployDlg, setDeploySite, doDeploy, doIssue, doUpload, del
   }
 }
