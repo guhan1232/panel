@@ -46,6 +46,9 @@ func (m *Module) reserveRestore() (string, func(), error) {
 		release()
 		return "", nil, err
 	}
+	// DATA-01：占锁后立即持久化任务状态——消除「占锁到写 status」的预检窗口，
+	// 期间并发 reconcile 不再把无 status 的任务当空残留而删锁（双恢复）。
+	_ = os.WriteFile(filepath.Join(dir, "status"), []byte("accepted\n"), 0600)
 	return dir, release, nil
 }
 
@@ -83,6 +86,10 @@ func (m *Module) reconcileRestoreLock(data, lock string) {
 		}
 		switch strings.TrimSpace(string(b)) {
 		case "accepted", "running":
+		case "interrupted", "failure":
+			// DATA-01：中断/失败任务与进行中任务走同样的单元与 applied 残留检查——
+			// 此前第二次 reconcile 跳过该状态直接把锁删掉，已替换的恢复材料
+			//（.old/.new）可被新恢复覆盖。
 		default:
 			continue
 		}
@@ -92,7 +99,9 @@ func (m *Module) reconcileRestoreLock(data, lock string) {
 		_ = os.WriteFile(filepath.Join(dir, "status"), []byte("interrupted\n"), 0600)
 		files, _ := os.ReadDir(dir)
 		for _, f := range files {
-			if strings.HasPrefix(f.Name(), "applied-") {
+			// DATA-01：pending-N（替换意图，rename 前写入）与 applied-N（替换完成）
+			// 都视为已修改——崩溃在 mv 与 applied 写入之间时凭 pending-N 保守保留锁。
+			if strings.HasPrefix(f.Name(), "applied-") || strings.HasPrefix(f.Name(), "pending-") {
 				if mutated == "" {
 					mutated = e.Name()
 				}
@@ -322,6 +331,10 @@ func buildRestoreScript(dir, cfg, data string, items []string, stop, start strin
 	// Mark stopped before calling stop: a failed stop may still have stopped the service.
 	b.WriteString("stopped=1\nstop_panel || exit 1\n")
 	for i, t := range targets {
+		// DATA-04：变更意图先于实际替换——rename 前写 pending-N，崩溃在 mv 与
+		// applied-N 写入之间时 reconcile 凭 pending-N 识别「已开始替换」，保守
+		// 保留锁与恢复材料；回滚成功时 pending-N 随任务目录一并删除。
+		fmt.Fprintf(&b, "printf '1' > %s || exit 1\n", q(filepath.Join(dir, fmt.Sprintf("pending-%d", i))))
 		fmt.Fprintf(&b, "if [ -e %s ]; then mv -- %s %s || exit 1; fi\nprintf '1' > %s || exit 1\n", q(t), q(t), q(t+suffix+".old"), q(filepath.Join(dir, fmt.Sprintf("applied-%d", i))))
 		if !strings.HasSuffix(t, "-wal") && !strings.HasSuffix(t, "-shm") {
 			fmt.Fprintf(&b, "mv -- %s %s || exit 1\n", q(t+suffix+".new"), q(t))
