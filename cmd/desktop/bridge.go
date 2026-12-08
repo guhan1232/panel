@@ -115,15 +115,25 @@ func (b *bridge) register() {
 		}
 	// 绑定密钥自动登录：登录页出现时用 key 调 /api/auth/bind/login 换
 	// 30 天会话并写入 wm_session Cookie，免账号密码（scripts.go）。
-	// DATA-13：每次注入先递增凭据版本——旧注入脚本（换 key/换服务器/清除记录后
-	// 仍注册在 Init 列表）发现版本不匹配即放弃，只允许当前仍授权的凭据参与登录。
-	b.w.Init(`(function(){ window.__hxyCredVersion = (window.__hxyCredVersion || 0) + 1; })();`)
+	// DATA-13：凭据注入按版本失效——本轮有凭据注入时先递增版本（一次），
+	// 旧注入脚本（换 key/换服务器/清除记录后仍注册在 Init 列表）发现版本不匹配
+	// 即放弃，只允许当前仍授权的凭据参与；无凭据时零注入（保持契约）。
+	injected := false
+	bump := `(function(){ window.__hxyCredVersion = (window.__hxyCredVersion || 0) + 1; })();`
 	if key, err := sv.BindCredentials(); err == nil && key != "" {
+		if !injected {
+			b.w.Init(bump)
+			injected = true
+		}
 		b.w.Init(autoBindScript(sv.Host, key))
 	}
 		// 保存过账密：注入登录表单自动填充脚本（按 origin 匹配，不自动提交）
 		if sv.Username != "" && sv.Password != "" {
 			if u, p, err := sv.Credentials(); err == nil {
+				if !injected {
+					b.w.Init(bump)
+					injected = true
+				}
 				b.w.Init(autoFillScript(sv.Host, u, p))
 			}
 		}

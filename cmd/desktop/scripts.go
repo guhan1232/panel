@@ -144,6 +144,7 @@ func autoFillScript(origin, user, pass string) string {
 
 const autoFillTmpl = `(function(){
   if (location.origin !== %s) return;
+  var VER = window.__hxyCredVersion || 0; /* DATA-13：注册时凭据版本快照 */
   if (window.__hxyAutofill) return; window.__hxyAutofill = 1;
   var USER = %s, PASS = %s, tries = 0;
   function fill(el, v){
@@ -153,6 +154,7 @@ const autoFillTmpl = `(function(){
     el.dispatchEvent(new Event('change', {bubbles: true}));
   }
   var t = setInterval(function(){
+    if (window.__hxyCredVersion !== VER) { clearInterval(t); return; } /* 已被新凭据注入取代 */
     tries++;
     var ui = document.querySelector('input[autocomplete="username"]');
     var pi = document.querySelector('input[autocomplete="current-password"]');
