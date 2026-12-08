@@ -282,9 +282,14 @@ export default function CronPage() {
               <Pagination.Item>
                 <Pagination.Previous isDisabled={model.logPage === 1} onPress={() => model.changeLogPage(model.logPage - 1)}><Pagination.PreviousIcon />上一页</Pagination.Previous>
               </Pagination.Item>
-              {Array.from({ length: pageCount }, (_, index) => index + 1).slice(0, 7).map((value) => (
-                <Pagination.Item key={value}><Pagination.Link isActive={value === model.logPage} onPress={() => model.changeLogPage(value)}>{value}</Pagination.Link></Pagination.Item>
-              ))}
+              {/* WEB-24：受控滑动窗口——窗口随当前页移动 */}
+              {(() => {
+                const windowStart = Math.max(1, Math.min(model.logPage - 3, pageCount - 6))
+                const windowEnd = Math.min(pageCount, windowStart + 6)
+                return Array.from({ length: windowEnd - windowStart + 1 }, (_, index) => windowStart + index).map((value) => (
+                  <Pagination.Item key={value}><Pagination.Link isActive={value === model.logPage} onPress={() => model.changeLogPage(value)}>{value}</Pagination.Link></Pagination.Item>
+                ))
+              })()}
               <Pagination.Item>
                 <Pagination.Next isDisabled={model.logPage * model.logSize >= model.logTotal} onPress={() => model.changeLogPage(model.logPage + 1)}>下一页<Pagination.NextIcon /></Pagination.Next>
               </Pagination.Item>

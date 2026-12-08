@@ -85,9 +85,15 @@ export default function AuditPage() {
               <Pagination.Item>
                 <Pagination.Previous isDisabled={model.page === 1} onPress={() => model.changePage(model.page - 1)}><Pagination.PreviousIcon />上一页</Pagination.Previous>
               </Pagination.Item>
-              {Array.from({ length: Math.max(1, Math.ceil(model.total / model.size)) }, (_, index) => index + 1).slice(0, 7).map((value) => (
-                <Pagination.Item key={value}><Pagination.Link isActive={value === model.page} onPress={() => model.changePage(value)}>{value}</Pagination.Link></Pagination.Item>
-              ))}
+              {/* WEB-24：受控滑动窗口——页码窗口随当前页移动，第八页后仍有对应数字 */}
+              {(() => {
+                const totalPages = Math.max(1, Math.ceil(model.total / model.size))
+                const windowStart = Math.max(1, Math.min(model.page - 3, totalPages - 6))
+                const windowEnd = Math.min(totalPages, windowStart + 6)
+                return Array.from({ length: windowEnd - windowStart + 1 }, (_, index) => windowStart + index).map((value) => (
+                  <Pagination.Item key={value}><Pagination.Link isActive={value === model.page} onPress={() => model.changePage(value)}>{value}</Pagination.Link></Pagination.Item>
+                ))
+              })()}
               <Pagination.Item>
                 <Pagination.Next isDisabled={model.page * model.size >= model.total} onPress={() => model.changePage(model.page + 1)}>下一页<Pagination.NextIcon /></Pagination.Next>
               </Pagination.Item>

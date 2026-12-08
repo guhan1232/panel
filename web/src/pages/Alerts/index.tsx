@@ -106,9 +106,14 @@ export default function AlertsPage() {
                 <Pagination.Item>
                   <Pagination.Previous isDisabled={model.ePage === 1} onPress={() => model.changeEventPage(model.ePage - 1)}><Pagination.PreviousIcon />上一页</Pagination.Previous>
                 </Pagination.Item>
-                {Array.from({ length: ePageCount }, (_, index) => index + 1).slice(0, 7).map((value) => (
-                  <Pagination.Item key={value}><Pagination.Link isActive={value === model.ePage} onPress={() => model.changeEventPage(value)}>{value}</Pagination.Link></Pagination.Item>
-                ))}
+                {/* WEB-24：受控滑动窗口——窗口随当前页移动 */}
+                {(() => {
+                  const windowStart = Math.max(1, Math.min(model.ePage - 3, ePageCount - 6))
+                  const windowEnd = Math.min(ePageCount, windowStart + 6)
+                  return Array.from({ length: windowEnd - windowStart + 1 }, (_, index) => windowStart + index).map((value) => (
+                    <Pagination.Item key={value}><Pagination.Link isActive={value === model.ePage} onPress={() => model.changeEventPage(value)}>{value}</Pagination.Link></Pagination.Item>
+                  ))
+                })()}
                 <Pagination.Item>
                   <Pagination.Next isDisabled={model.ePage * model.eSize >= model.eTotal} onPress={() => model.changeEventPage(model.ePage + 1)}>下一页<Pagination.NextIcon /></Pagination.Next>
                 </Pagination.Item>
