@@ -62,10 +62,30 @@ func (m *Module) copy(c *gin.Context) {
 			return
 		}
 		s := clean(src)
-		target := uniquePath(dstDir, filepath.Base(s))
+		sfi, sferr := os.Lstat(s)
+		if sferr != nil {
+			core.Err(c, 400, "源不存在: "+sferr.Error())
+			return
+		}
+		target := uniquePath(dstDir, filepath.Base(s), sfi.IsDir())
+		// 词法检查（去重后 target）：复制到自身子目录/自身 → 拒绝并清理预占壳
 		if pathWithin(target, s) {
+			_ = os.Remove(target)
 			core.Err(c, 400, "不能复制到自身子目录")
 			return
+		}
+		// DATA-08：真实目录身份防环——词法路径检查会被别名目标/祖先链接绕过
+		//（复制结果自我嵌套无限增长），解析实际预占 target 与源的全部软链后再判；
+		// target 恰好是源自身已被上方词法检查拒绝，这里只拦「真实身份在源内部
+		// 且不是源本身」的别名/链接嵌套。检查不通过时清理预占壳。
+		if realTarget, err := filepath.EvalSymlinks(target); err == nil {
+			if realSrc, serr := filepath.EvalSymlinks(s); serr == nil {
+				if !samePath(realTarget, realSrc) && pathWithin(realTarget, realSrc) {
+					_ = os.Remove(target)
+					core.Err(c, 400, "目标路径（含软链解析后）位于源目录内部，不能复制到自身子目录")
+					return
+				}
+			}
 		}
 		if err := m.copyEntry(c.Request.Context(), s, target); err != nil {
 			core.Err(c, 500, err.Error())
@@ -101,7 +121,13 @@ func (m *Module) copyEntry(ctx context.Context, src, dst string) error {
 		return err
 	}
 	for _, e := range ents {
-		if err := m.copyEntry(ctx, filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+		child := filepath.Join(src, e.Name())
+		// DATA-08：与注释语义一致——子目录中的符号链接显式拒绝复制（此前
+		// openChecked 会解析合法链接并复制其目标，把敏感目标带出）。
+		if fi, lerr := os.Lstat(child); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("包含符号链接 %s，拒绝复制（可先移出链接后再复制）", e.Name())
+		}
+		if err := m.copyEntry(ctx, child, filepath.Join(dst, e.Name())); err != nil {
 			return err
 		}
 	}
@@ -154,9 +180,12 @@ func (m *Module) copyFromRoot(ctx context.Context, r *os.Root, name, dst string)
 }
 
 // uniquePath 目标已存在时在扩展名前追加「 (n)」，避免覆盖。
-func uniquePath(dir, base string) string {
+// DATA-08：选出后立即排他预占（目录用 Mkdir、文件用 O_EXCL 空文件），防并发
+// 任务的「选择-写入」竞态互相覆盖用户文件；目录复制后经 mkdirChecked 使用
+// 已存在的空目录，文件复制以临时文件+rename 覆盖自己预占的空壳。
+func uniquePath(dir, base string, isDir bool) string {
 	target := filepath.Join(dir, base)
-	if _, err := os.Lstat(target); err != nil {
+	if reserveExclusive(target, isDir) {
 		return target
 	}
 	ext := filepath.Ext(base)
@@ -166,9 +195,22 @@ func uniquePath(dir, base string) string {
 	}
 	for i := 1; i < 1000; i++ {
 		candidate := filepath.Join(dir, stem+" ("+strconv.Itoa(i)+")"+ext)
-		if _, err := os.Lstat(candidate); err != nil {
+		if reserveExclusive(candidate, isDir) {
 			return candidate
 		}
 	}
 	return filepath.Join(dir, stem+" (copy)"+ext)
+}
+
+// reserveExclusive 排他预占路径（目录 Mkdir / 文件 O_EXCL；成功 true，已存在或失败 false）。
+func reserveExclusive(path string, isDir bool) bool {
+	if isDir {
+		return os.Mkdir(path, 0o755) == nil
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
 }
