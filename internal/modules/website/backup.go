@@ -133,13 +133,21 @@ func (m *Module) siteBackupRestore(c *gin.Context) {
 		core.Err(c, 404, "备份包不存在")
 		return
 	}
-	// 恢复前自动留存当前数据（防误恢复）
+	// 恢复前自动留存当前数据（防误恢复）。CLOUD-13：备份失败必须中止恢复——
+	// 不能在唯一现存副本未验证留存前删除原目录。
+	hadRoot := false
 	_ = os.MkdirAll(siteBackupDir(m.dataDir), 0o700)
 	preBak := filepath.Join(siteBackupDir(m.dataDir), s.Name+"-pre-restore-"+time.Now().Format("20060102-150405")+".tar.gz")
 	if _, err := os.Stat(s.Root); err == nil {
+		hadRoot = true
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		_ = archive.TarGzAt(ctx, "/", []string{s.Root}, preBak)
+		berr := archive.TarGzAt(ctx, "/", []string{s.Root}, preBak)
 		cancel()
+		if berr != nil {
+			_ = os.Remove(preBak)
+			core.Err(c, 500, "恢复前安全备份失败（"+berr.Error()+"），已中止恢复，原站点数据保持不变")
+			return
+		}
 	}
 	tmpDir, err := os.MkdirTemp("", "site-restore-*")
 	if err != nil {
@@ -157,15 +165,40 @@ func (m *Module) siteBackupRestore(c *gin.Context) {
 		core.Err(c, 400, "备份包内未找到站点目录 "+relRoot)
 		return
 	}
-	_ = os.RemoveAll(s.Root)
-	if err := os.MkdirAll(filepath.Dir(s.Root), 0o755); err != nil {
-		core.Err(c, 500, err.Error())
-		return
-	}
-	if err := os.Rename(restored, s.Root); err != nil {
-		if err := copyDir(restored, s.Root); err != nil {
-			core.Err(c, 500, "恢复目录失败: "+err.Error())
+	// CLOUD-13：保留旧目录直到新数据就位——先同卷 rename 移出旧目录（原子），
+	// 新数据落位失败时回滚旧目录；绝不先删后建（此前 RemoveAll 后失败即丢数据）。
+	if hadRoot {
+		oldTmp := s.Root + ".restore-old-" + time.Now().Format("20060102150405")
+		if err := os.Rename(s.Root, oldTmp); err != nil {
+			core.Err(c, 500, "旧站点目录移出失败（"+err.Error()+"），已中止恢复；原数据保持不变，可用恢复前安全备份 "+filepath.Base(preBak))
 			return
+		}
+		if err := os.MkdirAll(filepath.Dir(s.Root), 0o755); err != nil {
+			_ = os.Rename(oldTmp, s.Root) // 回滚
+			core.Err(c, 500, err.Error())
+			return
+		}
+		if err := os.Rename(restored, s.Root); err != nil {
+			if cerr := copyDir(restored, s.Root); cerr != nil {
+				_ = os.RemoveAll(s.Root)       // 清理半成品
+				_ = os.Rename(oldTmp, s.Root)  // 回滚旧目录
+				core.Err(c, 500, "恢复目录失败（"+cerr.Error()+"），旧数据已回滚保留；恢复前安全备份: "+filepath.Base(preBak))
+				return
+			}
+		}
+		// 新数据就位后释放暂存旧目录（preBak 中仍有完整备份）
+		_ = os.RemoveAll(oldTmp)
+	} else {
+		// 原目录不存在：直接放入恢复数据
+		if err := os.MkdirAll(filepath.Dir(s.Root), 0o755); err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
+		if err := os.Rename(restored, s.Root); err != nil {
+			if cerr := copyDir(restored, s.Root); cerr != nil {
+				core.Err(c, 500, "恢复目录失败: "+cerr.Error())
+				return
+			}
 		}
 	}
 	confFile := filepath.Join(tmpDir, strings.TrimPrefix(confPath(s.Name, true), "/"))
@@ -177,12 +210,17 @@ func (m *Module) siteBackupRestore(c *gin.Context) {
 		}
 		content := string(data)
 		if err := m.applySiteConfig(&s, &content, nil); err != nil {
-			core.Err(c, 400, "conf 恢复失败: "+err.Error())
+			core.Err(c, 400, "conf 恢复失败: "+err.Error()+"（站点数据已恢复，原数据留存于 "+filepath.Base(preBak)+"）")
 			return
 		}
 	}
 	slog.Info("站点数据已恢复", "site", s.Name, "root", s.Root)
-	core.OK(c, gin.H{"ok": true, "message": "恢复完成（恢复前数据已留存 " + filepath.Base(preBak) + "）"})
+	// CLOUD-13：文案只陈述真正存在且验证过的备份
+	if hadRoot {
+		core.OK(c, gin.H{"ok": true, "message": "恢复完成（恢复前数据已留存 " + filepath.Base(preBak) + "）"})
+		return
+	}
+	core.OK(c, gin.H{"ok": true, "message": "恢复完成（原站点无数据目录，未创建恢复前备份）"})
 }
 
 // siteBackupDelete 删除备份文件。
