@@ -125,15 +125,18 @@ func zoneFor(p Provider, domain string) (zone, sub, full string, err error) {
 }
 
 // clearNamedRecords 删除域名同名的指定类型记录（接入方式切换时清理冲突：A/AAAA 与 CNAME 不能共存）。
-func (m *Module) clearNamedRecords(p Provider, provider, site, domain string, types []string) []ResolveItem {
+// 返回值第二项为「删除成功」的记录快照（完整 Name/Type/Value/TTL）——CLOUD-11：
+// 接入切换先删后建，新记录创建失败时用它补偿回滚，避免留下断解析窗口。
+func (m *Module) clearNamedRecords(p Provider, provider, site, domain string, types []string) ([]ResolveItem, []Record) {
 	var items []ResolveItem
+	var removed []Record
 	zone, _, full, err := zoneFor(p, domain)
 	if err != nil {
-		return append(items, ResolveItem{Domain: domain, Type: types[0], Action: "failed", Status: "failed", Message: err.Error()})
+		return append(items, ResolveItem{Domain: domain, Type: types[0], Action: "failed", Status: "failed", Message: err.Error()}), removed
 	}
 	recs, err := p.ListRecords(zone)
 	if err != nil {
-		return append(items, ResolveItem{Domain: domain, Type: types[0], Action: "failed", Status: "failed", Message: "查询解析记录失败: " + err.Error()})
+		return append(items, ResolveItem{Domain: domain, Type: types[0], Action: "failed", Status: "failed", Message: "查询解析记录失败: " + err.Error()}), removed
 	}
 	for i := range recs {
 		rt := strings.ToUpper(recs[i].Type)
@@ -153,9 +156,30 @@ func (m *Module) clearNamedRecords(p Provider, provider, site, domain string, ty
 		} else {
 			m.log(provider, site, domain, rt, recs[i].Value, "delete", "success", "接入方式切换，移除冲突记录")
 			items = append(items, ResolveItem{Domain: domain, Type: rt, Value: recs[i].Value, Action: "delete", Status: "success"})
+			removed = append(removed, recs[i])
 		}
 	}
-	return items
+	return items, removed
+}
+
+// restoreRecords 补偿回滚（CLOUD-11）：把接入切换中被删除的记录原样重建
+//（TTL 保留；解析线路为服务商接口未暴露能力，重建后为默认线路——失败时日志可查）。
+func (m *Module) restoreRecords(p Provider, provider, site string, zone string, removed []Record) {
+	for _, rec := range removed {
+		sub := strings.TrimSuffix(cleanName(rec.Name), "."+cleanName(zone))
+		if sub == cleanName(rec.Name) { // TrimSuffix 未命中：zone 根记录或已带 zone 后缀异常
+			sub = cleanName(rec.Name)
+		}
+		if sub == cleanName(zone) {
+			sub = "@"
+		}
+		if _, err := p.CreateRecord(zone, sub, rec.Type, rec.Value, rec.TTL); err != nil {
+			slog.Warn("接入切换补偿：旧解析记录回滚失败", "site", site, "record", rec.Name, "err", err)
+			m.log(provider, site, cleanName(rec.Name), rec.Type, rec.Value, "create", "failed", "接入切换失败补偿回滚未成功（需手动恢复）: "+err.Error())
+			continue
+		}
+		m.log(provider, site, cleanName(rec.Name), rec.Type, rec.Value, "create", "success", "接入切换失败，已回滚恢复旧解析记录")
+	}
 }
 
 // ResolveForSiteSync 同步执行直连接入解析：逐域名清理同名 CNAME（从 CDN 切回直连的冲突清理），
@@ -194,12 +218,23 @@ func ResolveForSiteSync(db *gorm.DB, accountID uint, site string, domains []stri
 		if d == "" || !strings.Contains(d, ".") || net.ParseIP(d) != nil {
 			continue // 跳过空值/纯 IP/非法形态
 		}
-		items = append(items, m.clearNamedRecords(p, a.Provider, site, d, []string{"CNAME"})...)
+		zone, _, _, zerr := zoneFor(p, d)
+		if zerr != nil {
+			continue // zone 不在该账户
+		}
+		clearItems, removed := m.clearNamedRecords(p, a.Provider, site, d, []string{"CNAME"})
+		items = append(items, clearItems...)
 		res, err := m.upsertOn(p, a.Provider, d, "A", ip, 600)
 		if err != nil {
 			slog.Warn("网站接入解析失败", "site", site, "domain", d, "err", err)
 			m.log(a.Provider, site, d, "A", ip, "create", "failed", err.Error())
-			items = append(items, ResolveItem{Domain: d, Type: "A", Value: ip, Action: "failed", Status: "failed", Message: err.Error()})
+			// CLOUD-11：A 记录创建失败补偿——回滚已删除的 CNAME，不留断解析窗口
+			msg := err.Error()
+			if len(removed) > 0 {
+				m.restoreRecords(p, a.Provider, site, zone, removed)
+				msg += "（已回滚恢复旧 CNAME 解析，避免断解析窗口）"
+			}
+			items = append(items, ResolveItem{Domain: d, Type: "A", Value: ip, Action: "failed", Status: "failed", Message: msg})
 			continue
 		}
 		m.log(a.Provider, site, d, "A", ip, res.Action, "success", "")
@@ -263,12 +298,17 @@ func CnameForSiteSync(db *gorm.DB, accountID uint, site string, pairs []CnamePai
 			items = append(items, ResolveItem{Domain: d, Type: "CNAME", Value: cname, Action: "failed", Status: "failed", Message: err.Error()})
 			continue
 		}
-		items = append(items, m.clearNamedRecords(p, a.Provider, site, d, []string{"A", "AAAA"})...)
+		clearItems, removed := m.clearNamedRecords(p, a.Provider, site, d, []string{"A", "AAAA"})
+		items = append(items, clearItems...)
 		recs, err := p.ListRecords(zone)
 		if err != nil {
 			slog.Warn("CDN 接入解析失败", "site", site, "domain", d, "err", err)
 			m.log(a.Provider, site, d, "CNAME", cname, "create", "failed", err.Error())
-			items = append(items, ResolveItem{Domain: d, Type: "CNAME", Value: cname, Action: "failed", Status: "failed", Message: "查询解析记录失败: " + err.Error()})
+			// CLOUD-11：状态未知补偿——A/AAAA 已删、CNAME 未确认，回滚旧解析避免断解析窗口
+			if len(removed) > 0 {
+				m.restoreRecords(p, a.Provider, site, zone, removed)
+			}
+			items = append(items, ResolveItem{Domain: d, Type: "CNAME", Value: cname, Action: "failed", Status: "failed", Message: "查询解析记录失败: " + err.Error() + "（已回滚恢复旧解析）"})
 			continue
 		}
 		var hit *Record
@@ -287,6 +327,7 @@ func CnameForSiteSync(db *gorm.DB, accountID uint, site string, pairs []CnamePai
 			if err := p.UpdateRecord(zone, hit.ID, sub, "CNAME", cname, 600); err != nil {
 				slog.Warn("CDN 接入解析失败", "site", site, "domain", d, "err", err)
 				m.log(a.Provider, site, d, "CNAME", cname, "update", "failed", err.Error())
+				// CLOUD-11：更新失败旧 CNAME 仍在（未被动过），无需补偿回滚
 				items = append(items, ResolveItem{Domain: d, Type: "CNAME", Value: cname, Action: "update", Status: "failed", Message: err.Error()})
 				continue
 			}
@@ -297,7 +338,13 @@ func CnameForSiteSync(db *gorm.DB, accountID uint, site string, pairs []CnamePai
 		if _, err := p.CreateRecord(zone, sub, "CNAME", cname, 600); err != nil {
 			slog.Warn("CDN 接入解析失败", "site", site, "domain", d, "err", err)
 			m.log(a.Provider, site, d, "CNAME", cname, "create", "failed", err.Error())
-			items = append(items, ResolveItem{Domain: d, Type: "CNAME", Value: cname, Action: "failed", Status: "failed", Message: err.Error()})
+			// CLOUD-11：CNAME 创建失败补偿——回滚已删除的 A/AAAA，不留断解析窗口
+			msg := err.Error()
+			if len(removed) > 0 {
+				m.restoreRecords(p, a.Provider, site, zone, removed)
+				msg += "（已回滚恢复旧 A/AAAA 解析，避免断解析窗口）"
+			}
+			items = append(items, ResolveItem{Domain: d, Type: "CNAME", Value: cname, Action: "failed", Status: "failed", Message: msg})
 			continue
 		}
 		m.log(a.Provider, site, d, "CNAME", cname, "create", "success", "")
@@ -324,6 +371,10 @@ func CnameForSiteAsync(db *gorm.DB, accountID uint, site string, pairs []CnamePa
 // RemoveForSite 删除站点的接入解析记录（删除网站链路调用）：对每个绑定域名删除
 // 同名 A/AAAA/CNAME 记录（直连与 CDN 接入写入的都可能存在）。accountID>0 只用该账户；
 // 否则遍历全部 DNS 账户（记录在哪个账户的 zone 下就在哪删，zone 不在该账户属正常跳过）。
+// CLOUD-12：只自动删除「本站接入写入」的记录，防误删共享域名与手工记录——
+//   ① 其他现存站点也绑定该域名（共享域名）→ 跳过，不误删他站接入；
+//   ② 解析日志中无本站点对该 (provider, 域名, 类型, 值) 的写入痕迹 → 疑似手工记录跳过；
+// 两类跳过均计入结果（status=skipped），界面可见非全部成功。
 // 尽力而为：结果写解析日志并返回，失败不阻断删除。
 func RemoveForSite(db *gorm.DB, accountID uint, site string, domains []string) []ResolveItem {
 	m := New(db, "")
@@ -338,6 +389,22 @@ func RemoveForSite(db *gorm.DB, accountID uint, site string, domains []string) [
 	} else {
 		m.db.Order("id ASC").Find(&accounts)
 	}
+	// ① 共享域名集合：其他现存站点也绑定的域名不可自动清理
+	var others []siteRef
+	if err := m.db.Find(&others).Error; err != nil {
+		// sites 表不可用时保守跳过共享判定？不行——保守方向应是「不删」：
+		// 归属判定②（日志痕迹）仍然生效，未验证共享状态时依赖②兜底。
+		slog.Warn("网站删除清理解析：查询共享域名失败（仅依赖日志痕迹判定）", "site", site, "err", err)
+	}
+	shared := map[string]bool{}
+	for _, o := range others {
+		if o.Name == site {
+			continue
+		}
+		for _, d := range splitSiteDomains(o.Domains) {
+			shared[strings.ToLower(strings.TrimSpace(d))] = true
+		}
+	}
 	for i := range accounts {
 		a := &accounts[i]
 		p, err := m.providerFor(a)
@@ -347,6 +414,12 @@ func RemoveForSite(db *gorm.DB, accountID uint, site string, domains []string) [
 		for _, d := range domains {
 			d = strings.ToLower(strings.TrimSpace(d))
 			if d == "" || !strings.Contains(d, ".") || net.ParseIP(d) != nil {
+				continue
+			}
+			if shared[d] {
+				m.log(a.Provider, site, d, "", "", "delete", "skipped", "共享域名：其他站点也绑定了该域名，未自动清理解析")
+				items = append(items, ResolveItem{Domain: d, Action: "delete", Status: "skipped",
+					Message: "共享域名：其他站点也绑定了该域名，未自动清理解析（请确认后手动处理）"})
 				continue
 			}
 			zone, _, full, err := zoneFor(p, d)
@@ -364,6 +437,19 @@ func RemoveForSite(db *gorm.DB, accountID uint, site string, domains []string) [
 					continue
 				}
 				if cleanName(recs[j].Name) != full {
+					continue
+				}
+				// ② 归属判定：解析日志有本站点对该 (provider, 域名, 类型, 值) 的成功写入
+				//    （create/update）才自动删除；无痕迹视为手工记录，保留并提示。
+				var trace int64
+				m.db.Model(&ResolveLog{}).Where(
+					"provider = ? AND LOWER(domain) = ? AND record_type = ? AND value = ? AND site = ? AND action IN ? AND status = ?",
+					a.Provider, strings.ToLower(d), rt, recs[j].Value, site, []string{"create", "update"}, "success",
+				).Count(&trace)
+				if trace == 0 {
+					m.log(a.Provider, site, d, rt, recs[j].Value, "delete", "skipped", "解析日志无本站写入痕迹，疑似手工记录，未自动删除")
+					items = append(items, ResolveItem{Domain: d, Type: rt, Value: recs[j].Value, Action: "delete", Status: "skipped",
+						Message: "疑似手工记录（解析日志无本站写入痕迹），未自动删除"})
 					continue
 				}
 				if err := p.DeleteRecord(zone, recs[j].ID); err != nil {

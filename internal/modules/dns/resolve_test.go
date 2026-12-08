@@ -57,7 +57,7 @@ func dnsTestDB(t *testing.T) *gorm.DB {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&ResolveLog{}, &DnsAccount{}); err != nil {
+	if err := db.AutoMigrate(&ResolveLog{}, &DnsAccount{}, &siteRef{}); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -87,9 +87,13 @@ func TestRecordIdentityIsolation(t *testing.T) {
 				if err != nil || skipped.Action != "skip" {
 					t.Fatalf("skip: %+v %v", skipped, err)
 				}
-				items := m.clearNamedRecords(p, "memory", "site", target, []string{typ})
+				items, removed := m.clearNamedRecords(p, "memory", "site", target, []string{typ})
 				if len(items) != 1 || items[0].Status != "success" {
 					t.Fatalf("clear: %+v", items)
+				}
+				// CLOUD-11：clearNamedRecords 返回删除成功记录快照（供失败补偿回滚）
+				if len(removed) != 1 || removed[0].Value != "updated" {
+					t.Fatalf("removed snapshot: %+v", removed)
 				}
 				if !reflect.DeepEqual(p.records, unrelated) {
 					t.Fatalf("unrelated records changed: %+v", p.records)
@@ -156,5 +160,63 @@ func TestWildcardCDNAndSiteRemoval(t *testing.T) {
 	items := RemoveForSite(db, account.ID, "site", []string{"*.example.com"})
 	if len(items) != 1 || items[0].Status != "success" || !reflect.DeepEqual(p.records, unrelated) {
 		t.Fatalf("remove: %+v records: %+v", items, p.records)
+	}
+}
+// CLOUD-12：清理归属判定——解析日志有本站写入痕迹的记录删除；
+// 无痕迹（手工同名）跳过不删（status=skipped）；共享域名跳过。
+func TestRemoveForSiteOwnership(t *testing.T) {
+	db := dnsTestDB(t)
+	p := &memoryProvider{zones: []Zone{{Name: "example.com"}}}
+	original := PROVIDERS
+	PROVIDERS = []providerSpec{{ID: "memory", Supported: true, Build: func(map[string]string) (Provider, error) { return p, nil }}}
+	t.Cleanup(func() { PROVIDERS = original })
+	account := DnsAccount{Provider: "memory"}
+	if err := db.Create(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 本站接入写入：产生解析日志痕迹（CnameForSiteSync 的 create success 日志）
+	if items := CnameForSiteSync(db, account.ID, "mysite", []CnamePair{{Domain: "app.example.com", Cname: "cdn.example.net"}}); len(items) == 0 || items[0].Status != "success" {
+		t.Fatalf("setup CNAME: %+v", items)
+	}
+	// 手工同名记录：无任何日志痕迹
+	if _, err := p.CreateRecord("example.com", "manual", "A", "203.0.113.9", 600); err != nil {
+		t.Fatal(err)
+	}
+	// 共享域名：另一现存站点也绑定
+	if err := db.Create(&siteRef{Name: "other", Domains: "shared.example.com"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.CreateRecord("example.com", "shared", "A", "192.0.2.7", 600); err != nil {
+		t.Fatal(err)
+	}
+	items := RemoveForSite(db, account.ID, "mysite", []string{"app.example.com", "manual.example.com", "shared.example.com"})
+	byDomain := map[string]ResolveItem{}
+	for _, item := range items {
+		byDomain[item.Domain] = item
+	}
+	// 本站接入记录：删除成功
+	if it := byDomain["app.example.com"]; it.Status != "success" {
+		t.Fatalf("本站接入记录应删除: %+v", it)
+	}
+	// 手工同名记录：跳过保留
+	if it := byDomain["manual.example.com"]; it.Status != "skipped" {
+		t.Fatalf("手工记录应跳过: %+v", it)
+	}
+	// 共享域名：跳过
+	if it := byDomain["shared.example.com"]; it.Status != "skipped" {
+		t.Fatalf("共享域名应跳过: %+v", it)
+	}
+	// 记录实际状态：本站记录已删、手工与共享保留（CLOUD-12 不误删）
+	manualAlive, sharedAlive := false, false
+	for _, rec := range p.records {
+		if rec.Name == "manual.example.com" {
+			manualAlive = true
+		}
+		if rec.Name == "shared.example.com" {
+			sharedAlive = true
+		}
+	}
+	if !manualAlive || !sharedAlive {
+		t.Fatalf("手工/共享记录应保留不删: %+v", p.records)
 	}
 }
