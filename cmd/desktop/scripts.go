@@ -83,12 +83,14 @@ func autoBindScript(origin, key string) string {
 const autoBindTmpl = `(function(){
   if (location.origin !== %s) return;
   var MYKEY = %s;
+  var VER = window.__hxyCredVersion || 0; /* DATA-13：注册时的凭据版本快照 */
   window.__hxyBindKeys = window.__hxyBindKeys || [];
   window.__hxyBindKeys.push(MYKEY);
   if (window.__hxyBindStarted) return;
   window.__hxyBindStarted = 1;
   setTimeout(function(){
     if (window.__hxyBindKeys[window.__hxyBindKeys.length - 1] !== MYKEY) return;
+    if (window.__hxyCredVersion !== VER) return; /* 已被新凭据注入取代：旧脚本放弃，不再用旧 key 登录 */
     var KEY = MYKEY;
     var STATE = 'hxyBindState';
     function st(){ try { return JSON.parse(sessionStorage.getItem(STATE) || '{"n":0,"t":0}'); } catch(e){ return {n:0,t:0}; } }

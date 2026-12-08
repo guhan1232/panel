@@ -113,11 +113,14 @@ func (b *bridge) register() {
 		if sv == nil {
 			return "not found"
 		}
-		// 绑定密钥自动登录：登录页出现时用 key 调 /api/auth/bind/login 换
-		// 30 天会话并写入 wm_session Cookie，免账号密码（scripts.go）。
-		if key, err := sv.BindCredentials(); err == nil && key != "" {
-			b.w.Init(autoBindScript(sv.Host, key))
-		}
+	// 绑定密钥自动登录：登录页出现时用 key 调 /api/auth/bind/login 换
+	// 30 天会话并写入 wm_session Cookie，免账号密码（scripts.go）。
+	// DATA-13：每次注入先递增凭据版本——旧注入脚本（换 key/换服务器/清除记录后
+	// 仍注册在 Init 列表）发现版本不匹配即放弃，只允许当前仍授权的凭据参与登录。
+	b.w.Init(`(function(){ window.__hxyCredVersion = (window.__hxyCredVersion || 0) + 1; })();`)
+	if key, err := sv.BindCredentials(); err == nil && key != "" {
+		b.w.Init(autoBindScript(sv.Host, key))
+	}
 		// 保存过账密：注入登录表单自动填充脚本（按 origin 匹配，不自动提交）
 		if sv.Username != "" && sv.Password != "" {
 			if u, p, err := sv.Credentials(); err == nil {
