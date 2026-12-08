@@ -50,11 +50,21 @@ export function useProcModel() {
     return () => window.clearTimeout(timer)
   }, [loadProcs])
 
+  // WEB-20：完成后再调度（同步单飞）——慢请求下固定 interval 会重叠加载，
+  // 改为上一次加载完成后再排下一轮；卸载/切 tab 时 disposed 终止链。
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (auto && tab === 'procs') void loadProcs()
-    }, 5000)
-    return () => window.clearInterval(timer)
+    if (!auto || tab !== 'procs') return
+    let disposed = false
+    let timer = 0
+    const tick = async () => {
+      await loadProcs()
+      if (!disposed) timer = window.setTimeout(tick, 5000)
+    }
+    void tick()
+    return () => {
+      disposed = true
+      window.clearTimeout(timer)
+    }
   }, [auto, loadProcs, tab])
 
   useEffect(() => () => {
@@ -62,8 +72,9 @@ export function useProcModel() {
   }, [])
 
   const changeSort = (next: 'cpu' | 'mem') => {
+    // WEB-20：仅更新状态——loadProcs 依赖 sortBy 变化触发 useEffect 自动重载，
+    // 此前手动再调一次造成双加载。
     setSortBy(next)
-    void loadProcs(next)
   }
 
   const changeTab = (next: 'procs' | 'services') => {

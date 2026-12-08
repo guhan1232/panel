@@ -55,6 +55,7 @@ export function useLoginModel() {
   const [qrState, setQrState] = useState<QrState>('')
   const qrKeyRef = useRef('')
   const pollTimer = useRef<number | undefined>(undefined)
+  const qrGen = useRef(0) // WEB-20：QR 流程代次——startQr 递增，迟到响应不再设新 timer
   const mounted = useRef(true)
 
   const [oauths, setOauths] = useState<Array<{ id: string; label: string }>>([])
@@ -94,20 +95,21 @@ export function useLoginModel() {
 
   const startQr = useCallback(async () => {
     stopQr()
+    const gen = ++qrGen.current // WEB-20：代次隔离——期间切回密码/重新创建的迟到响应丢弃
     setQrText('')
     setQrKey('')
     qrKeyRef.current = ''
     setQrState('')
     try {
       const data: any = await api.post('/auth/qr/create', { ua: navigator.userAgent })
-      if (!mounted.current) return
+      if (!mounted.current || gen !== qrGen.current) return
       qrKeyRef.current = data.key
       setQrKey(data.key)
       setQrText(data.qr_text)
       setQrState('pending')
       pollTimer.current = window.setInterval(poll, 2000)
     } catch {
-      if (mounted.current) setQrState('expired')
+      if (mounted.current && gen === qrGen.current) setQrState('expired')
     }
   }, [poll, stopQr])
 
@@ -136,7 +138,11 @@ export function useLoginModel() {
   const changeTab = (next: 'pwd' | 'qr') => {
     setTab(next)
     if (next === 'qr') void startQr()
-    else void loadCaptcha()
+    else {
+      // WEB-20：切回密码登录立即失效 QR 流程（此前轮询在密码页继续跑到过期）
+      stopQr()
+      void loadCaptcha()
+    }
   }
 
   const loadOauthProviders = useCallback(async () => {
