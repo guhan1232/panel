@@ -982,6 +982,12 @@ func yieldNginx80(tag string) func() {
 // IP 证书：仅 Let's Encrypt，强制 shortlived profile（短有效期 ~6 天），不支持 DNS 验证。
 // panelTLS：面板 HTTPS 用证书（自动续期后回写面板证书文件）。
 func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac, challenge string, panelTLS bool) (string, error) {
+	// DNS-01 凭据不可用拦截：CLOUD-08 引用制 DNS-01 证书续期时账户凭据读取失败且
+	// 无签发时快照，renewDnsCfg 返回 nil——不拦截会退化走 HTTP-01：泛域名 HTTP-01
+	// 必败，且 nginx 80 让位白折腾。显式报错走续期失败通知 + 30 分钟退避重试。
+	if challenge == "dns01" && (dns == nil || dns.Provider == "") {
+		return "", fmt.Errorf("DNS-01 验证凭据不可用（账户凭据读取失败且无签发时快照），请检查「域名解析」模块账户")
+	}
 	// CLOUD-17：登记本次签发意图——同域并发/超时重试后，旧执行者发布前核验失败
 	// 即放弃发布，迟到结果不再覆盖同域目录。
 	primary := domains[0]
@@ -1038,25 +1044,30 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	}
 	client, err := lego.NewClient(cfg)
 	if err != nil {
+		acmeMu.Unlock() // CLOUD-16 锁纪律：acmeMu 持锁段内任一 error return 必须先解锁——漏一次即永久锁死
 		return "", err
 	}
 	// 挑战类型：dns01（支持泛域名，经 DNS 服务商 API）；http01（占 80）；tlsalpn01（占 443）
 	if dns != nil && dns.Provider != "" {
 		p, cleanup, err := dnsProvider(dns)
 		if err != nil {
+			acmeMu.Unlock()
 			return "", err
 		}
 		if err := client.Challenge.SetDNS01Provider(p, dns01.AddRecursiveNameservers([]string{"119.29.29.29:53", "223.5.5.5:53"})); err != nil {
 			cleanup()
+			acmeMu.Unlock()
 			return "", err
 		}
 		defer cleanup()
 	} else if challenge == "tlsalpn01" {
 		if err := client.Challenge.SetTLSALPN01Provider(tlsalpn01.NewProviderServer("", "443")); err != nil {
+			acmeMu.Unlock()
 			return "", err
 		}
 	} else {
 		if err := client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", "80")); err != nil {
+			acmeMu.Unlock()
 			return "", err
 		}
 	}
@@ -1079,6 +1090,7 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 				}
 			}
 			if err != nil {
+				acmeMu.Unlock()
 				return "", fmt.Errorf("ACME 注册失败: %w", err)
 			}
 		}
@@ -1393,7 +1405,7 @@ func (m *Module) checkExpiry() {
 				notify.Send(m.db, "证书续期失败: "+info.Domain,
 					fmt.Sprintf("域名 %s 证书剩余 %d 天，自动续期失败: %v（30 分钟后自动重试）", info.Domain, info.DaysLeft, err))
 			}
-		case info.DaysLeft < 15 && info.DaysLeft > -15:
+		case info.DaysLeft <= 15 && info.DaysLeft > -15:
 			if last, ok := m.alerted[info.Domain]; ok && time.Since(last) < 7*24*time.Hour {
 				continue
 			}
