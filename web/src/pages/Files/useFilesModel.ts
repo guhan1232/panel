@@ -118,6 +118,7 @@ export function useFilesModel() {
     if (success) { setPathEditing(false); pushHistory(target) } else { setPath(previous); setPathInput(previous) }
   }
   const startPathEdit = () => { if (pathEditing) return; setPathInput(path); setPathEditing(true) }
+  const endPathEdit = () => { setPathEditing(false); setPathInput(path) }
   const reload = async () => { await Promise.all([load(), treeRefresh.current?.()]) }
   const bindTreeRefresh = (refresh: (() => Promise<void>) | null) => { treeRefresh.current = refresh }
   const sortBy = (key: 'name' | 'size' | 'mtime') => { if (sortKey === key) setSortAsc((current) => !current); else { setSortKey(key); setSortAsc(true) } }
@@ -332,7 +333,7 @@ export function useFilesModel() {
   return {
     path, pathInput, pathEditing, items, loading, selection, keyword, view, sortKey, sortAsc, navHistory, navIndex, clipboard, uploads,
     visibleItems, allSelected, someSelected: selection.length > 0 && !allSelected, selectedSize, dirEntries, isRoot: isRootPath(path), crumbs: pathCrumbs(path),
-    setPathInput, setPathEditing, setKeyword, setView, goPath, back, forward, applyPath, startPathEdit, reload, bindTreeRefresh, sortBy, toggleRow, toggleAll, clickRow, openRow,
+    setPathInput, setPathEditing, endPathEdit, setKeyword, setView, goPath, back, forward, applyPath, startPathEdit, reload, bindTreeRefresh, sortBy, toggleRow, toggleAll, clickRow, openRow,
     mkdir, newFile, rename, delOne, delSelected, compress, decompress, copySel, cutSel, paste, download,
     searchDlg, setSearchDlg, searchQ, setSearchQ, searchDirs, setSearchDirs, searchLoading, searchItems, searchInfo, runSearch, locateResult,
     tabs, activePath, setActivePath, editSaving, openTab, changeEditor, saveTab, saveAll, closeTab, closeAll,

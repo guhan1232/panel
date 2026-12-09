@@ -6,6 +6,17 @@ import react from '@vitejs/plugin-react'
 // 例如 WM_PANEL_URL=https://154.8.165.155:27958 npm run dev（面板默认自签证书，secure:false 容忍）
 const panelTarget = process.env.WM_PANEL_URL || 'http://127.0.0.1:24443'
 
+// dev 跨域修正：后端 CSRF 校验 Origin 与 Host 一致，浏览器发的 Origin 是 vite dev 源
+// （localhost:5173），代理 changeOrigin 只改 Host 不改 Origin → 所有写请求被
+// 「跨站请求已拒绝」拦截（GET 不拦，表现为登录可打开但提交失败）。
+// 在代理层把 Origin/Referer 统一改写为面板地址，与代理后的 Host 一致。
+const alignOrigin = (proxy: { on: (event: string, fn: (proxyReq: { setHeader: (k: string, v: string) => void }, req: { headers: Record<string, unknown> }) => void) => void }) => {
+  proxy.on('proxyReq', (proxyReq, req) => {
+    proxyReq.setHeader('origin', panelTarget.replace(/\/$/, ''))
+    if (req.headers.referer) proxyReq.setHeader('referer', `${panelTarget.replace(/\/$/, '')}/`)
+  })
+}
+
 export default defineConfig({
   plugins: [react({ include: /\.tsx$/ }), tailwindcss()],
   server: {
@@ -13,10 +24,10 @@ export default defineConfig({
     // 下发（HttpOnly），vite 吞掉该路径会导致 dev 下所有 /api 被 EntranceRequired 拦截，
     // 表现为登录页验证码永远转圈。localhost 属受信来源，后端附加的 Secure 标志可正常落 Cookie。
     proxy: {
-      '/api': { target: panelTarget, changeOrigin: true, secure: false, ws: true },
+      '/api': { target: panelTarget, changeOrigin: true, secure: false, ws: true, configure: alignOrigin },
       // 必须用 ^/s/ 正则而非 '/s' 前缀：前缀写法会误伤 /src/**（vite proxy 是前缀匹配），
       // 导致 main.tsx 等模块被代理到后端返回 text/html，dev 页面整体白屏
-      '^/s/': { target: panelTarget, changeOrigin: true, secure: false }
+      '^/s/': { target: panelTarget, changeOrigin: true, secure: false, configure: alignOrigin }
     }
   },
   build: {
