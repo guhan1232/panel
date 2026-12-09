@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -437,6 +438,43 @@ func TestCreateFailureLeavesNoSiteOrConfig(t *testing.T) {
 		t.Fatal("new config leaked")
 	}
 	f.assertOld(t)
+}
+
+func TestCreateAutoFillsDefaultRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("站点根目录锚定 /www/wwwroot 为 Linux 语义，Windows filepath 判定不同")
+	}
+	const root = "/www/wwwroot/auto-root"
+	// 目录名冲突概率极低；若已存在（真实站点占用）则保留原目录，不进清理
+	existed := false
+	if _, err := os.Stat(root); err == nil {
+		existed = true
+	}
+	t.Cleanup(func() {
+		if !existed {
+			_ = os.RemoveAll(root)
+		}
+	})
+	f := newSiteFixture(t, true)
+	f.router.POST("/sites", f.m.create)
+	data, _ := json.Marshal(Site{Name: "auto-root", Type: "static", Domains: "auto.example", AccessMode: "none"})
+	req := httptest.NewRequest(http.MethodPost, "/sites", strings.NewReader(string(data)))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+	if !siteResponseOK(w) {
+		t.Fatalf("create failed: %s", w.Body.String())
+	}
+	var s Site
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Root != root {
+		t.Fatalf("root = %q, want %q", s.Root, root)
+	}
+	if _, err := os.Stat(filepath.Join(root, "index.html")); err != nil {
+		t.Fatalf("placeholder missing: %v", err)
+	}
 }
 
 func TestAtomicConfigWriteFailurePreservesOldFile(t *testing.T) {

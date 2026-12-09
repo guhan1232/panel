@@ -393,6 +393,10 @@ func (m *Module) create(c *gin.Context) {
 	if s.Name == "panel-proxy" {
 		s.System = true
 	}
+	// 根目录留空：新建的静态/PHP 站按站点标识自动生成默认目录（如 /www/wwwroot/new-site）
+	if s.Root == "" && (s.Type == "static" || s.Type == "php") && s.Name != "" {
+		s.Root = siteRootBase + "/" + s.Name
+	}
 	if err := m.validate(&s); err != nil {
 		core.Err(c, 400, err.Error())
 		return
