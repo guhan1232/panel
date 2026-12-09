@@ -99,6 +99,95 @@ func TestTLSApplyAcmeEmptyDomain(t *testing.T) {
 	}
 }
 
+// tlsApply upload 模式：证书或私钥缺一即 400。
+func TestTLSApplyUploadMissing(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	m := &Module{cfg: &config.Config{DataDir: t.TempDir()}}
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest("POST", "/api/setting/tls/apply", strings.NewReader(`{"mode":"upload","cert_pem":"-----BEGIN CERTIFICATE-----","key_pem":""}`))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	m.tlsApply(ctx)
+	if !strings.Contains(rec.Body.String(), "请同时提供证书（PEM）与私钥（PEM）") {
+		t.Fatalf("缺私钥应报错提示同时提供：%s", rec.Body.String())
+	}
+}
+
+// tlsApply upload 模式：证书与私钥失配（无法 X509KeyPair）直接 400，不落盘不重启。
+func TestTLSApplyUploadMismatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	caPEM, caKeyPEM, err := selfcert.BuiltinCA(selfcert.BuiltinFRPCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certA, _, err := selfcert.IssueFromCA(caPEM, caKeyPEM, nil, []string{"a.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, keyB, err := selfcert.IssueFromCA(caPEM, caKeyPEM, nil, []string{"b.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]string{"mode": "upload", "cert_pem": string(certA), "key_pem": string(keyB)})
+	m := &Module{cfg: &config.Config{DataDir: dir}, restartHook: func() { t.Fatal("失配证书不应触发重启") }}
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest("POST", "/api/setting/tls/apply", bytes.NewReader(payload))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	m.tlsApply(ctx)
+	if !strings.Contains(rec.Body.String(), "配对校验失败") {
+		t.Fatalf("失配对应报配对校验失败：%s", rec.Body.String())
+	}
+	// 不落盘：panel.crt 不存在
+	if _, err := os.Stat(filepath.Join(dir, "certs", "panel", "panel.crt")); !os.IsNotExist(err) {
+		t.Fatalf("失配对不得落盘 panel.crt")
+	}
+}
+
+// tlsApply upload 模式：有效证书对通过校验，落盘 panel/panel.crt、写 config 启用 HTTPS、
+// 记录来源 tls_panel_mode=upload；重启动作走注入的 no-op hook（测试进程不被 exec 替换）。
+func TestTLSApplyUploadOK(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	caPEM, caKeyPEM, err := selfcert.BuiltinCA(selfcert.BuiltinFRPCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM, err := selfcert.IssueFromCA(caPEM, caKeyPEM, nil, []string{"panel.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]string{"mode": "upload", "cert_pem": string(certPEM), "key_pem": string(keyPEM)})
+	restarted := make(chan struct{})
+	m := &Module{cfg: &config.Config{DataDir: dir, Path: filepath.Join(dir, "config.yaml")}, restartHook: func() { close(restarted) }}
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest("POST", "/api/setting/tls/apply", bytes.NewReader(payload))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	m.tlsApply(ctx)
+	if !strings.Contains(rec.Body.String(), `"restarting":true`) {
+		t.Fatalf("有效对应返回 restarting:true：%s", rec.Body.String())
+	}
+	// 落盘成对且内容匹配
+	if data, err := os.ReadFile(filepath.Join(dir, "certs", "panel", "panel.crt")); err != nil || !bytes.Equal(data, certPEM) {
+		t.Fatalf("panel.crt 未正确落盘：%v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "certs", "panel", "panel.key")); err != nil || !bytes.Equal(data, keyPEM) {
+		t.Fatalf("panel.key 未正确落盘：%v", err)
+	}
+	// config 已切 HTTPS 且指向落盘路径
+	if !m.cfg.Server.TLS.Enabled || m.cfg.Server.TLS.Cert != filepath.Join(dir, "certs", "panel", "panel.crt") {
+		t.Fatalf("config 未更新 TLS 路径：%+v", m.cfg.Server.TLS)
+	}
+	// 重启 hook 被异步触发
+	select {
+	case <-restarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("restartHook 未被触发")
+	}
+}
+
 // LE 注册邮箱默认值：IP 场景用保留域占位（IP 无域名可挂）；域名场景 admin@域名；显式邮箱透传。
 func TestAcmeEmailDefault(t *testing.T) {
 	if got := AcmeEmailDefault("203.0.113.10", ""); got != "admin@panel.local" {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -43,6 +44,9 @@ type Module struct {
 	cert           *cert.Module
 	restoreCommand func(string, time.Duration, string, ...string) (string, int, error)
 	upProgress     upgradeProgressState // 在线自升级任务进度（内存态，重启后自然清零）
+	// restartHook 证书应用后的重启动作（nil=默认 systemctl/自重启）；测试注入 no-op，
+	// 避免测试进程被 syscall.Exec 真正替换（Linux CI 上 exec 会替换测试二进制）。
+	restartHook func()
 }
 
 func New(db *gorm.DB, cfg *config.Config, certMod *cert.Module) *Module {
@@ -200,6 +204,11 @@ func (m *Module) tlsStatus(c *gin.Context) {
 	if m.cfg.Server.TLS.Cert != "" {
 		out["cert_path"] = m.cfg.Server.TLS.Cert
 		out["key_path"] = m.cfg.Server.TLS.Key
+		if m.db != nil {
+			if mode := core.GetSetting(m.db, "tls_panel_mode"); mode != "" {
+				out["cert_source"] = mode
+			}
+		}
 		if data, err := os.ReadFile(m.cfg.Server.TLS.Cert); err == nil {
 			if subject, notAfter, err := selfcert.Inspect(data); err == nil {
 				out["cert_subject"] = subject
@@ -219,18 +228,22 @@ func (m *Module) tlsStatus(c *gin.Context) {
 	core.OK(c, out)
 }
 
-// tlsApply 签发证书并启用 HTTPS。三种模式：
+// tlsApply 签发/配置面板 HTTPS 证书。四种模式：
 //   - builtin：使用内置面板中间 CA，有效期跟随 CA。
 //   - ca：使用自定义中间 CA，有效期跟随 CA。
 //   - acme：公共免费 CA（Let's Encrypt）签发域名或 IP 证书（HTTP-01，需 80 端口与域名解析）。
 //     IP 证书为 shortlived 短期证书（约 6 天），签发后面板自动续期（免重启热生效）。
+//   - upload：自行上传现成证书对（叶子证书 + 私钥 PEM，商业证书/自有 CA 均可），
+//     WriteCertPair 做配对校验，失败即拒绝不留半套状态。
 //
 // extra_ips/extra_dns：显式指定的访问地址写入 SAN。成功后写 config.yaml 并自动重启面板。
 func (m *Module) tlsApply(c *gin.Context) {
 	var req struct {
-		Mode     string   `binding:"required,oneof=builtin ca acme"`
+		Mode     string   `binding:"required,oneof=builtin ca acme upload"`
 		CACert   string   `json:"ca_cert"` // PEM 文本（mode=ca 时必填，除非已保存过 CA）
 		CAKey    string   `json:"ca_key"`
+		CertPEM  string   `json:"cert_pem"` // mode=upload：叶子证书 PEM
+		KeyPEM   string   `json:"key_pem"`  // mode=upload：私钥 PEM
 		ExtraIPs []string `json:"extra_ips"`
 		ExtraDNS []string `json:"extra_dns"`
 		// acme 专用
@@ -266,6 +279,24 @@ func (m *Module) tlsApply(c *gin.Context) {
 		}
 		m.writePanelCertAndRestart(certPEM, keyPEM, panelDir, "acme")
 		core.OK(c, gin.H{"ok": true, "restarting": true, "mode": "acme"})
+		return
+	}
+
+	if req.Mode == "upload" {
+		// 自行上传现成证书对：先显式配对校验（X509KeyPair）——失配/无法解析直接 400
+		// 反馈用户，不落盘不重启；落盘环节的成对校验由 WriteCertPair 二次兜底。
+		certPEM = []byte(req.CertPEM)
+		keyPEM = []byte(req.KeyPEM)
+		if len(bytes.TrimSpace(certPEM)) == 0 || len(bytes.TrimSpace(keyPEM)) == 0 {
+			core.Err(c, 400, "请同时提供证书（PEM）与私钥（PEM）")
+			return
+		}
+		if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+			core.Err(c, 400, "证书与私钥配对校验失败："+err.Error())
+			return
+		}
+		m.writePanelCertAndRestart(certPEM, keyPEM, panelDir, "upload")
+		core.OK(c, gin.H{"ok": true, "restarting": true, "mode": "upload"})
 		return
 	}
 
@@ -407,7 +438,15 @@ func (m *Module) writePanelCertAndRestart(certPEM, keyPEM []byte, panelDir, mode
 		slog.Error("写入配置失败", "err", err)
 		return
 	}
+	// 记录当前面板证书来源（builtin/ca/acme/upload），tlsStatus 展示用；测试 Module 无 db 时跳过
+	if m.db != nil {
+		core.SetSetting(m.db, "tls_panel_mode", mode)
+	}
 	slog.Info("HTTPS 证书已更新，准备重启面板", "mode", mode, "cert", certPath)
+	if m.restartHook != nil {
+		go m.restartHook()
+		return
+	}
 	go func() {
 		time.Sleep(800 * time.Millisecond)
 		if _, _, err := execx.RunShell("setting:tls", 30*time.Second, "systemctl restart hanyuxin || systemctl restart digong 2>/dev/null"); err != nil {

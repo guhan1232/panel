@@ -24,13 +24,14 @@ export default function NetworkTab({ model }: { model: SettingModel }) {
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <Panel title="HTTPS 加密连接" description="内置中间 CA / 自定义中间 CA / Let's Encrypt 公共免费 CA" icon={Stamp}
           actions={<Button size="sm" icon={RefreshCw} onClick={() => void model.loadTls()}>刷新</Button>}
-          footer={(
-            <>
-              <Button type="primary" loading={model.tlsBusy === 'builtin'} onClick={() => void model.applyTls('builtin')}>用内置面板 CA 签发</Button>
-              <Button loading={model.tlsBusy === 'ca'} onClick={model.openCaDlg}>上传自定义中间 CA</Button>
-              <Button loading={model.tlsBusy === 'acme'} onClick={model.openAcmeDlg}>Let's Encrypt 免费签发</Button>
-            </>
-          )}
+            footer={(
+              <>
+                <Button type="primary" loading={model.tlsBusy === 'builtin'} onClick={() => void model.applyTls('builtin')}>用内置面板 CA 签发</Button>
+                <Button loading={model.tlsBusy === 'ca'} onClick={model.openCaDlg}>上传自定义中间 CA</Button>
+                <Button loading={model.tlsBusy === 'acme'} onClick={model.openAcmeDlg}>Let's Encrypt 免费签发</Button>
+                <Button loading={model.tlsBusy === 'upload'} onClick={model.openUploadDlg}>上传现成证书</Button>
+              </>
+            )}
         >
           <Descriptions
             items={[
@@ -38,8 +39,10 @@ export default function NetworkTab({ model }: { model: SettingModel }) {
               { label: '证书主体', value: <span className="font-mono">{model.tls.cert_subject || '—'}</span> },
               { label: '有效期至', value: <span className="font-mono">{model.tls.cert_not_after || '—'}</span> },
               {
-                label: '中间 CA',
-                value: <StatusPill label={model.tls.ca_source === 'custom' ? '自定义 CA 已保存' : '内置面板 CA 可用'} tone={model.tls.has_ca ? 'ok' : 'neutral'} />
+                label: model.tls.cert_source === 'upload' ? '证书来源' : '中间 CA',
+                value: model.tls.cert_source === 'upload'
+                  ? <StatusPill label="自行上传的证书对" tone="ok" />
+                  : <StatusPill label={model.tls.ca_source === 'custom' ? '自定义 CA 已保存' : '内置面板 CA 可用'} tone={model.tls.has_ca ? 'ok' : 'neutral'} />
               },
               ...(model.tls.acme_managed ? [{
                 label: '公共 CA 续期',
@@ -215,6 +218,46 @@ export default function NetworkTab({ model }: { model: SettingModel }) {
             />
           </FormField>
           <Alert tone="warn">CA 私钥仅保存在面板服务器本地（data/certs/ca，权限 600）。若已上传过，此处留空直接确认即可复用。</Alert>
+        </div>
+      </Dialog>
+
+      {/* 上传现成证书对（商业证书 / 自有 CA 签发的叶子证书 + 私钥） */}
+      <Dialog
+        open={model.uploadDlg}
+        title="上传面板证书（现成证书对，立即生效）"
+        okText="应用并启用 HTTPS"
+        cancelText="取消"
+        onOpenChange={model.setUploadDlg}
+        onOk={() => void model.applyTls('upload')}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          <FormField label="证书（PEM，含完整链 fullchain 更佳）">
+            <FilePick accept=".crt,.pem,.cer" size="sm" icon={Upload} ariaLabel="选择面板证书文件" onSelect={(picked) => model.readPemFile(picked, 'cert', 'upload')}>
+              选择证书文件…
+            </FilePick>
+            <TextAreaField
+              value={model.uploadForm.cert}
+              rows={5}
+              placeholder="-----BEGIN CERTIFICATE-----"
+              className="mt-2 font-mono"
+              aria-label="面板证书内容"
+              onChange={(value) => model.updateUploadForm({ cert: value })}
+            />
+          </FormField>
+          <FormField label="私钥（PEM）">
+            <FilePick accept=".key,.pem" size="sm" icon={Upload} ariaLabel="选择面板私钥文件" onSelect={(picked) => model.readPemFile(picked, 'key', 'upload')}>
+              选择私钥文件…
+            </FilePick>
+            <TextAreaField
+              value={model.uploadForm.key}
+              rows={4}
+              placeholder="-----BEGIN PRIVATE KEY-----"
+              className="mt-2 font-mono"
+              aria-label="面板私钥内容"
+              onChange={(value) => model.updateUploadForm({ key: value })}
+            />
+          </FormField>
+          <Alert tone="info">适配场景：商业证书 / 已有域名证书 / 其他工具签发的证书。上传时校验证书与私钥配对，失配将被拒绝；应用后面板自动重启为 HTTPS，证书仅保存在面板服务器本地（权限 600）。</Alert>
         </div>
       </Dialog>
     </div>

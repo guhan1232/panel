@@ -13,17 +13,22 @@ const baseModel = {
   acmeForm: { domain: '', email: '' },
   acmeIsIP: false,
   caForm: { cert: '', key: '' },
+  uploadForm: { cert: '', key: '' },
   extraIps: '',
   nginx: { installed: false, running: false },
   proxyForm: { domain: '', certSel: '', forceHttps: false },
   proxySite: null,
   updateAcmeForm: () => {},
   updateCaForm: () => {},
+  updateUploadForm: () => {},
   updateProxyForm: () => {},
   setExtraIps: () => {},
   applyTls: () => {},
   openAcmeDlg: () => {},
   openCaDlg: () => {},
+  openUploadDlg: () => {},
+  setCaDlg: () => {},
+  setUploadDlg: () => {},
   acmeApply: () => {},
   loadTls: () => {},
   loadProxy: () => {},
@@ -45,5 +50,18 @@ describe('设置页网络与证书（Let\'s Encrypt IP 签发）', () => {
   it('无托管证书时不展示续期状态行', () => {
     render(<NetworkTab model={baseModel} />)
     expect(screen.queryByText(/Let's Encrypt 自动续期/)).toBeNull()
+  })
+
+  it('上传现成证书：按钮与弹窗入口存在，cert_source=upload 时显示来源标签', () => {
+    render(<NetworkTab model={baseModel} />)
+    expect(screen.getAllByText('上传现成证书').length).toBeGreaterThan(0)
+    // 默认（非 upload 模式）显示 CA 来源而非上传来源
+    expect(screen.getAllByText(/内置面板 CA 可用/).length).toBeGreaterThan(0)
+  })
+
+  it('cert_source=upload 时证书来源行切换为自行上传', () => {
+    render(<NetworkTab model={{ ...baseModel, tls: { ...baseModel.tls, cert_source: 'upload' } }} />)
+    expect(screen.getAllByText(/自行上传的证书对/).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/内置面板 CA 可用/)).toBeNull()
   })
 })

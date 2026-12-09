@@ -902,11 +902,14 @@ export function useSettingModel() {
   const [acmeDlg, setAcmeDlg] = useState(false)
   const [acmeForm, setAcmeForm] = useState<any>({ domain: '', email: '' })
   const [caForm, setCaForm] = useState<any>({ cert: '', key: '' })
+  const [uploadDlg, setUploadDlg] = useState(false)
+  const [uploadForm, setUploadForm] = useState<any>({ cert: '', key: '' })
   /* 当前签发目标是 IP（Let's Encrypt shortlived 短期证书，约 6 天，自动续期）还是域名 */
   const acmeIsIP = isIPStr(String(acmeForm.domain || ''))
 
   const updateAcmeForm = (patch: Record<string, any>) => setAcmeForm((current: any) => ({ ...current, ...patch }))
   const updateCaForm = (patch: Record<string, any>) => setCaForm((current: any) => ({ ...current, ...patch }))
+  const updateUploadForm = (patch: Record<string, any>) => setUploadForm((current: any) => ({ ...current, ...patch }))
 
   const openAcmeDlg = () => {
     setAcmeDlg(true)
@@ -929,10 +932,17 @@ export function useSettingModel() {
     }
   }
 
-  const applyTls = async (mode: 'builtin' | 'ca' | 'acme') => {
+  const applyTls = async (mode: 'builtin' | 'ca' | 'acme' | 'upload') => {
     if (mode === 'ca' && (!caForm.cert || !caForm.key) && tls.ca_source !== 'custom') {
       setCaDlg(true)
       return
+    }
+    if (mode === 'upload') {
+      if (!uploadForm.cert.trim() || !uploadForm.key.trim()) {
+        toast.warning('请同时提供证书（PEM）与私钥（PEM）')
+        return
+      }
+      setUploadDlg(false)
     }
     setTlsBusy(mode)
     try {
@@ -940,12 +950,14 @@ export function useSettingModel() {
         mode,
         ca_cert: caForm.cert,
         ca_key: caForm.key,
+        cert_pem: uploadForm.cert,
+        key_pem: uploadForm.key,
         extra_ips: extraIps.split(',').map((s: string) => s.trim()).filter(Boolean),
         extra_dns: [],
         acme_domain: acmeForm.domain,
         acme_email: acmeForm.email
       }, { timeout: mode === 'acme' ? 240000 : 60000 })
-      toast.success('证书已签发，面板正在重启为 HTTPS…约 3 秒后用 https://IP:端口/s/入口 重新打开')
+      toast.success('证书已应用，面板正在重启为 HTTPS…约 3 秒后用 https://IP:端口/s/入口 重新打开')
     } finally {
       setTlsBusy('')
       setCaDlg(false)
@@ -956,12 +968,18 @@ export function useSettingModel() {
     setCaDlg(true)
   }
 
-  const readPemFile = (picked: File | File[], which: 'cert' | 'key') => {
+  const openUploadDlg = () => {
+    setUploadDlg(true)
+  }
+
+  const readPemFile = (picked: File | File[], which: 'cert' | 'key', form: 'ca' | 'upload' = 'ca') => {
     const f = Array.isArray(picked) ? picked[0] : picked
     if (!f) return
     const r = new FileReader()
     r.onload = () => {
-      updateCaForm({ [which]: String(r.result || '') })
+      const value = String(r.result || '')
+      if (form === 'upload') updateUploadForm({ [which]: value })
+      else updateCaForm({ [which]: value })
     }
     r.readAsText(f)
   }
@@ -1423,6 +1441,7 @@ export function useSettingModel() {
     /* 网络与证书 */
     tls, tlsBusy, loadTls, applyTls,
     caDlg, setCaDlg, caForm, updateCaForm, readPemFile, openCaDlg,
+    uploadDlg, setUploadDlg, uploadForm, updateUploadForm, openUploadDlg,
     acmeDlg, setAcmeDlg, acmeForm, updateAcmeForm, openAcmeDlg, acmeApply, acmeIsIP,
     extraIps, setExtraIps,
     nginx, nginxInstalling, proxySite, certList, proxyForm, updateProxyForm, proxySaving,
