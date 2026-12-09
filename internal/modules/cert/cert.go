@@ -1330,7 +1330,7 @@ func (m *Module) renewDnsCfg(meta certMeta) *dnsCfg {
 	return &dnsCfg{Provider: meta.DNSProvider, APIKey: meta.DNSAPIKey, APISecret: meta.DNSAPISecret, Fields: meta.DNSFields}
 }
 
-// renewThresholdDays N13：续期阈值随有效期缩放——普通证书剩余 <30 天续期；短有效期
+// renewThresholdDays N13：续期阈值随有效期缩放——普通证书剩余 ≤30 天续期；短有效期
 // 证书（如 IP 证书 ≈6 天）按有效期的 2/3（至少 1 天）触发，避免签完即处于"待续期"状态。
 func renewThresholdDays(info Info) int {
 	const fixed = 30
@@ -1344,12 +1344,20 @@ func renewThresholdDays(info Info) int {
 	return fixed
 }
 
+// needsRenew ACME 托管证书续期判定：剩余天数**低于或等于**阈值即触发。
+// 此前为严格小于（<）：DaysLeft 是整数天数截断，剩 4 天整恰好等于 IP 证书
+// 2/3 阈值时不满足 <，整个"剩 4 天"窗口（一天、4 轮巡检）都空转，拖到剩
+// 3 天才续——即截图报障"剩 4 天没自动续"的根因。口径为 ≤阈值即续。
+func needsRenew(info Info) bool {
+	return info.DaysLeft <= renewThresholdDays(info) && info.DaysLeft > -30
+}
+
 func (m *Module) checkExpiry() {
 	infos, metas := m.scan()
 	for i, info := range infos {
 		meta := metas[i]
 		switch {
-		case meta.Source == "acme" && info.DaysLeft < renewThresholdDays(info) && info.DaysLeft > -30:
+		case meta.Source == "acme" && needsRenew(info):
 			// N13：续期尝试 24h 去重——短有效期证书（如 IP 证书 ≈6 天）签完即满足旧阈值 30 天，
 			// 不去重时每次扫描（每 6 小时）都重签一次，既浪费也易触发 ACME 速率限制。
 			if last, ok := m.alerted["renew:"+info.Domain]; ok && time.Since(last) < 24*time.Hour {

@@ -95,3 +95,27 @@ func TestRenewThresholdShortLived(t *testing.T) {
 		t.Fatalf("普通证书续期阈值=%d，期望 30", got)
 	}
 }
+// 续期判定边界：剩余天数**等于**阈值必须触发。此前严格 < 有边界盲区——IP 证书
+// 阈值 4、DaysLeft 整数截断，剩 4 天整不满足 <4 整窗口空转，拖到剩 3 天才续。
+func TestNeedsRenewBoundary(t *testing.T) {
+	now := time.Now()
+	ip := Info{NotBefore: now.Add(-2 * 24 * time.Hour), NotAfter: now.Add(4 * 24 * time.Hour), DaysLeft: 4} // 6 天证书阈值 4
+	if !needsRenew(ip) {
+		t.Fatal("IP 证书剩余 4 天（=阈值）应触发续期")
+	}
+	if !needsRenew(Info{DaysLeft: 3}) {
+		t.Fatal("剩余 3 天（<阈值）应触发续期")
+	}
+	if needsRenew(Info{NotBefore: now.Add(-2 * 24 * time.Hour), NotAfter: now.Add(4 * 24 * time.Hour), DaysLeft: 5}) {
+		t.Fatal("IP 证书剩余 5 天（>阈值）不应触发续期")
+	}
+	if !needsRenew(Info{DaysLeft: 30}) {
+		t.Fatal("普通证书剩余 30 天（=阈值）应触发续期")
+	}
+	if needsRenew(Info{DaysLeft: 31}) {
+		t.Fatal("普通证书剩余 31 天（>阈值）不应触发续期")
+	}
+	if needsRenew(Info{DaysLeft: -31}) {
+		t.Fatal("过期超 30 天不应触发续期")
+	}
+}
