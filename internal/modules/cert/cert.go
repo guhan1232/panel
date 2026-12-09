@@ -206,8 +206,16 @@ func (m *Module) scan() ([]Info, []certMeta) {
 		}
 		metas = append(metas, meta)
 		days := int(time.Until(leaf.NotAfter).Hours() / 24)
+		// SAN 全集 = DNS 名 + IP：IP 证书的 SAN 落在 IPAddresses（DNSNames 为空），此前只取
+		// DNSNames 致 IP 托管证书 Domains 空——CLOUD-18 惰性迁移条件 len(Domains)>0 永不
+		// 成立、权威绑定补不上，面板 HTTPS 续期回写被误跳过，panel.crt 停留旧证书到期失效。
+		doms := make([]string, 0, len(leaf.DNSNames)+len(leaf.IPAddresses))
+		doms = append(doms, leaf.DNSNames...)
+		for _, ip := range leaf.IPAddresses {
+			doms = append(doms, ip.String())
+		}
 		items = append(items, Info{
-			Domain: e.Name(), Domains: leaf.DNSNames,
+			Domain: e.Name(), Domains: doms,
 			NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, DaysLeft: days, Source: meta.Source,
 			CertPath: absPath(filepath.Join(m.certsDir(), e.Name(), "fullchain.pem")),
 			KeyPath:  absPath(filepath.Join(m.certsDir(), e.Name(), "privkey.pem")),

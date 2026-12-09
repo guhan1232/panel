@@ -2,6 +2,7 @@ package cert
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -117,5 +118,62 @@ func TestNeedsRenewBoundary(t *testing.T) {
 	}
 	if needsRenew(Info{DaysLeft: -31}) {
 		t.Fatal("过期超 30 天不应触发续期")
+	}
+}
+// ipCertFixture 签一对 IP SAN（非 DNS SAN）证书并按托管证书目录结构落盘——IP 证书
+// 的 SAN 在 x509.IPAddresses（DNSNames 为空），与 panelCertFixture 的 DNS SAN 互补。
+func ipCertFixture(t *testing.T, dir, name string, panelTLS bool) {
+	t.Helper()
+	caPEM, caKeyPEM, err := selfcert.BuiltinCA(selfcert.BuiltinFRPCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM, err := selfcert.IssueFromCA(caPEM, caKeyPEM, []net.IP{net.ParseIP(name).To4()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certDir := filepath.Join(dir, "certs-managed", name)
+	if err := os.MkdirAll(certDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "fullchain.pem"), certPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "privkey.pem"), keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta := certMeta{
+		Domains: []string{name}, Source: "acme", CA: "letsencrypt",
+		Challenge: "http01", PanelTLS: panelTLS, IssuedAt: time.Now(),
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "meta.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// IP 证书 SAN 解析：scan 的 Domains 必须含 IP 字符串。此前只取 leaf.DNSNames 致 IP
+// 托管证书 Domains 空——CLOUD-18 惰性迁移条件 len(Domains)>0 永不成立、绑定补不上，
+// 面板 HTTPS 续期回写被误跳过，panel.crt 停留旧证书到期失效（2026-12-09 现场实测）。
+func TestScanIPCertDomains(t *testing.T) {
+	dir := t.TempDir()
+	ipCertFixture(t, dir, "203.0.113.10", true)
+	m := New(nil, dir)
+	infos, _ := m.scan()
+	if len(infos) != 1 {
+		t.Fatalf("扫描证书数=%d，期望 1", len(infos))
+	}
+	if len(infos[0].Domains) != 1 || infos[0].Domains[0] != "203.0.113.10" {
+		t.Fatalf("IP 证书 Domains=%v，期望 [203.0.113.10]", infos[0].Domains)
+	}
+	pc := m.PanelManagedCert()
+	if pc == nil {
+		t.Fatal("panel_tls 标记的 IP 托管证书未被识别")
+	}
+	if len(pc.Domains) == 0 {
+		t.Fatal("IP 托管证书 Domains 不应为空（CLOUD-18 惰性迁移依赖 Domains[0] 补绑定）")
 	}
 }
