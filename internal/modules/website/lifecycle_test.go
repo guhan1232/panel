@@ -465,12 +465,15 @@ func TestCreateAutoFillsDefaultRoot(t *testing.T) {
 	if !siteResponseOK(w) {
 		t.Fatalf("create failed: %s", w.Body.String())
 	}
-	var s Site
-	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
+	var resp struct {
+		Code int  `json:"code"`
+		Data Site `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if s.Root != root {
-		t.Fatalf("root = %q, want %q", s.Root, root)
+	if resp.Data.Root != root {
+		t.Fatalf("root = %q, want %q", resp.Data.Root, root)
 	}
 	if _, err := os.Stat(filepath.Join(root, "index.html")); err != nil {
 		t.Fatalf("placeholder missing: %v", err)
