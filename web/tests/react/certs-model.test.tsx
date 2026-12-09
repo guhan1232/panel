@@ -116,3 +116,20 @@ describe('DNS-01 凭据来源（引用「域名解析」账户 vs 手动填写�
     expect(payload.dns_fields).toBeUndefined()
   })
 })
+describe('部署弹窗目标网站列表（/sites 包装结构解包）', () => {
+  it('解包 entry.site 后名称/域名正确，不再显示 undefined (undefined)', async () => {
+    apiMock.get.mockImplementation((url: string) => {
+      // /sites 实际返回 [{site, conf_exists}] 包装结构；此前直接当站点数组用，
+      // name/domains/id 全为 undefined——下拉显示 "undefined (undefined)" 且 site_id 传 NaN
+      if (url === '/sites') return [{ site: { id: 7, name: 'mc 站', domains: 'minecraft.hanyuxin.cn' }, conf_exists: true }, { site: { id: 8, name: '空域名站', domains: '' }, conf_exists: true }]
+      return defaultGet(url)
+    })
+    const { result } = renderHook(() => useCertsModel())
+    await flush()
+    await act(async () => { await result.current.openDeploy({ domain: 'minecraft.hanyuxin.cn', days_left: 89, source: 'acme' }) })
+    expect(result.current.options.sites).toEqual([
+      { value: '7', label: 'mc 站（minecraft.hanyuxin.cn）' },
+      { value: '8', label: '空域名站' }
+    ])
+  })
+})

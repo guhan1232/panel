@@ -124,7 +124,13 @@ export function useCertsModel() {
   const openDeploy = async (row: CertRow) => {
     setDeployRow(row)
     setDeploySite('')
-    try { setSites(await api.get('/sites') as CertSite[]) } catch { setSites([]) }
+    try {
+      // /sites 返回 [{site, conf_exists}] 包装结构（同 Website 页解包口径）；不解包
+      // name/domains/id 全为 undefined——部署下拉显示 "undefined (undefined)" 且
+      // 选中值 site_id 传成 NaN
+      const raw = await api.get('/sites') as Array<any>
+      setSites((raw || []).map((entry) => (entry?.site ? entry.site : entry)))
+    } catch { setSites([]) }
     setDeployDlg(true)
   }
   const doDeploy = async () => {
@@ -186,7 +192,7 @@ export function useCertsModel() {
     ca: cas.map((ca) => ({ value: ca.id, label: ca.name })),
     dns: dnsProviders.map((provider) => ({ value: provider.id, label: provider.name })),
     dnsAccounts: dnsAccounts.map((account) => ({ value: String(account.id), label: `${account.name}（${dnsProviderName(account.provider)}）` })),
-    sites: sites.map((site) => ({ value: String(site.id), label: `${site.name}（${site.domains}）` }))
+    sites: sites.map((site) => ({ value: String(site.id), label: site.domains ? `${site.name}（${site.domains}）` : `${site.name}` }))
   }), [cas, dnsProviders, sites, dnsAccounts, dnsAccountProviders])
 
 
