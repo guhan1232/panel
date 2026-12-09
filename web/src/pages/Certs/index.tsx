@@ -105,22 +105,28 @@ export default function CertsPage() {
         onOpenChange={model.setDownDlg}
         onOk={() => void model.doDownload()}
       >
-        <Alert tone="neutral">后端自动转换格式；PEM/KEY 用于 Nginx/Caddy，CER 用于 Windows 信任库，PFX 用于 Windows/IIS 导入，ZIP 打包证书+私钥+配置说明便于整体迁移。</Alert>
+        <Alert tone="neutral">后端自动转换格式：Tomcat 用 PFX/JKS，IIS 用 PFX，Apache 打包 crt+key，Nginx/其他打包含 pem+crt+key，CER 用于 Windows 信任库，ZIP 打包整体迁移；根证书可单独下载用于客户端信任。Tomcat/JKS/PFX 密码留空使用默认密码 hanyuxin。</Alert>
         <FormField label="导出格式">
           <SelectField
             value={model.downFormat}
             onChange={(value) => model.setDownFormat(String(value))}
             options={[
               { value: 'zip', label: 'ZIP 打包（证书 + 私钥 + 说明，推荐迁移用）' },
+              { value: 'pfx', label: 'Tomcat（PFX 格式）' },
+              { value: 'jks', label: 'Tomcat（JKS 格式）' },
+              { value: 'apache', label: 'Apache（crt + key）' },
+              { value: 'nginx', label: 'Nginx（pem + crt + key，适用大部分场景）' },
+              { value: 'iis', label: 'IIS（PFX）' },
+              { value: 'other', label: '其他（pem + crt + key）' },
+              { value: 'root', label: '根证书下载（crt）' },
               { value: 'pem', label: '证书链 PEM（fullchain.pem）' },
               { value: 'key', label: '私钥 KEY（privkey.pem）' },
-              { value: 'crt', label: '单证书 CER（DER，Windows 信任库）' },
-              { value: 'pfx', label: 'PFX 含私钥（Windows/IIS 导入）' }
+              { value: 'crt', label: '单证书 CER（DER，Windows 信任库）' }
             ]}
           />
         </FormField>
-        {model.downFormat === 'pfx' ? (
-          <FormField label="PFX 导出密码" help="导入 Windows/IIS 时需要输入此密码；留空使用默认密码 hanyuxin。">
+        {['pfx', 'iis', 'jks'].includes(model.downFormat) ? (
+          <FormField label="导出密码" help="导入 Tomcat/IIS 时需要输入此密码；留空使用默认密码 hanyuxin。">
             <PasswordInput value={model.downPass} onChange={model.setDownPass} autoComplete="new-password" placeholder="留空则使用默认密码" />
           </FormField>
         ) : null}

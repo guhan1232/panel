@@ -1,6 +1,9 @@
-// 证书多格式下载（用户需求 2026-12-08）：托管证书库的证书支持 PEM/KEY/CRT/PFX/ZIP
-// 五种格式自动转换下载。PFX（PKCS#12，Windows/IIS 用）用 x/crypto/pkcs12 纯 Go
-// 生成，不依赖系统 openssl；ZIP 打包证书+私钥+格式说明，供迁移到其他服务器。
+// 证书多格式下载：托管证书库的证书支持按场景自动转换下载——
+//   - ZIP 打包（迁移用）、PEM/KEY/CER 单文件
+//   - Tomcat：PFX（PKCS#12）/ JKS（纯 Go 生成，不依赖系统 keytool/openssl）
+//   - Apache：crt+key 打包；Nginx/其他：pem+crt+key 打包
+//   - 根证书：从证书链提取自签根 CA 单独下载（公共 CA 证书链不含根，明确报错）
+// 用户需求 2026-12-09（对标云厂商证书下载格式）。
 package cert
 
 import (
@@ -13,8 +16,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pavlo-v-chernykh/keystore-go/v4"
 	"software.sslmate.com/src/go-pkcs12"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
@@ -71,65 +76,157 @@ func (m *Module) download(c *gin.Context) {
 		return
 	}
 	safeName := strings.NewReplacer("*", "_", "/", "_", "\\", "_", ":", "_").Replace(domain)
-	attachment := func(ext, mime string, data []byte) {
-		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeName+"."+ext))
+	attachment := func(fname, mime string, data []byte) {
+		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
 		c.Data(http.StatusOK, mime, data)
+	}
+	// leafPEM 叶子证书单段 PEM（crt 文件：Apache/Nginx 打包内的证书文件是 PEM 文本格式）
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
+	// keystoreCerts 证书链转 JKS 条目（X509 + DER）
+	chain := chainOf(certPEM, leaf)
+	ksCerts := make([]keystore.Certificate, 0, len(chain))
+	for _, ct := range chain {
+		ksCerts = append(ksCerts, keystore.Certificate{Type: "X509", Content: ct.Raw})
+	}
+	// exportPass 导出口令（pfx/jks 共用）：未指定用默认口令，导入端会提示输入
+	exportPass := req.Password
+	if exportPass == "" {
+		exportPass = "hanyuxin"
 	}
 	switch strings.ToLower(strings.TrimSpace(req.Format)) {
 	case "pem": // 完整证书链（Nginx/Caddy/HAProxy）
-		attachment("pem", "application/x-pem-file", certPEM)
+		attachment(safeName+".pem", "application/x-pem-file", certPEM)
 	case "key": // 私钥单独下载（与 pem 配对使用）
-		attachment("key.pem", "application/x-pem-file", keyPEM)
+		attachment(safeName+".key.pem", "application/x-pem-file", keyPEM)
 	case "crt": // 单证书 DER（.cer，Windows 导入/中间件信任库）
-		attachment("cer", "application/pkix-cert", block.Bytes)
-	case "pfx": // PKCS#12（Windows/IIS 导入，含私钥）
-		pass := req.Password
-		if pass == "" {
-			pass = "hanyuxin" // 未指定时用默认口令，导入端会提示输入
-		}
+		attachment(safeName+".cer", "application/pkix-cert", block.Bytes)
+	case "pfx", "iis": // PKCS#12（Tomcat pfx / Windows IIS 导入，含私钥）
 		key, err := parsePrivateKey(keyPEM)
 		if err != nil {
 			core.Err(c, 500, "私钥解析失败: "+err.Error())
 			return
 		}
-		chain := chainOf(certPEM, leaf)
 		// Modern 系列 = AES-256-CBC + SHA-256（现代 Windows/IIS/macOS 全支持）
-		data, err := pkcs12.Modern.Encode(key, leaf, chain, pass)
+		data, err := pkcs12.Modern.Encode(key, leaf, chain, exportPass)
 		if err != nil {
 			core.Err(c, 500, "PFX 转换失败: "+err.Error())
 			return
 		}
-		attachment("pfx", "application/x-pkcs12", data)
-	case "zip": // 打包迁移：证书链+私钥+元数据说明
+		attachment(safeName+".pfx", "application/x-pkcs12", data)
+	case "jks": // Java KeyStore（Tomcat JKS，纯 Go 生成，不依赖系统 keytool）
+		key, err := parsePrivateKey(keyPEM)
+		if err != nil {
+			core.Err(c, 500, "私钥解析失败: "+err.Error())
+			return
+		}
+		// JKS 约定私钥为 PKCS#8 编码（keystore-go 内部负责加密入库）
+		der8, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			core.Err(c, 500, "私钥转换失败: "+err.Error())
+			return
+		}
+		ks := keystore.New()
+		if err := ks.SetPrivateKeyEntry(safeName, keystore.PrivateKeyEntry{
+			CreationTime:     time.Now(),
+			PrivateKey:       der8,
+			CertificateChain: ksCerts,
+		}, []byte(exportPass)); err != nil {
+			core.Err(c, 500, "JKS 生成失败: "+err.Error())
+			return
+		}
 		buf := &bytes.Buffer{}
-		zw := zip.NewWriter(buf)
-		for _, f := range []struct{ name, content string }{
-			{"fullchain.pem", string(certPEM)},
-			{"privkey.pem", string(keyPEM)},
-			{"README.txt", zipReadme},
-		} {
-			w, err := zw.Create(f.name)
-			if err != nil {
-				core.Err(c, 500, err.Error())
-				return
-			}
-			if _, err := w.Write([]byte(f.content)); err != nil {
-				core.Err(c, 500, err.Error())
-				return
-			}
+		if err := ks.Store(buf, []byte(exportPass)); err != nil {
+			core.Err(c, 500, "JKS 生成失败: "+err.Error())
+			return
 		}
-		if raw, rerr := os.ReadFile(filepath.Join(dir, "meta.json")); rerr == nil {
-			w, _ := zw.Create("meta.json")
-			_, _ = w.Write(raw)
-		}
-		if err := zw.Close(); err != nil {
+		attachment(safeName+".jks", "application/x-java-keystore", buf.Bytes())
+	case "apache": // Apache（.crt 单证书 + .key 私钥打包）
+		data, err := zipEntries([]zipEntry{
+			{safeName + ".crt", string(leafPEM)},
+			{safeName + ".key", string(keyPEM)},
+		})
+		if err != nil {
 			core.Err(c, 500, err.Error())
 			return
 		}
-		attachment("zip", "application/zip", buf.Bytes())
+		attachment(safeName+"-apache.zip", "application/zip", data)
+	case "nginx": // Nginx（适用大部分场景：.pem 完整链 + .crt 单证书 + .key 私钥）
+		data, err := zipEntries([]zipEntry{
+			{safeName + ".pem", string(certPEM)},
+			{safeName + ".crt", string(leafPEM)},
+			{safeName + ".key", string(keyPEM)},
+		})
+		if err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
+		attachment(safeName+"-nginx.zip", "application/zip", data)
+	case "other": // 其他（同 Nginx 文件集：.pem + .crt + .key）
+		data, err := zipEntries([]zipEntry{
+			{safeName + ".pem", string(certPEM)},
+			{safeName + ".crt", string(leafPEM)},
+			{safeName + ".key", string(keyPEM)},
+		})
+		if err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
+		attachment(safeName+"-other.zip", "application/zip", data)
+	case "root": // 根证书（链中自签的根 CA，PEM .crt；公共 CA 证书链不含根）
+		var root *x509.Certificate
+		for _, ct := range chain {
+			if bytes.Equal(ct.RawIssuer, ct.RawSubject) &&
+				ct.CheckSignature(ct.SignatureAlgorithm, ct.RawTBSCertificate, ct.Signature) == nil {
+				root = ct
+				break
+			}
+		}
+		if root == nil {
+			core.Err(c, 400, "证书链不含根证书（公共 CA 签发的链只有叶子与中间证书）")
+			return
+		}
+		rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})
+		attachment(safeName+"-root.crt", "application/x-pem-file", rootPEM)
+	case "zip": // 打包迁移：证书链+私钥+元数据说明
+		entries := []zipEntry{
+			{"fullchain.pem", string(certPEM)},
+			{"privkey.pem", string(keyPEM)},
+			{"README.txt", zipReadme},
+		}
+		if raw, rerr := os.ReadFile(filepath.Join(dir, "meta.json")); rerr == nil {
+			entries = append(entries, zipEntry{"meta.json", string(raw)})
+		}
+		data, err := zipEntries(entries)
+		if err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
+		attachment(safeName+".zip", "application/zip", data)
 	default:
-		core.Err(c, 400, "不支持的格式: "+req.Format+"（可选 pem/key/crt/pfx/zip）")
+		core.Err(c, 400, "不支持的格式: "+req.Format+"（可选 pem/key/crt/pfx/iis/jks/apache/nginx/other/root/zip）")
 	}
+}
+
+// zipEntry 打包文件条目。
+type zipEntry struct{ name, content string }
+
+// zipEntries 打包多个文件为 zip 字节流（apache/nginx/other/迁移包共用）。
+func zipEntries(entries []zipEntry) ([]byte, error) {
+	buf := &bytes.Buffer{}
+	zw := zip.NewWriter(buf)
+	for _, f := range entries {
+		w, err := zw.Create(f.name)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.Write([]byte(f.content)); err != nil {
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // chainOf 解析证书链 PEM 中的全部证书（含中间证书，PFX 需要完整链才能在 Windows 信任）。

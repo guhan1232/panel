@@ -193,8 +193,15 @@ export function useCertsModel() {
     if (!downRow) return
     setDownBusy(true)
     try {
-      const blob = await api.post(`/certs/${encodeURIComponent(downRow.domain)}/download`, { format: downFormat, password: downPass }, { responseType: 'blob' }) as Blob
-      const ext = downFormat === 'key' ? 'key.pem' : downFormat === 'crt' ? 'cer' : downFormat
+      // iis 与 Tomcat pfx 同为 PKCS#12，后端单一入口
+      const fmt = downFormat === 'iis' ? 'pfx' : downFormat
+      const blob = await api.post(`/certs/${encodeURIComponent(downRow.domain)}/download`, { format: fmt, password: downPass }, { responseType: 'blob' }) as Blob
+      const extMap: Record<string, string> = {
+        pem: 'pem', key: 'key.pem', crt: 'cer',
+        pfx: 'pfx', iis: 'pfx', jks: 'jks',
+        zip: 'zip', apache: 'zip', nginx: 'zip', other: 'zip', root: 'crt'
+      }
+      const ext = extMap[downFormat] || downFormat
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
       a.download = `${downRow.domain.replace(/\*/g, '_')}.${ext}`
