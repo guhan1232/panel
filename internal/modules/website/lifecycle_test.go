@@ -478,6 +478,38 @@ func TestCreateAutoFillsDefaultRoot(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "index.html")); err != nil {
 		t.Fatalf("placeholder missing: %v", err)
 	}
+	// 404 占位页（接入腾讯公益404 新版）
+	data404, err := os.ReadFile(filepath.Join(root, "404.html"))
+	if err != nil {
+		t.Fatalf("404 placeholder missing: %v", err)
+	}
+	if !strings.Contains(string(data404), "volunteer.cdn-go.cn/404/latest/404.js") {
+		t.Fatal("404 placeholder not wired to Tencent charity 404 (new entry)")
+	}
+}
+
+func TestGenConfErrorPage(t *testing.T) {
+	staticConf := genConf(&Site{Name: "s", Type: "static", Root: siteRootBase + "/s"})
+	if !strings.Contains(staticConf, "error_page 404 /404.html;") {
+		t.Fatal("static conf missing error_page 404 /404.html")
+	}
+	if !strings.Contains(staticConf, "try_files $uri $uri/ =404;") {
+		t.Fatal("static conf must fall through to 404, not index.html")
+	}
+	if strings.Contains(staticConf, "try_files $uri $uri/ /index.html") {
+		t.Fatal("static conf must not fall back to index.html")
+	}
+	phpConf := genConf(&Site{Name: "p", Type: "php", Root: siteRootBase + "/p"})
+	if !strings.Contains(phpConf, "error_page 404 /404.html;") {
+		t.Fatal("php conf missing error_page 404 /404.html")
+	}
+	if !strings.Contains(phpConf, "try_files $uri $uri/ /index.php?$query_string;") {
+		t.Fatal("php conf framework fallback changed")
+	}
+	proxyConf := genConf(&Site{Name: "x", Type: "proxy", Upstream: "http://127.0.0.1:8080"})
+	if strings.Contains(proxyConf, "error_page") {
+		t.Fatal("proxy conf must not gain error_page")
+	}
 }
 
 func TestAtomicConfigWriteFailurePreservesOldFile(t *testing.T) {

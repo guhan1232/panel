@@ -140,9 +140,14 @@ func genConf(s *Site) string {
 	switch s.Type {
 	case "static":
 		w("    root %s;\n    index index.html index.htm;\n", s.Root)
-		w("    location / {\n        try_files $uri $uri/ /index.html;\n    }\n")
+		// 默认 404 页：根目录 404.html（创建站点时自动写入，接入腾讯公益404）；
+		// try_files 兜底改 =404，否则任意路径都回 index.html，404 页永远不会触发
+		w("    error_page 404 /404.html;\n")
+		w("    location / {\n        try_files $uri $uri/ =404;\n    }\n")
 	case "php":
 		w("    root %s;\n    index index.php index.html;\n", s.Root)
+		// nginx 层 404 兜底到 404.html；动态路由 404 仍由 PHP 框架输出
+		w("    error_page 404 /404.html;\n")
 		w("    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }\n")
 		sock := s.PHPSocket
 		if sock == "" {
