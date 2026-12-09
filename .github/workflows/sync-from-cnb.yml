@@ -1,0 +1,54 @@
+# GitHub 定时镜像同步：每 48 小时从 CNB 主仓库同步全部分支与标签到本仓库。
+# CNB（cnb.cool/hanyuxin/panel）是唯一源仓库，GitHub 侧以 CNB 为准，强制覆盖式对齐
+#（force 覆盖历史 + prune 删除 CNB 上已不存在的分支/标签）。
+# 首次启用：把本文件放到 GitHub 仓库默认分支（main）后，在 Actions 页面手动运行一次
+#（workflow_dispatch）即可完成初始化同步，之后按计划自动执行。
+# 注意：GitHub 仓库的默认分支必须是 main（与 CNB 一致），否则 prune 阶段会因
+# 无法删除默认分支而报错；GitHub 侧如设置了分支保护（禁止强推），也需先放开。
+
+name: Sync from CNB
+
+on:
+  schedule:
+    # 每 48 小时运行一次（UTC 0 点 = 北京时间早 8 点）。cron 无法精确表达 48h，
+    # 以「每隔一天」近似；GitHub 定时任务可能有数分钟到半小时的调度延迟。
+    - cron: "0 0 */2 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-from-cnb
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    if: github.repository == 'guhan1232/panel'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mirror sync branches & tags from CNB
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # CNB 仓库当前为公开仓库，匿名克隆即可。若日后转为私有，在 GitHub 仓库
+          # Settings → Secrets and variables → Actions 新建 CNB_TOKEN
+          # （cnb.cool 个人设置 → 访问令牌，授予该仓库只读权限即可），认证格式：cnb:<令牌>。
+          if [ -n "${CNB_TOKEN:-}" ]; then
+            CNB_URL="https://cnb:${CNB_TOKEN}@cnb.cool/hanyuxin/panel.git"
+          else
+            CNB_URL="https://cnb.cool/hanyuxin/panel.git"
+          fi
+
+          # 每次全新裸克隆，避免状态漂移；仓库内含嵌入产物，历史体积较大属预期。
+          git clone --bare "$CNB_URL" repo.git
+          cd repo.git
+
+          git push --force --prune \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'
+
+          echo "Synced $(git for-each-ref --format='%(refname:short)' refs/heads | wc -l) branches" \
+               "and $(git for-each-ref --format='%(refname:short)' refs/tags | wc -l) tags from CNB to GitHub."
