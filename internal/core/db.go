@@ -45,6 +45,11 @@ const (
 
 	KVirtCfg = "virt_cfg_json" // 虚拟化自定义配置（各入口门槛/同装分档/预留/存储目录，internal/modules/virt）
 
+	// 新建站点默认页面模板（internal/modules/website）：自定义内容优先写入，
+	// 空串 = 使用内置默认占位模板（404 已接入腾讯公益 404）。
+	KSiteTplIndexHTML = "site_tpl_index_html"
+	KSiteTpl404HTML   = "site_tpl_404_html"
+
 	// 第三方 OAuth 登录（internal/auth/oauth.go）：提供商配置（明文 JSON）、
 	// client_secret（AES-GCM 加密后的 hex JSON）与全局策略（自动注册/默认角色）。
 	KOAuthProviders = "oauth_providers_json"

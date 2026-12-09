@@ -99,6 +99,9 @@ func (m *Module) Register(api gin.IRouter) {
 	g.GET("/nginx/config", nginxConfigRead)
 	g.POST("/nginx/config/save", nginxConfigSave)
 	g.POST("/import", m.nginxImportScan)
+	// 新建站点默认页面模板（index.html / 404.html 自定义，空 = 内置默认）
+	g.GET("/placeholder", m.placeholderGet)
+	g.POST("/placeholder", m.placeholderSet)
 }
 
 func (m *Module) Start() error {
@@ -414,9 +417,10 @@ func (m *Module) create(c *gin.Context) {
 			return
 		}
 		_ = os.MkdirAll(root, 0o755) // 尽力而为：目录建好 nginx 才能直接服务
-		// 占位符页面（index.html/404.html）：开箱可访问，部署正式内容时删除/替换即可
-		writePlaceholder(filepath.Join(root, "index.html"), placeholderIndex)
-		writePlaceholder(filepath.Join(root, "404.html"), placeholder404)
+		// 占位符页面（index.html/404.html）：开箱可访问，部署正式内容时删除/替换即可；
+		// 用户在「默认页面模板」配置了自定义模板时优先使用，空 = 内置默认
+		writePlaceholder(filepath.Join(root, "index.html"), m.tplFor(core.KSiteTplIndexHTML, placeholderIndex))
+		writePlaceholder(filepath.Join(root, "404.html"), m.tplFor(core.KSiteTpl404HTML, placeholder404))
 	}
 	if err := m.saveSite(&s, true); err != nil {
 		core.Err(c, 500, err.Error())
@@ -604,6 +608,56 @@ func writePlaceholder(path, content string) {
 		return
 	}
 	_ = os.WriteFile(path, []byte(content), 0o644)
+}
+
+// ---- 默认页面模板：新建站点占位页可自定义，空 = 内置默认 ----
+
+// maxTplSize 单份模板大小上限（存 Setting KV，防止超大文本拖垮配置读写）。
+const maxTplSize = 256 << 10
+
+// tplFor 返回新建站点占位页模板：自定义内容（TrimSpace 非空）优先，否则内置默认。
+func (m *Module) tplFor(key, fallback string) string {
+	if v := core.GetSetting(m.db, key); strings.TrimSpace(v) != "" {
+		return v
+	}
+	return fallback
+}
+
+// placeholderGet 回读自定义模板原文（前端编辑用；空串 = 当前用内置默认）。
+func (m *Module) placeholderGet(c *gin.Context) {
+	core.OK(c, gin.H{
+		"index_html":    core.GetSetting(m.db, core.KSiteTplIndexHTML),
+		"notfound_html": core.GetSetting(m.db, core.KSiteTpl404HTML),
+	})
+}
+
+// placeholderSet 保存自定义模板（两份可分别设置，空串 = 恢复内置默认）。
+func (m *Module) placeholderSet(c *gin.Context) {
+	var req struct {
+		IndexHTML    string `json:"index_html"`
+		NotfoundHTML string `json:"notfound_html"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	for name, content := range map[string]string{"index.html": req.IndexHTML, "404.html": req.NotfoundHTML} {
+		if len(content) > maxTplSize {
+			core.Err(c, 400, fmt.Sprintf("%s 模板过大（上限 %dKB）", name, maxTplSize>>10))
+			return
+		}
+	}
+	if err := core.SetSetting(m.db, core.KSiteTplIndexHTML, req.IndexHTML); err != nil {
+		core.Err(c, 500, "保存模板失败: "+err.Error())
+		return
+	}
+	if err := core.SetSetting(m.db, core.KSiteTpl404HTML, req.NotfoundHTML); err != nil {
+		core.Err(c, 500, "保存模板失败: "+err.Error())
+		return
+	}
+	slog.Info("新建站点默认页面模板已更新", "by", c.GetString("user"),
+		"index_custom", strings.TrimSpace(req.IndexHTML) != "", "404_custom", strings.TrimSpace(req.NotfoundHTML) != "")
+	core.OK(c, gin.H{"ok": true})
 }
 
 // tailFile Go 原生读文件末尾（替代 fork tail 子进程，日志弹窗秒开）：

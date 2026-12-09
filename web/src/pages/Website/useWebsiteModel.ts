@@ -120,6 +120,11 @@ export function useWebsiteModel() {
   const [trafficQ, setTrafficQ] = useState('')
   const [trafficRefreshing, setTrafficRefreshing] = useState(false)
   const trafficSequence = useRef(0)
+  // 默认页面模板（新建站点占位页自定义：index.html / 404.html，空 = 内置默认）
+  const [tplDlg, setTplDlg] = useState(false)
+  const [tplIndexHTML, setTplIndexHTML] = useState('')
+  const [tpl404HTML, setTpl404HTML] = useState('')
+  const [tplSaving, setTplSaving] = useState(false)
 
   const typeFilter = subFilter || seg
   const filteredSites = typeFilter === 'all' ? sites : sites.filter((site) => siteCategory(site) === typeFilter)
@@ -339,6 +344,18 @@ export function useWebsiteModel() {
     const sequence = ++trafficSequence.current
     try { const result = await api.get('/traffic/summary', { params: { site: siteName, days } }) as any; if (sequence === trafficSequence.current) setTrafficSummary(result) } catch { /* 静默 */ }
   }
+  const openPlaceholderTpl = async () => {
+    setTplDlg(true); setTplIndexHTML(''); setTpl404HTML('')
+    try {
+      const result = await api.get('/sites/placeholder') as { index_html?: string; notfound_html?: string }
+      setTplIndexHTML(result.index_html || ''); setTpl404HTML(result.notfound_html || '')
+    } catch { /* 拦截器已提示，弹窗保持空态可编辑 */ }
+  }
+  const savePlaceholderTpl = async () => {
+    setTplSaving(true)
+    try { await api.post('/sites/placeholder', { index_html: tplIndexHTML, notfound_html: tpl404HTML }); toast.success('默认页面模板已保存'); setTplDlg(false) } finally { setTplSaving(false) }
+  }
+  const resetPlaceholderTpl = () => { setTplIndexHTML(''); setTpl404HTML('') }
   const loadTrafficIPs = async (siteName = trafficSite, pageNumber = trafficPage, query = trafficQ) => {
     try { const result = await api.get('/traffic/ips', { params: { site: siteName, page: pageNumber, size: 10, sort: trafficSort, q: query } }) as { items?: any[]; total?: number }; setTrafficIPs(result.items || []); setTrafficTotal(result.total || 0) } catch { /* 静默 */ }
   }
@@ -354,6 +371,7 @@ export function useWebsiteModel() {
     arDlg, setArDlg, arRows, arCert, cdnDlg, setCdnDlg, cdnSite, cdnBindings, cdnSyncAccount, setCdnSyncAccount, cdnApplying, cdnRefreshing, openCdn, applyCdnCfg, syncCname, refreshCdnCache, destroyCdn, goCdnSetting,
     bakDlg, setBakDlg, bakSite, siteBackups, bakLoading, bakCreating, uploadBakFile, setUploadBakFile, openSiteBackup, createSiteBackup, downloadSiteBackup, restoreSiteBackup, deleteSiteBackup, uploadRestore,
     trafficDlg, setTrafficDlg, trafficSite, trafficDays, setTrafficDays, trafficSummary, trafficIPs, trafficTotal, trafficPage, setTrafficPage, trafficSort, setTrafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,
+    tplDlg, setTplDlg, tplIndexHTML, setTplIndexHTML, tpl404HTML, setTpl404HTML, tplSaving, openPlaceholderTpl, savePlaceholderTpl, resetPlaceholderTpl,
     dnsProviderName: (id: string) => dnsProviders.find((provider) => provider.id === id)?.name || id,
     pkgLabel: (item: any) => `${item.package_name}（${item.traffic_remain_gb == null ? '' : Number(item.traffic_remain_gb) < 0 ? '流量不限' : `剩 ${item.traffic_remain_gb}GB`}${item.expires_at ? `，至 ${String(item.expires_at).slice(0, 10)}` : ''}）`,
     nginxLabel: !nginx.installed ? 'Nginx 未安装' : nginx.running ? 'Nginx 运行中' : 'Nginx 已停止',
