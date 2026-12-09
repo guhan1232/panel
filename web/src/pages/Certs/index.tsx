@@ -94,8 +94,12 @@ export default function CertsPage() {
       </Drawer>
 
       <Dialog open={model.deployDlg} title={`部署 ${model.deployRow?.domain || ''} 到网站`} confirmLoading={model.deploying} okText="部署并启用 HTTPS" onOpenChange={model.setDeployDlg} onOk={() => void model.doDeploy()}>
-        <FormField label="目标网站" help="部署后站点将启用 HTTPS 并强制跳转；证书域名需与站点域名匹配。">
+        <FormField label="目标网站" help="仅列出证书域名可覆盖的站点（精确或泛域名匹配）；已按域名匹配自动选中。部署写入 nginx 配置并 reload 生效。">
           <SelectField options={model.options.sites} value={model.deploySite} onChange={(value) => model.setDeploySite(String(value))} placeholder="选择目标网站" />
+        </FormField>
+        {!model.options.sites.length ? <Alert tone="warn">没有域名匹配的站点：站点需绑定证书的域名（或其子域名，泛域名证书覆盖单层子域名）。可先到「网站管理」修改站点域名后重试。</Alert> : null}
+        <FormField label="强制 HTTPS" help="开启后站点 80 端口访问自动 301 跳转到 HTTPS。">
+          <Switch isSelected={model.deployForceHTTPS} onChange={(value) => model.setDeployForceHTTPS(value)} aria-label="强制 HTTPS"><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control>{model.deployForceHTTPS ? '开启' : '关闭'}</Switch.Content></Switch>
         </FormField>
       </Dialog>
 

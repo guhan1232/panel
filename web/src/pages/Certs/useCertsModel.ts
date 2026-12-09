@@ -44,6 +44,25 @@ export function sourceLabel(source: string): string {
   return ({ upload: '上传', acme: 'ACME', xinssl: '付费' } as Record<string, string>)[source] || source
 }
 
+// domainCoveredBy 站点域名是否被证书 SAN 覆盖（与后端 website.domainCovered 同口径）：
+// 精确相等（大小写不敏感，IP 同口径）；证书泛域名 *.suffix 仅单层覆盖 foo.suffix
+// （多级子域与裸域不受泛域名证书信任）；站点泛域名仅相等命中。
+export function domainCoveredBy(host: string, sans: string[]): boolean {
+  const h = host.trim().toLowerCase()
+  if (!h) return false
+  return sans.some((san) => {
+    const s = san.trim().toLowerCase()
+    if (!s) return false
+    if (s === h) return true
+    if (s.startsWith('*.') && !h.startsWith('*.')) {
+      const suffix = s.slice(1) // ".example.com"
+      const rest = h.endsWith(suffix) ? h.slice(0, -suffix.length) : ''
+      return rest !== '' && !rest.includes('.')
+    }
+    return false
+  })
+}
+
 export function useCertsModel() {
   const [certs, setCerts] = useState<CertRow[]>([])
   const [loading, setLoading] = useState(false)
@@ -60,6 +79,7 @@ export function useCertsModel() {
   const [deployRow, setDeployRow] = useState<CertRow | null>(null)
   const [deploySite, setDeploySite] = useState('')
   const [sites, setSites] = useState<CertSite[]>([])
+  const [deployForceHTTPS, setDeployForceHTTPS] = useState(true)
   const [deploying, setDeploying] = useState(false)
   const [up, setUp] = useState({ cert: '', key: '' })
 
@@ -124,12 +144,19 @@ export function useCertsModel() {
   const openDeploy = async (row: CertRow) => {
     setDeployRow(row)
     setDeploySite('')
+    setDeployForceHTTPS(true)
     try {
       // /sites 返回 [{site, conf_exists}] 包装结构（同 Website 页解包口径）；不解包
       // name/domains/id 全为 undefined——部署下拉显示 "undefined (undefined)" 且
       // 选中值 site_id 传成 NaN
       const raw = await api.get('/sites') as Array<any>
-      setSites((raw || []).map((entry) => (entry?.site ? entry.site : entry)))
+      const all = (raw || []).map((entry) => (entry?.site ? entry.site : entry))
+      // 按域名匹配命中：只展示证书 SAN（domains，含主域兜底）覆盖的站点，
+      // 默认选中第一个匹配站点；后端 /sites/apply-cert 同口径强校验兜底
+      const sans = row.domains?.length ? row.domains : [row.domain]
+      const matched = all.filter((site) => (site.domains || '').split(/[\s,;]+/).filter(Boolean).some((host: string) => domainCoveredBy(host, sans)))
+      setSites(matched)
+      if (matched.length) setDeploySite(String(matched[0].id))
     } catch { setSites([]) }
     setDeployDlg(true)
   }
@@ -137,7 +164,7 @@ export function useCertsModel() {
     if (!deploySite) return toast.warning('请选择目标网站')
     setDeploying(true)
     try {
-      const result = await api.post('/sites/apply-cert', { site_id: Number(deploySite), cert_domain: deployRow?.domain }) as { site?: string }
+      const result = await api.post('/sites/apply-cert', { site_id: Number(deploySite), cert_domain: deployRow?.domain, force_https: deployForceHTTPS }) as { site?: string }
       toast.success('已部署到站点 ' + (result.site || '') + ' 并启用 HTTPS')
       setDeployDlg(false)
     } finally { setDeploying(false) }
@@ -242,7 +269,7 @@ export function useCertsModel() {
 
   return {
     certs, loading, expiringCount, issue, curCA, curDnsFields, isIPCert, challengeOptions, options,
-    dnsAccounts, issueDlg, issuing, upDlg, uploading, up, deployDlg, deployRow, deploySite, deploying,
+    dnsAccounts, issueDlg, issuing, upDlg, uploading, up, deployDlg, deployRow, deploySite, deployForceHTTPS, setDeployForceHTTPS, deploying,
     load, openIssue, updateIssue, updateDNSField, setIssueDlg, setUpDlg, setUp,
     downDlg, setDownDlg, downRow, downFormat, setDownFormat, downPass, setDownPass, downBusy,
     openDownloadDlg, doDownload,

@@ -103,6 +103,8 @@ func (m *Module) Register(api gin.IRouter) {
 	// 新建站点默认页面模板（index.html / 404.html 自定义，空 = 内置默认）
 	g.GET("/placeholder", m.placeholderGet)
 	g.POST("/placeholder", m.placeholderSet)
+	// SSL 证书页「部署到网站」：证书 SAN 覆盖站点域名校验 + 绑定证书启用 HTTPS
+	g.POST("/apply-cert", m.applyCert)
 }
 
 func (m *Module) Start() error {
