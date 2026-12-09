@@ -1194,6 +1194,7 @@ func (m *Module) issue(c *gin.Context) {
 		DNSAPIKey    string            `json:"dns_api_key"`
 		DNSAPISecret string            `json:"dns_api_secret"`
 		DNSFields    map[string]string `json:"dns_fields"`
+		DNSAccountID uint              `json:"dns_account_id"` // 引用「域名解析」模块账户（CLOUD-08），优先于手填凭据
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
@@ -1233,12 +1234,24 @@ func (m *Module) issue(c *gin.Context) {
 	done := make(chan struct{})
 	var dir string
 	var issueErr error
-	go func() {
-		defer close(done)
-		var dns *dnsCfg
-		if req.Challenge == `dns01` {
+	// DNS-01 凭据在进签发 goroutine 前组装：账户引用读取失败可立即 400 反馈，
+	// 不必等挑战流程走完才报错。
+	var dns *dnsCfg
+	if req.Challenge == `dns01` {
+		if req.DNSAccountID > 0 {
+			// CLOUD-08 引用制：凭据运行时取自「域名解析」模块账户（签发不落盘，
+			// meta 记录 DnsAccountID——账户轮换密钥后自动续期仍取当前凭据）。
+			var derr error
+			if dns, derr = m.dnsCfgFromAccount(req.DNSAccountID); derr != nil {
+				core.Err(c, 400, derr.Error())
+				return
+			}
+		} else {
 			dns = &dnsCfg{Provider: req.DNSProvider, APIKey: req.DNSAPIKey, APISecret: req.DNSAPISecret, Fields: req.DNSFields}
 		}
+	}
+	go func() {
+		defer close(done)
 		dir, issueErr = m.issueDomains(req.CA, req.Domains, req.Email, req.Staging, dns, req.EABKid, req.EABHmac, req.Challenge, false)
 	}()
 	select {
@@ -1294,6 +1307,22 @@ func dnsAccountToLego(provider string, f map[string]string) (string, map[string]
 	return "", nil, fmt.Errorf("DNS 服务商 %s 暂不支持证书自动签发（京东云等可在「SSL 证书」页手动签发）", provider)
 }
 
+// dnsCfgFromAccount 按「域名解析」模块账户 ID 组装 DNS-01 凭据（CLOUD-08 引用制）：
+// 运行时解密账户当前凭据并映射为 lego 服务商；dnsCfg 携带账户引用（meta 记录
+// DnsAccountID），后续自动续期仍运行时取凭据——账户轮换密钥后继续可用，
+// 无需在证书侧重新配置。凭据不落盘、不回传前端。
+func (m *Module) dnsCfgFromAccount(accountID uint) (*dnsCfg, error) {
+	providerID, fields, err := dnsm.New(m.db, "").AccountCredentials(accountID)
+	if err != nil {
+		return nil, fmt.Errorf("读取 DNS 账户失败: %w", err)
+	}
+	legoID, vals, err := dnsAccountToLego(providerID, fields)
+	if err != nil {
+		return nil, err
+	}
+	return &dnsCfg{Provider: legoID, Fields: vals, AccountID: accountID}, nil
+}
+
 // issueAccount 建站流程自动签发：用「域名解析」模块的 DNS 账户凭据走 DNS-01 验证申请
 // Let's Encrypt 证书——不占 80/443（nginx 不停机）、支持泛域名、与接入方式无关
 // （CDN 加速下域名解析指向 CDN 也同样可用）。签发后凭据存 certMeta 供自动续期沿用。
@@ -1323,18 +1352,12 @@ func (m *Module) issueAccount(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	providerID, fields, err := dnsm.New(m.db, "").AccountCredentials(req.DnsAccountID)
-	if err != nil {
-		core.Err(c, 400, "读取 DNS 账户失败: "+err.Error())
-		return
-	}
-	legoID, vals, err := dnsAccountToLego(providerID, fields)
+	// CLOUD-08：dnsCfg 携带账户引用（meta 记录 DnsAccountID，续期运行时取当前凭据）
+	dns, err := m.dnsCfgFromAccount(req.DnsAccountID)
 	if err != nil {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	// CLOUD-08：dnsCfg 携带账户引用（meta 记录 DnsAccountID，续期运行时取当前凭据）
-	dns := &dnsCfg{Provider: legoID, Fields: vals, AccountID: req.DnsAccountID}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
 	defer cancel()
 	done := make(chan struct{})

@@ -72,10 +72,20 @@ export default function CertsPage() {
             <RadioGroup label="挑战类型" button options={model.challengeOptions} value={model.issue.challenge} onChange={(value) => model.updateIssue('challenge', value)} />
           </FormField>
           {model.issue.challenge === 'dns01' ? <>
-            <FormField label="DNS 服务商"><SelectField filterable options={model.options.dns} value={model.issue.dns_provider} onChange={(value) => model.updateIssue('dns_provider', String(value))} /></FormField>
-            {model.curDnsFields.map((field) => <FormField key={field.key} label={field.required || field.label.includes('可选') ? field.label : `${field.label}（可选）`}>
-              {field.textarea ? <TextAreaField value={model.issue.dns_fields[field.key] || ''} onChange={(value) => model.updateDNSField(field.key, value)} rows={4} className="font-mono text-xs" placeholder={field.placeholder} /> : field.secret ? <PasswordInput value={model.issue.dns_fields[field.key] || ''} onChange={(value) => model.updateDNSField(field.key, value)} placeholder={field.placeholder} /> : <Input value={model.issue.dns_fields[field.key] || ''} onChange={(value) => model.updateDNSField(field.key, value)} placeholder={field.placeholder} />}
-            </FormField>)}
+            <FormField label="凭据来源" help="引用「域名解析」模块已配置的账户：签发与自动续期均运行时读取账户当前凭据，账户更换密钥后无需在证书侧重新配置。">
+              <RadioGroup label="凭据来源" button options={[{ label: '域名解析账户', value: 'account' }, { label: '手动填写', value: 'manual' }]} value={model.issue.dns_mode} onChange={(value) => model.updateIssue('dns_mode', value)} />
+            </FormField>
+            {model.issue.dns_mode === 'account' ? <>
+              {!model.dnsAccounts.length ? <Alert tone="warn">还没有域名解析账户：请到「域名解析 → 解析账户」添加（如华为云 DNS），或将凭据来源切换为手动填写。</Alert> : null}
+              <FormField label="DNS 账户">
+                <SelectField filterable options={model.options.dnsAccounts} value={model.issue.dns_account_id} onChange={(value) => model.updateIssue('dns_account_id', String(value))} placeholder="选择域名解析账户" />
+              </FormField>
+            </> : <>
+              <FormField label="DNS 服务商"><SelectField filterable options={model.options.dns} value={model.issue.dns_provider} onChange={(value) => model.updateIssue('dns_provider', String(value))} /></FormField>
+              {model.curDnsFields.map((field) => <FormField key={field.key} label={field.required || field.label.includes('可选') ? field.label : `${field.label}（可选）`}>
+                {field.textarea ? <TextAreaField value={model.issue.dns_fields[field.key] || ''} onChange={(value) => model.updateDNSField(field.key, value)} rows={4} className="font-mono text-xs" placeholder={field.placeholder} /> : field.secret ? <PasswordInput value={model.issue.dns_fields[field.key] || ''} onChange={(value) => model.updateDNSField(field.key, value)} placeholder={field.placeholder} /> : <Input value={model.issue.dns_fields[field.key] || ''} onChange={(value) => model.updateDNSField(field.key, value)} placeholder={field.placeholder} />}
+              </FormField>)}
+            </>}
           </> : null}
           <FormField label="测试环境" help={model.curCA?.has_staging ? 'staging 速率限制宽松，验证流程可用后再切正式' : '该 CA 无公开测试环境'}>
             <Switch isSelected={model.issue.staging} isDisabled={!model.curCA?.has_staging} onChange={(value) => model.updateIssue('staging', value)} aria-label="测试环境"><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control></Switch.Content></Switch>

@@ -11,6 +11,7 @@ export interface CertRow {
 }
 export interface CertCA { id: string; name: string; doc?: string; eab?: string; has_staging?: boolean }
 export interface CertDNSProvider { id: string; name: string; fields: Array<{ key: string; label: string; required?: boolean; secret?: boolean; textarea?: boolean; placeholder?: string }> }
+export interface DnsAccountRef { id: number; name: string; provider: string }
 export interface CertSite { id: number; name: string; domains: string }
 export interface IssueForm {
   domains: string
@@ -20,13 +21,15 @@ export interface IssueForm {
   eab_kid: string
   eab_hmac: string
   challenge: string
+  dns_mode: string // account（引用「域名解析」账户）| manual（手填凭据）
+  dns_account_id: string
   dns_provider: string
   dns_fields: Record<string, string>
 }
 
 const initialIssue: IssueForm = {
   domains: '', email: '', staging: true, ca: 'letsencrypt', eab_kid: '', eab_hmac: '',
-  challenge: 'http01', dns_provider: 'alidns', dns_fields: {}
+  challenge: 'http01', dns_mode: 'account', dns_account_id: '', dns_provider: 'alidns', dns_fields: {}
 }
 
 export function isIPStr(value: string): boolean {
@@ -50,6 +53,8 @@ export function useCertsModel() {
   const [uploading, setUploading] = useState(false)
   const [issue, setIssue] = useState<IssueForm>({ ...initialIssue })
   const [dnsProviders, setDnsProviders] = useState<CertDNSProvider[]>([])
+  const [dnsAccounts, setDNSAccounts] = useState<DnsAccountRef[]>([])
+  const [dnsAccountProviders, setDNSAccountProviders] = useState<Array<{ id: string; name: string }>>([])
   const [cas, setCas] = useState<CertCA[]>([])
   const [deployDlg, setDeployDlg] = useState(false)
   const [deployRow, setDeployRow] = useState<CertRow | null>(null)
@@ -75,6 +80,12 @@ export function useCertsModel() {
   const loadDnsProviders = async () => {
     try { setDnsProviders((await api.get('/certs/dns-providers') as CertDNSProvider[]) || []) } catch { setDnsProviders([]) }
   }
+  const loadDnsAccounts = async () => {
+    // || []：接口 code=0 但 data 可能为 null（空库 gorm nil slice），直接 set 会引发渲染期 .filter/.map 崩溃
+    try { setDNSAccounts((await api.get('/dns/accounts') as DnsAccountRef[]) || []) } catch { setDNSAccounts([]) }
+    try { setDNSAccountProviders((await api.get('/dns/providers') as Array<{ id: string; name: string }>) || []) } catch { setDNSAccountProviders([]) }
+  }
+  const dnsProviderName = (id: string) => dnsAccountProviders.find((provider) => provider.id === id)?.name || id
   const load = async () => {
     setLoading(true)
     try { setCerts((await api.get('/certs') as CertRow[]) || []) } finally { setLoading(false) }
@@ -104,6 +115,7 @@ export function useCertsModel() {
   const openIssue = () => {
     if (!dnsProviders.length) void loadDnsProviders()
     if (!cas.length) void loadCAs()
+    void loadDnsAccounts() // 每次打开抽屉刷新：域名解析页可能刚添加过账户
     setIssueDlg(true)
   }
   const updateIssue = <K extends keyof IssueForm>(key: K, value: IssueForm[K]) => setIssue((current) => ({ ...current, [key]: value }))
@@ -127,17 +139,22 @@ export function useCertsModel() {
 
   const doIssue = async () => {
     if (!issue.domains || !issue.email) return toast.warning('请填写域名与邮箱')
-    // WEB-11：DNS-01 必须把服务商与凭据送到接口（后端 dns_provider/dns_fields 已支持），
+    // WEB-11：DNS-01 必须把凭据来源送到接口（账户引用或手填凭据二选一），
     // 其他挑战类型不发送无关 DNS 秘密；IP 证书不支持 DNS-01。
     const isDnsChallenge = !isIPCert && issue.challenge === 'dns01'
-    if (isDnsChallenge && !issue.dns_provider) return toast.warning('DNS-01 验证需选择 DNS 服务商')
+    if (isDnsChallenge && issue.dns_mode === 'account' && !issue.dns_account_id) return toast.warning('请选择域名解析账户，或将凭据来源切换为手动填写')
+    if (isDnsChallenge && issue.dns_mode === 'manual' && !issue.dns_provider) return toast.warning('DNS-01 验证需选择 DNS 服务商')
     setIssuing(true)
     try {
       await api.post('/certs/issue', {
         domains: issue.domains.split(/[,;\s]+/).filter(Boolean), email: issue.email, staging: issue.staging,
         ca: issue.ca, eab_kid: issue.eab_kid || '', eab_hmac: issue.eab_hmac || '',
         challenge: isIPCert && issue.challenge === 'dns01' ? 'http01' : issue.challenge,
-        ...(isDnsChallenge ? { dns_provider: issue.dns_provider, dns_fields: issue.dns_fields } : {})
+        ...(isDnsChallenge
+          ? issue.dns_mode === 'account'
+            ? { dns_account_id: Number(issue.dns_account_id) } // 引用制：凭据后端运行时读取，不发明文
+            : { dns_provider: issue.dns_provider, dns_fields: issue.dns_fields }
+          : {})
       }, { timeout: 200000 })
       toast.success('签发成功')
       setIssueDlg(false)
@@ -168,8 +185,9 @@ export function useCertsModel() {
   const options = useMemo(() => ({
     ca: cas.map((ca) => ({ value: ca.id, label: ca.name })),
     dns: dnsProviders.map((provider) => ({ value: provider.id, label: provider.name })),
+    dnsAccounts: dnsAccounts.map((account) => ({ value: String(account.id), label: `${account.name}（${dnsProviderName(account.provider)}）` })),
     sites: sites.map((site) => ({ value: String(site.id), label: `${site.name}（${site.domains}）` }))
-  }), [cas, dnsProviders, sites])
+  }), [cas, dnsProviders, sites, dnsAccounts, dnsAccountProviders])
 
 
   // ---- 证书多格式下载 ----
@@ -218,7 +236,7 @@ export function useCertsModel() {
 
   return {
     certs, loading, expiringCount, issue, curCA, curDnsFields, isIPCert, challengeOptions, options,
-    issueDlg, issuing, upDlg, uploading, up, deployDlg, deployRow, deploySite, deploying,
+    dnsAccounts, issueDlg, issuing, upDlg, uploading, up, deployDlg, deployRow, deploySite, deploying,
     load, openIssue, updateIssue, updateDNSField, setIssueDlg, setUpDlg, setUp,
     downDlg, setDownDlg, downRow, downFormat, setDownFormat, downPass, setDownPass, downBusy,
     openDownloadDlg, doDownload,
