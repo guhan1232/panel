@@ -22,14 +22,16 @@ import (
 var nginxLifecycleMu = nginxcoord.LifecycleMu()
 
 // siteRuntime 仅注入 I/O 边界；测试用临时目录和模拟命令，不调用真实 nginx。
+// running 为 nginx 服务状态探测（nginxcoord.IsRunning 默认实现），测试注入替身。
 type siteRuntime struct {
-	dir   string
-	run   func(args ...string) error
-	write func(path string, data []byte, mode os.FileMode) error
+	dir     string
+	run     func(args ...string) error
+	write   func(path string, data []byte, mode os.FileMode) error
+	running func() (running, known bool)
 }
 
 func (m *Module) siteRuntime() siteRuntime {
-	r := siteRuntime{dir: confDir, run: runSiteNginx, write: atomicConfigWrite}
+	r := siteRuntime{dir: confDir, run: runSiteNginx, write: atomicConfigWrite, running: nginxcoord.IsRunning}
 	if m.runtime != nil {
 		if m.runtime.dir != "" {
 			r.dir = m.runtime.dir
@@ -39,6 +41,9 @@ func (m *Module) siteRuntime() siteRuntime {
 		}
 		if m.runtime.write != nil {
 			r.write = m.runtime.write
+		}
+		if m.runtime.running != nil {
+			r.running = m.runtime.running
 		}
 	}
 	return r
@@ -161,7 +166,12 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 		}
 		if restoreErr == nil && reloadAttempted {
 			// reload 即使报告失败也可能已经发送信号；恢复旧文件后再次加载旧态。
-			if err := r.run("-t"); err != nil {
+			if running, known := r.running(); known && !running {
+				// nginx 未运行：无运行态可恢复——文件已回到旧态，启动后自动
+				// 加载旧配置。跳过补偿 reload（必败且报难懂的 invalid PID），
+				// 不升级为"补偿失败需人工核验"。
+				slog.Warn("补偿恢复时 nginx 未运行，跳过 reload（启动后自动加载旧配置）")
+			} else if err := r.run("-t"); err != nil {
 				restoreErr = err
 			} else {
 				restoreErr = r.run("-s", "reload")
@@ -218,9 +228,18 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 			return rollback(err)
 		}
 	}
-	reloadAttempted = true
-	if err := r.run("-s", "reload"); err != nil {
-		return rollback(err)
+	// reload 前置探测：nginx 明确未运行时跳过 reload——nginx -s reload 必败
+	//（Debian 打包的 nginx -t 还会顺手创建空 /run/nginx.pid，随后报难懂的
+	// invalid PID ""），此前会把整个站点操作拖进"补偿失败需人工核验"。配置
+	// 文件已落盘且 -t 通过，nginx 启动后自动加载，数据库正常提交。
+	// 状态未知（容器/非 systemd）或运行中 → 维持原行为执行 reload。
+	if running, known := r.running(); known && !running {
+		slog.Warn("nginx 未运行，站点配置已写入（nginx 启动后生效），跳过 reload", "site", s.Name)
+	} else {
+		reloadAttempted = true
+		if err := r.run("-s", "reload"); err != nil {
+			return rollback(err)
+		}
 	}
 	if persist != nil {
 		if err := siteTransaction(m.db, persist); err != nil {

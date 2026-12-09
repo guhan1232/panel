@@ -71,7 +71,7 @@ func newSiteFixture(t *testing.T, enabled bool) *siteFixture {
 	if err := os.WriteFile(filepath.Join(dir, logFormatFile), []byte(logFormatContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	m.runtime = &siteRuntime{dir: dir, run: f.run, write: atomicConfigWrite}
+	m.runtime = &siteRuntime{dir: dir, run: f.run, write: atomicConfigWrite, running: func() (bool, bool) { return true, true }}
 	f.router = gin.New()
 	f.router.PUT("/sites/:id", m.update)
 	f.router.POST("/sites/:id/toggle", m.toggle)
@@ -344,6 +344,82 @@ func TestUpdateCompensationFailureIsExplicit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUpdateSkipsReloadWhenNginxStopped(t *testing.T) {
+	// nginx 明确未运行（known=true, running=false）：站点编辑不再被必败的
+	// nginx -s reload 卡死——配置已落盘且 -t 通过，跳过 reload 直接提交，
+	// nginx 启动后自动加载（2026-12-09 现场 invalid PID "" 事故修复）。
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			f := newSiteFixture(t, enabled)
+			f.m.runtime.running = func() (bool, bool) { return false, true }
+			reloads := 0
+			f.m.runtime.run = func(args ...string) error {
+				if strings.Join(args, " ") == "-s reload" {
+					reloads++
+				}
+				return f.run(args...)
+			}
+			w := f.request(http.MethodPut, "", f.edit())
+			if !siteResponseOK(w) {
+				t.Fatalf("stopped nginx must not fail site update: %s", w.Body.String())
+			}
+			if reloads != 0 {
+				t.Fatalf("reloads=%d, want skip", reloads)
+			}
+			var row Site
+			if err := f.m.db.First(&row, f.old.ID).Error; err != nil || row.Domains != "new.example" {
+				t.Fatalf("DB must be updated: %+v %v", row, err)
+			}
+			path, absent := f.inactive, f.active
+			if enabled {
+				path, absent = f.active, f.inactive
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != genConf(&row) {
+				t.Fatalf("disk mismatch: %s, %v", data, err)
+			}
+			if _, err := os.Stat(absent); !os.IsNotExist(err) {
+				t.Fatalf("unexpected %s", absent)
+			}
+		})
+	}
+}
+
+func TestCompensationSkipsReloadWhenNginxStoppedMidFlight(t *testing.T) {
+	// 主 reload 已执行但失败（nginx 运行中），补偿恢复文件时 nginx 已挂：
+	// 跳过补偿 reload，操作报"已恢复原配置"而非"补偿失败需人工核验"。
+	f := newSiteFixture(t, true)
+	injectSiteDBFailure(t, f.m.db, false)
+	running := true
+	reloads := 0
+	f.m.runtime.running = func() (bool, bool) { return running, true }
+	f.m.runtime.run = func(args ...string) error {
+		cmd := strings.Join(args, " ")
+		if cmd == "-s reload" {
+			reloads++
+			if reloads == 1 {
+				running = false // 主 reload 报告失败且 nginx 随即挂掉
+				return errors.New("injected reload failure")
+			}
+		}
+		return f.run(args...)
+	}
+	w := f.request(http.MethodPut, "", f.edit())
+	if siteResponseOK(w) {
+		t.Fatalf("db failure must fail: %s", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "补偿失败") {
+		t.Fatalf("stopped nginx must not escalate compensation: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "已恢复原配置") {
+		t.Fatalf("expect clean rollback message: %s", w.Body.String())
+	}
+	if reloads != 1 {
+		t.Fatalf("reloads=%d, compensation reload must be skipped", reloads)
+	}
+	f.assertOld(t)
 }
 
 func TestToggleFailureDoesNotChangeState(t *testing.T) {

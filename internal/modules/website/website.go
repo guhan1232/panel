@@ -22,6 +22,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/execx"
 	"cnb.cool/hanyuxin/panel/internal/modules/cdn"
 	dnsm "cnb.cool/hanyuxin/panel/internal/modules/dns"
+	"cnb.cool/hanyuxin/panel/internal/nginxcoord"
 )
 
 const confDir = "/etc/nginx/conf.d"
@@ -277,8 +278,16 @@ func (m *Module) EnsureLogFormat() error {
 		}
 		return fmt.Errorf("nginx -t 校验失败，已回滚: %v", err)
 	}
-	if err := r.run("-s", "reload"); err != nil {
-		slog.Warn("日志格式升级后 reload 失败（重启 nginx 后生效）", "err", err)
+	if running, known := r.running(); known && running {
+		if err := r.run("-s", "reload"); err != nil {
+			slog.Warn("日志格式升级后 reload 失败（重启 nginx 后生效）", "err", err)
+		}
+	} else if known {
+		slog.Warn("nginx 未运行，日志格式升级已写入（nginx 启动后生效），跳过 reload")
+	} else {
+		if err := r.run("-s", "reload"); err != nil {
+			slog.Warn("日志格式升级后 reload 失败（重启 nginx 后生效）", "err", err)
+		}
 	}
 	slog.Info("nginx 站点日志已升级为 hanyuxin 格式（记录 X-Forwarded-For 真实访客 IP）")
 	return nil
@@ -316,6 +325,10 @@ func nginxStatus(c *gin.Context) {
 func nginxReload(c *gin.Context) {
 	nginxLifecycleMu.Lock()
 	defer nginxLifecycleMu.Unlock()
+	if running, known := nginxcoord.IsRunning(); known && !running {
+		core.Err(c, 400, "nginx 未运行，无法重载（请先启动 nginx）")
+		return
+	}
 	if out, err := reloadNginx(); err != nil {
 		core.Err(c, 500, out+" "+err.Error())
 		return

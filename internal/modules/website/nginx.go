@@ -16,6 +16,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/archive"
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/nginxcoord"
 )
 
 // nginxAction 服务控制：start | stop | restart | reload。
@@ -32,6 +33,15 @@ func nginxAction(c *gin.Context) {
 	var out string
 	var code int
 	var err error
+	// reload 前置探测：nginx 明确未运行时报明确错误，而非必败的 nginx -s
+	// reload 的难懂输出（Debian 的 nginx -t 会顺手创建空 /run/nginx.pid，
+	// 随后 reload 报 invalid PID ""）；状态未知（容器等）→ 真实执行。
+	if req.Action == "reload" {
+		if running, known := nginxcoord.IsRunning(); known && !running {
+			core.Err(c, 400, "nginx 未运行，无法重载（请先启动 nginx）")
+			return
+		}
+	}
 	switch req.Action {
 	case "start":
 		out, code, err = execx.Run("website", 60*time.Second, "systemctl", "start", "nginx")
@@ -161,14 +171,20 @@ func nginxConfigSave(c *gin.Context) {
 		core.Err(c, 400, fmt.Sprintf("nginx -t 校验失败(exit %d)，已回滚: %s", code, strings.TrimSpace(out)))
 		return
 	}
+	// reload 前置探测：nginx 明确未运行时跳过（配置已保存，启动后生效），
+	// 避免必败的 nginx -s reload 报难懂的 invalid PID ""（Debian 的 nginx -t
+	// 会顺手创建空 /run/nginx.pid）；状态未知/运行中 → 真实执行 reload。
+	pending := false
 	if req.Reload {
-		if out, err := reloadNginx(); err != nil {
+		if running, known := nginxcoord.IsRunning(); known && !running {
+			pending = true
+		} else if out, err := reloadNginx(); err != nil {
 			core.Err(c, 400, out+" "+err.Error())
 			return
 		}
 	}
-	slog.Info("nginx 配置已保存", "file", req.File, "by", c.GetString("user"))
-	core.OK(c, gin.H{"ok": true})
+	slog.Info("nginx 配置已保存", "file", req.File, "by", c.GetString("user"), "pending_reload", pending)
+	core.OK(c, gin.H{"ok": true, "pending_reload": pending})
 }
 
 // isSafeConfName 配置文件名防穿越。

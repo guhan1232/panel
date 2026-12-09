@@ -300,7 +300,25 @@ func (m *Module) lockDomain(domain string) func() {
 // ② 引用该证书的站点若已接入恒枢云 CDN，自动把新证书推送绑定到边缘。
 func (m *Module) afterCertChain(certDir string) {
 	if _, err := nginxcoord.Reload(); err != nil {
-		slog.Warn("证书更新后 nginx reload 未成功（nginx 未运行属正常，启动后配置即生效）", "err", err)
+		running, known := nginxcoord.IsRunning()
+		// nginx 明确未运行：证书刚落盘，直接启动使其加载新配置（启动即读
+		// 磁盘配置，等效 reload）；start 失败才降级告警。此前把 reload 失败
+		// 一律当"未运行属正常"忽略——2026-12-09 现场让位后 nginx 停摆，
+		// 签发成功却无人恢复服务，停摆近一小时。
+		if known && !running {
+			_, code, serr := execx.RunShell("cert:afterchain", 30*time.Second, "systemctl start nginx")
+			if serr != nil || code != 0 {
+				slog.Warn("证书更新后 nginx 未运行且自动启动失败，站点/反代服务未恢复，需人工检查", "exit", code, "err", serr)
+			} else if r2, k2 := nginxcoord.IsRunning(); k2 && r2 {
+				slog.Info("证书更新后 nginx 未运行，已自动启动加载新配置")
+			} else {
+				slog.Warn("证书更新后已执行 systemctl start nginx，但服务未进入 active，需人工检查")
+			}
+		} else if known {
+			slog.Warn("证书更新后 nginx reload 未成功（nginx 运行中，旧配置继续服务，需人工检查）", "err", err)
+		} else {
+			slog.Warn("证书更新后 nginx reload 未成功（服务状态未知，启动后配置即生效）", "err", err)
+		}
 	}
 	fp := filepath.Join(certDir, "fullchain.pem")
 	var ids []uint
@@ -971,7 +989,19 @@ func yieldNginx80(tag string) func() {
 	}
 	slog.Info("ACME HTTP-01：临时停止 nginx 释放 80 端口")
 	return func() {
-		_, _, _ = execx.RunShell(tag, 30*time.Second, "systemctl start nginx")
+		// 此前 _,_,_ 吞错：start 失败（或面板进程在签发中途死亡致 defer 丢失）
+		// 后 nginx 停摆无人知晓，站点/反代持续不可用（2026-12-09 现场 nginx
+		// 停摆近一小时）。必须显式告警。
+		_, code, err := execx.RunShell(tag, 30*time.Second, "systemctl start nginx")
+		if err != nil || code != 0 {
+			slog.Warn("ACME HTTP-01 结束后恢复 nginx 失败，服务未启动，需人工检查", "exit", code, "err", err)
+			return
+		}
+		// start 返回 0 不代表服务真 active（空 pid 文件残留等发行版怪癖），复验。
+		if _, rcode, rerr := execx.RunShell(tag, 10*time.Second, "systemctl is-active --quiet nginx"); rerr != nil || rcode != 0 {
+			slog.Warn("ACME HTTP-01 结束后 systemctl start nginx 已执行但服务未进入 active，需人工检查")
+			return
+		}
 		slog.Info("ACME HTTP-01 完成，nginx 已恢复")
 	}
 }
