@@ -3,9 +3,8 @@ package selfcert
 
 import (
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -233,7 +232,8 @@ func issueWithUsage(caCertPEM, caKeyPEM []byte, cn string, ips []net.IP, dns []s
 	if err != nil {
 		return nil, nil, err
 	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	// 叶子私钥统一 RSA-4096（规避 P-256 潜在密码学安全风险）；CA 证书本身保持不变。
+	leafKey, err := rsa.GenerateKey(rand.Reader, 4096)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -266,18 +266,15 @@ func issueWithUsage(caCertPEM, caKeyPEM []byte, cn string, ips []net.IP, dns []s
 	}
 	leaf := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	chain := append(append([]byte{}, leaf...), caCertPEM...)
-	keyDER, err := x509.MarshalECPrivateKey(leafKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	return chain, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), nil
+	keyDER := x509.MarshalPKCS1PrivateKey(leafKey)
+	return chain, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyDER}), nil
 }
 
-// selfSignedFallback 纯 Go 生成 10 年期 ECDSA P-256 本地自签证书。
+// selfSignedFallback 纯 Go 生成 10 年期 RSA-4096 本地自签证书。
 // 仅作为内置 ML-DSA CA 签发不可用时的兜底（OpenSSL<3.5 或无 openssl 环境）：
 // 不经过任何内置 CA，保证面板/FRP 两条 CA 链不混用；环境支持后由迁移逻辑自动换成内置 CA 链。
 func selfSignedFallback(ips []net.IP, dns []string) (certPEM, keyPEM []byte, err error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := rsa.GenerateKey(rand.Reader, 4096)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -302,12 +299,9 @@ func selfSignedFallback(ips []net.IP, dns []string) (certPEM, keyPEM []byte, err
 	if err != nil {
 		return nil, nil, fmt.Errorf("本地自签失败: %w", err)
 	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		return nil, nil, err
-	}
+	keyDER := x509.MarshalPKCS1PrivateKey(key)
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), nil
+		pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyDER}), nil
 }
 
 // Inspect 读取证书 PEM 的主题与有效期（用于状态展示）。

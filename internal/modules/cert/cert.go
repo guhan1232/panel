@@ -1018,7 +1018,10 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	}
 	cfg := lego.NewConfig(u)
 	cfg.CADirURL = caDir
-	cfg.Certificate.KeyType = certcrypto.EC256
+	// 证书私钥统一 RSA-4096：规避 P-256 潜在密码学安全风险（Chrome 拟自 2027-03-15 起
+	// 不再信任 P-256 密钥的 CA 证书）。签发与自动续期共用本函数，一处即覆盖全部
+	// ACME 路径（SSL 证书页 / 建站 DNS-01 / 面板 HTTPS 托管 / IP 证书）。
+	cfg.Certificate.KeyType = certcrypto.RSA4096
 	// LE 的 IP 证书拒绝 CSR 的 CommonName 含 IP（badCSR: "CSR contains IP address in
 	// Common Name"，finalize 阶段才报、挑战已通过）——IP 证书置空 CN（IP 只进 SAN）；
 	// 域名证书保持 CN=主域 不变，不影响存量签发。

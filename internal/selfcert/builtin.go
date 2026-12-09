@@ -57,6 +57,8 @@ func BuiltinRootCert() ([]byte, error) {
 var opensslBin = "openssl"
 
 // IssueFromBuiltinCA 用内置 CA 签发叶子证书，证书链已拼好（叶子 + CA）。
+// 叶子私钥统一 RSA-4096（规避 P-256 潜在密码学安全风险）；内置 CA 证书本身不变，
+// 换 CA 算法等于重新生成 CA，将作废全部存量证书与信任链。
 //   - FRP（frp-classic-ca，ECDSA P-384）：纯 Go 签发，无 openssl 依赖，任何系统可用；
 //   - 面板（mianbanzjg，ML-DSA-65）：Go x509 尚不支持 ML-DSA，签发依赖系统 OpenSSL 3.5+。
 //     老系统签发失败时由调用方降级本地自签——不回退其它 CA，保证面板/FRP 两条 CA 链不混用。
@@ -146,7 +148,7 @@ func issuePanelViaOpenSSL(cn string, ips []net.IP, dns []string, usage x509.ExtK
 		}
 		return nil
 	}
-	if err := run("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "leaf.key"); err != nil {
+	if err := run("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:4096", "-out", "leaf.key"); err != nil {
 		return nil, nil, err
 	}
 	if err := run("req", "-new", "-key", "leaf.key", "-subj", "/CN="+cn, "-out", "leaf.csr"); err != nil {
