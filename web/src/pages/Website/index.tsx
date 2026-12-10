@@ -43,11 +43,13 @@ export default function WebsitePage() {
   const accessColumns: DataTableColumn<AccessRow>[] = [{ key: 'domain', header: '域名', cell: (row) => <span className="font-mono">{row.domain}</span> }, { key: 'dns', header: 'DNS', cell: (row) => row.dns }, { key: 'cdn', header: 'CDN', cell: (row) => row.cdn }, { key: 'status', header: '状态', width: 100, cell: (row) => <StatusPill label={row.ok ? '成功' : '失败'} tone={row.ok ? 'ok' : 'danger'} /> }, { key: 'msg', header: '说明', cell: (row) => <span className="text-muted">{row.msg}</span> }]
   const backupColumns: DataTableColumn<any>[] = [{ key: 'file', header: '备份文件', cell: (row) => <span className="font-mono text-xs">{row.file}</span> }, { key: 'size', header: '大小', width: 100, align: 'end', cell: (row) => fmtBytes(row.size) }, { key: 'time', header: '时间', width: 180, cell: (row) => row.time }, { key: 'actions', header: '操作', width: 220, align: 'end', cell: (row) => <div className="flex justify-end gap-1"><Button type="text" size="sm" onClick={() => model.downloadSiteBackup(row)}>下载</Button><Button type="text" size="sm" onClick={() => void model.restoreSiteBackup(row)}>恢复</Button><Button type="danger-ghost" size="sm" onClick={() => void model.deleteSiteBackup(row)}>删除</Button></div> }]
   const ipColumns: DataTableColumn<any>[] = [{ key: 'ip', header: 'IP', cell: (row) => <span className="font-mono">{row.ip}</span> }, { key: 'hits', header: '请求', width: 100, align: 'end', cell: (row) => row.hits }, { key: 'bytes', header: '流量', width: 120, align: 'end', cell: (row) => fmtBytes(row.bytes) }, { key: 'location', header: '归属地', cell: (row) => [row.ip_location?.country, row.ip_location?.province, row.ip_location?.city, row.ip_location?.district].filter(Boolean).join(' ') || '-' }]
-  // Nginx 配置文件列表：文件主行 + 目录副行（与站点列双行风格一致），附大小/修改时间/来源标记
+  // Nginx 配置文件列表：横向单行多列平铺（文件/目录/大小/时间/来源/操作），
+  // 文件列不设 width 弹性吸收剩余空间，表格始终铺满容器不留右侧空白
   const confColumns: DataTableColumn<any>[] = [
-    { key: 'file', header: '文件', cell: (row) => <div className="flex flex-col gap-1"><span className="font-mono">{row.file}</span><span className="font-mono text-xs text-muted">{row.dir}</span></div> },
+    { key: 'file', header: '文件', cell: (row) => <span className="block truncate font-mono" title={row.file}>{row.file}</span> },
+    { key: 'dir', header: '目录', width: 190, cell: (row) => <span className="block truncate font-mono text-xs text-muted" title={row.dir}>{row.dir}</span> },
     { key: 'size', header: '大小', width: 90, align: 'end', cell: (row) => fmtBytes(row.size) },
-    { key: 'time', header: '修改时间', width: 170, cell: (row) => row.time || '-' },
+    { key: 'time', header: '修改时间', width: 160, cell: (row) => row.time || '-' },
     { key: 'source', header: '来源', width: 100, cell: (row) => row.managed ? <StatusPill label="面板生成" tone="info" /> : <span className="text-xs text-muted">自定义</span> },
     { key: 'actions', header: '操作', width: 80, align: 'end', cell: (row) => <Button size="sm" type="text" onClick={() => void model.editConf(row)}>编辑</Button> }
   ]
