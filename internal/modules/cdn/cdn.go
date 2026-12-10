@@ -299,10 +299,33 @@ func (m *Module) configure(c *gin.Context) {
 	}
 	for _, d := range domains {
 		item := configItem{Domain: d}
-		// 幂等：已有绑定直接跳过（重跑只补建新域名/修 DNS）
+		// 幂等：已有绑定重跑只补建新域名/修 DNS；用户改选套餐/购买记录时换绑
+		// （上游文档：修改接口支持 package_id+sold_package_id 双字段改绑，无需删站重建
+		// ——2026-12-10 用户 #28 建成后想换 #43 的场景）。
 		var exist CdnSite
 		if err := m.db.Where("site_id = ? AND domain = ?", siteID, d).First(&exist).Error; err == nil && exist.CdnSiteID > 0 {
 			item.Action, item.CdnSiteID, item.Cname = "exists", exist.CdnSiteID, exist.Cname
+			if needsRebound(exist, req.PackageID, req.SoldPackageID) {
+				updates := map[string]any{"package_id": req.PackageID}
+				if req.SoldPackageID > 0 {
+					updates["sold_package_id"] = req.SoldPackageID
+				}
+				if _, uerr := cl.UpdateSite(exist.CdnSiteID, updates); uerr != nil {
+					item.Warnings = append(item.Warnings, "换绑套餐失败（站点保留原绑定）: "+uerr.Error())
+				} else if detail, derr := cl.SiteDetail(exist.CdnSiteID); derr != nil {
+					// 详情读不到：按所选值落本地，下次应用时再次核对
+					m.db.Model(&exist).Updates(map[string]any{"package_id": req.PackageID, "sold_package_id": req.SoldPackageID})
+					item.Warnings = append(item.Warnings, "已提交换绑（上游核验失败，下次应用时自动重核）")
+				} else {
+					bound := toInt64(detail["sold_package_id"])
+					if bound > 0 && req.SoldPackageID > 0 && bound != req.SoldPackageID {
+						item.Warnings = append(item.Warnings, fmt.Sprintf("上游实际绑定购买记录 #%d 与所选 #%d 不一致，请到恒枢云控制台核对", bound, req.SoldPackageID))
+					} else {
+						item.Warnings = append(item.Warnings, fmt.Sprintf("已换绑到购买记录 #%d（套餐 #%d，CNAME 不变）", bound, req.PackageID))
+						m.db.Model(&exist).Updates(map[string]any{"package_id": req.PackageID, "sold_package_id": bound})
+					}
+				}
+			}
 			items = append(items, item)
 			pairs = append(pairs, dnsm.CnamePair{Domain: d, Cname: exist.Cname})
 			continue
@@ -370,8 +393,18 @@ func (m *Module) configure(c *gin.Context) {
 	core.OK(c, gin.H{"items": items, "dns": dnsItems})
 }
 
+// needsRebound 判断已有 CDN 绑定是否需要按本次所选换绑（套餐/购买记录任一变化）。
+// 未选套餐（packageID<=0）时保持原绑定不动。
+func needsRebound(exist CdnSite, packageID, soldPackageID int64) bool {
+	if packageID <= 0 {
+		return false
+	}
+	return exist.PackageID != packageID || (soldPackageID > 0 && exist.SoldPackageID != soldPackageID)
+}
+
 // cdnDomains 站点绑定域名里可加速的部分：跳过泛域名/纯 IP/非法形态。
 func cdnDomains(raw string) []string {
+
 	fields := strings.FieldsFunc(raw, func(r rune) bool { return r == ' ' || r == ',' || r == ';' || r == '\n' })
 	var out []string
 	seen := map[string]bool{}
