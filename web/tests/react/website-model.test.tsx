@@ -113,4 +113,52 @@ describe('Website M20', () => {
     expect(result.current.arCert?.text).toContain('issuance failed')
     expect(result.current.saving).toBe(false)
   })
+
+  // 日志弹窗：viewLog 记录站点上下文；downloadLog 按 id+type 打开导出接口；
+  // refreshLog 用当前上下文重新拉取（不重置站点/类型）。
+  it('views, refreshes and downloads site logs with recorded context', async () => {
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    try {
+      apiMock.get.mockImplementation(async (url: string) => url === '/cdn/status'
+        ? { valid: true, configured: true }
+        : url === '/sites' ? [{ site: site(1, 'alpha'), conf_exists: true }]
+        : url === '/sites/5/log' ? { content: 'log line' } : [])
+      const { result } = await mounted()
+      act(() => result.current.viewLog(site(5, 'kfs'), 'access'))
+      expect(result.current.logDlg).toBe(true)
+      expect(result.current.logSite).toBe('kfs')
+      expect(result.current.logType).toBe('access')
+      // waitFor 状态落地而非「API 已调用」——后者在响应 resolve 前即通过，存在竞态
+      await waitFor(() => expect(result.current.logContent).toBe('log line'))
+      expect(apiMock.get).toHaveBeenLastCalledWith('/sites/5/log', { params: { type: 'access', lines: 300 } })
+      expect(result.current.logLoading).toBe(false)
+      act(() => result.current.downloadLog())
+      expect(open).toHaveBeenCalledWith('/api/sites/5/log/download?type=access')
+      // 切错误日志：下载 URL 的 type 同步变化
+      act(() => result.current.viewLog(site(5, 'kfs'), 'error'))
+      await waitFor(() => expect(result.current.logContent).toBe('log line'))
+      expect(apiMock.get).toHaveBeenLastCalledWith('/sites/5/log', { params: { type: 'error', lines: 300 } })
+      act(() => result.current.downloadLog())
+      expect(open).toHaveBeenLastCalledWith('/api/sites/5/log/download?type=error')
+      // 刷新：按当前上下文（站点 5 / error）重拉——先证明确有新调用（参数与上次
+      // viewLog 完全相同，lastCalledWith 无法区分），再等状态落地
+      const callsBeforeRefresh = apiMock.get.mock.calls.length
+      act(() => result.current.refreshLog())
+      await waitFor(() => expect(apiMock.get.mock.calls.length).toBeGreaterThan(callsBeforeRefresh))
+      await waitFor(() => expect(result.current.logContent).toBe('log line'))
+      expect(apiMock.get).toHaveBeenLastCalledWith('/sites/5/log', { params: { type: 'error', lines: 300 } })
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  // 下载在尚未成功加载日志（logSiteId=0）时不触发无效请求
+  it('does not open download without a loaded site', async () => {
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    try {
+      const { result } = await mounted()
+      act(() => result.current.downloadLog())
+      expect(open).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
 })

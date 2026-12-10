@@ -85,11 +85,14 @@ export function useWebsiteModel() {
   const editorSequence = useRef(0)
   const [logDlg, setLogDlg] = useState(false)
   const [logSite, setLogSite] = useState('')
+  const [logSiteId, setLogSiteId] = useState(0)
   const [logType, setLogType] = useState('access')
   const [logContent, setLogContent] = useState('')
+  const [logLoading, setLogLoading] = useState(false)
   const logSequence = useRef(0)
   const [confDlg, setConfDlg] = useState(false)
   const [confList, setConfList] = useState<any[]>([])
+  const [confLoading, setConfLoading] = useState(false)
   const [confEditDlg, setConfEditDlg] = useState(false)
   const [confEditFile, setConfEditFile] = useState<any>({})
   const [confContent, setConfContent] = useState('')
@@ -276,11 +279,22 @@ export function useWebsiteModel() {
     if (warnings.length) toast.warning(warnings.join('；'))
     void load(); void loadCdnMap()
   }
-  const viewLog = async (site: Site, type: string) => {
+  const fetchLog = async (siteId: number, type: string) => {
     const sequence = ++logSequence.current
-    setLogSite(site.name); setLogType(type); setLogContent('加载中…'); setLogDlg(true)
-    try { const result = await api.get(`/sites/${site.id}/log`, { params: { type, lines: 300 } }) as { content: string }; if (sequence === logSequence.current) setLogContent(result.content) } catch { if (sequence === logSequence.current) setLogDlg(false) }
+    setLogLoading(true)
+    try {
+      const result = await api.get(`/sites/${siteId}/log`, { params: { type, lines: 300 } }) as { content: string }
+      if (sequence === logSequence.current) setLogContent(result.content)
+    } catch { if (sequence === logSequence.current) setLogDlg(false) } finally { if (sequence === logSequence.current) setLogLoading(false) }
   }
+  const viewLog = (site: Site, type: string) => {
+    setLogSiteId(site.id); setLogSite(site.name); setLogType(type); setLogContent('加载中…'); setLogDlg(true)
+    void fetchLog(site.id, type)
+  }
+  // 弹窗内刷新：按当前记录的站点/类型重新拉取（弹窗开着点击，不重置状态）
+  const refreshLog = () => { setLogContent('加载中…'); void fetchLog(logSiteId, logType) }
+  // 日志导出下载：走后端流式接口（window.open 触发浏览器下载，会话 Cookie 自动携带）
+  const downloadLog = () => { if (logSiteId) window.open(`/api/sites/${logSiteId}/log/download?type=${logType}`) }
   const openRoot = (site: Site) => void page.navigate('/files?path=' + encodeURIComponent(String(site.root || '')))
   const nginxDo = async (action: string) => {
     if (action === 'stop') { try { await confirmBox({ title: '停止确认', content: '停止 Nginx 后所有网站将无法访问，继续？', okText: '停止', cancelText: '取消', danger: true }) } catch { return } }
@@ -293,7 +307,7 @@ export function useWebsiteModel() {
     setImporting(true)
     try { const result = await api.post('/sites/import', {}, { timeout: 120000 }) as { imported?: number; exists?: number }; toast.success(`导入 ${result?.imported ?? 0} 个站点，已存在 ${result?.exists ?? 0} 个`); void load() } finally { setImporting(false) }
   }
-  const loadConfigs = async () => { try { setConfList(await api.get('/sites/nginx/configs') as any[]) } catch { setConfList([]) } }
+  const loadConfigs = async () => { setConfLoading(true); try { setConfList(await api.get('/sites/nginx/configs') as any[]) } catch { setConfList([]) } finally { setConfLoading(false) } }
   const openConfigs = () => { setConfDlg(true); void loadConfigs() }
   const editConf = async (row: any) => {
     const sequence = ++confSequence.current
@@ -366,8 +380,8 @@ export function useWebsiteModel() {
 
   return {
     auth, nginx, sites, filteredSites, seg, setSeg, subFilter, setSubFilter, catCounts, cdnTotal, certs, dnsAccounts, dnsProviders, phpOptions, cdnStatus, cdnMap, cdnCfg, setCDNCfg, cdnPackages, certEmail, setCertEmail,
-    loading, load, dlg, setDlg, saving, form, updateForm, updateExtra, openCreate, openEdit, save, toggle, del, viewLog, logDlg, setLogDlg, logSite, logType, logContent, openRoot,
-    acting, installing, importing, nginxDo, installNginx, importScan, confDlg, setConfDlg, confList, confEditDlg, setConfEditDlg, confEditFile, confContent, setConfContent, confSaving, openConfigs, editConf, saveConf,
+    loading, load, dlg, setDlg, saving, form, updateForm, updateExtra, openCreate, openEdit, save, toggle, del, viewLog, refreshLog, downloadLog, logDlg, setLogDlg, logSite, logType, logContent, logLoading, openRoot,
+    acting, installing, importing, nginxDo, installNginx, importScan, confDlg, setConfDlg, confList, confLoading, confEditDlg, setConfEditDlg, confEditFile, confContent, setConfContent, confSaving, openConfigs, editConf, saveConf,
     arDlg, setArDlg, arRows, arCert, cdnDlg, setCdnDlg, cdnSite, cdnBindings, cdnSyncAccount, setCdnSyncAccount, cdnApplying, cdnRefreshing, openCdn, applyCdnCfg, syncCname, refreshCdnCache, destroyCdn, goCdnSetting,
     bakDlg, setBakDlg, bakSite, siteBackups, bakLoading, bakCreating, uploadBakFile, setUploadBakFile, openSiteBackup, createSiteBackup, downloadSiteBackup, restoreSiteBackup, deleteSiteBackup, uploadRestore,
     trafficDlg, setTrafficDlg, trafficSite, trafficDays, setTrafficDays, trafficSummary, trafficIPs, trafficTotal, trafficPage, setTrafficPage, trafficSort, setTrafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,

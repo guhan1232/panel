@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { Code2, LayoutTemplate, Plus, RefreshCw, Search } from 'lucide-react'
+import { Code2, Download, LayoutTemplate, Plus, RefreshCw, Search } from 'lucide-react'
 import { Switch } from '@heroui/react/switch'
 import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, FormField, Input, PageHeader, Panel, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
 import { EChart } from '../../components/kit/EChart'
@@ -43,6 +43,14 @@ export default function WebsitePage() {
   const accessColumns: DataTableColumn<AccessRow>[] = [{ key: 'domain', header: '域名', cell: (row) => <span className="font-mono">{row.domain}</span> }, { key: 'dns', header: 'DNS', cell: (row) => row.dns }, { key: 'cdn', header: 'CDN', cell: (row) => row.cdn }, { key: 'status', header: '状态', width: 100, cell: (row) => <StatusPill label={row.ok ? '成功' : '失败'} tone={row.ok ? 'ok' : 'danger'} /> }, { key: 'msg', header: '说明', cell: (row) => <span className="text-muted">{row.msg}</span> }]
   const backupColumns: DataTableColumn<any>[] = [{ key: 'file', header: '备份文件', cell: (row) => <span className="font-mono text-xs">{row.file}</span> }, { key: 'size', header: '大小', width: 100, align: 'end', cell: (row) => fmtBytes(row.size) }, { key: 'time', header: '时间', width: 180, cell: (row) => row.time }, { key: 'actions', header: '操作', width: 220, align: 'end', cell: (row) => <div className="flex justify-end gap-1"><Button type="text" size="sm" onClick={() => model.downloadSiteBackup(row)}>下载</Button><Button type="text" size="sm" onClick={() => void model.restoreSiteBackup(row)}>恢复</Button><Button type="danger-ghost" size="sm" onClick={() => void model.deleteSiteBackup(row)}>删除</Button></div> }]
   const ipColumns: DataTableColumn<any>[] = [{ key: 'ip', header: 'IP', cell: (row) => <span className="font-mono">{row.ip}</span> }, { key: 'hits', header: '请求', width: 100, align: 'end', cell: (row) => row.hits }, { key: 'bytes', header: '流量', width: 120, align: 'end', cell: (row) => fmtBytes(row.bytes) }, { key: 'location', header: '归属地', cell: (row) => [row.ip_location?.country, row.ip_location?.province, row.ip_location?.city, row.ip_location?.district].filter(Boolean).join(' ') || '-' }]
+  // Nginx 配置文件列表：文件主行 + 目录副行（与站点列双行风格一致），附大小/修改时间/来源标记
+  const confColumns: DataTableColumn<any>[] = [
+    { key: 'file', header: '文件', cell: (row) => <div className="flex flex-col gap-1"><span className="font-mono">{row.file}</span><span className="font-mono text-xs text-muted">{row.dir}</span></div> },
+    { key: 'size', header: '大小', width: 90, align: 'end', cell: (row) => fmtBytes(row.size) },
+    { key: 'time', header: '修改时间', width: 170, cell: (row) => row.time || '-' },
+    { key: 'source', header: '来源', width: 100, cell: (row) => row.managed ? <StatusPill label="面板生成" tone="info" /> : <span className="text-xs text-muted">自定义</span> },
+    { key: 'actions', header: '操作', width: 80, align: 'end', cell: (row) => <Button size="sm" type="text" onClick={() => void model.editConf(row)}>编辑</Button> }
+  ]
   const updateCDN = <K extends keyof typeof model.cdnCfg>(key: K, value: typeof model.cdnCfg[K]) => model.setCDNCfg((current) => ({ ...current, [key]: value }))
 
   return (
@@ -75,7 +83,16 @@ export default function WebsitePage() {
         </Panel>
       </Drawer>
 
-      <Dialog open={model.logDlg} title={`${model.logSite} · ${model.logType === 'access' ? '访问日志' : '错误日志'}`} width={900} showFooter={false} onOpenChange={model.setLogDlg}><CodeBlock code={model.logContent} /></Dialog>
+      <Dialog open={model.logDlg} title={`${model.logSite} · ${model.logType === 'access' ? '访问日志' : '错误日志'}`} width={900} showFooter={false} onOpenChange={model.setLogDlg}>
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <span className="truncate font-mono text-xs text-muted" title={`/var/log/nginx/hanyuxin_${model.logSite}.${model.logType}.log`}>hanyuxin_{model.logSite}.{model.logType}.log</span>
+          <div className="ml-auto flex gap-2">
+            <Button size="sm" icon={RefreshCw} loading={model.logLoading} onClick={model.refreshLog}>刷新</Button>
+            <Button size="sm" icon={Download} onClick={model.downloadLog}>下载日志</Button>
+          </div>
+        </div>
+        <CodeBlock code={model.logContent} className="max-h-[60vh]" />
+      </Dialog>
       <Dialog open={model.tplDlg} title="默认页面模板" width={900} okText="保存" confirmLoading={model.tplSaving} onOpenChange={model.setTplDlg} onOk={() => void model.savePlaceholderTpl()}>
         <Alert tone="info" title="仅对之后新建的静态 / PHP 站点生效">自定义模板将在创建站点时写入 index.html 与 404.html；目标已存在同名文件时绝不覆盖。留空使用内置默认模板（404 内置默认已接入腾讯公益 404）。</Alert>
         <div className="mt-3 flex flex-col gap-3">
@@ -84,8 +101,15 @@ export default function WebsitePage() {
           <div><Button size="sm" type="danger-ghost" onClick={model.resetPlaceholderTpl}>清空并恢复内置默认</Button></div>
         </div>
       </Dialog>
-      <Dialog open={model.confDlg} title="Nginx 配置文件" width={820} showFooter={false} onOpenChange={model.setConfDlg}><DataTable columns={[{ key: 'file', header: '文件', cell: (row) => <span className="font-mono">{row.file}</span> }, { key: 'dir', header: '目录', cell: (row) => <span className="font-mono text-xs text-muted">{row.dir}</span> }, { key: 'actions', header: '操作', align: 'end', cell: (row) => <Button size="sm" type="text" onClick={() => void model.editConf(row)}>编辑</Button> }]} rows={model.confList} rowKey={(row) => `${row.dir}/${row.file}`} emptyTitle="没有配置文件" ariaLabel="Nginx 配置" /></Dialog>
-      <Dialog open={model.confEditDlg} title={`编辑 ${model.confEditFile.file || ''}`} width={900} okText="保存并重载" confirmLoading={model.confSaving} onOpenChange={model.setConfEditDlg} onOk={() => void model.saveConf()}><TextAreaField value={model.confContent} onChange={model.setConfContent} rows={24} className="font-mono text-xs" /></Dialog>
+      <Dialog open={model.confDlg} title="Nginx 配置文件" width={820} showFooter={false} onOpenChange={model.setConfDlg}><DataTable columns={confColumns} rows={model.confList} rowKey={(row) => `${row.dir}/${row.file}`} loading={model.confLoading} emptyTitle="没有配置文件" ariaLabel="Nginx 配置" /></Dialog>
+      <Dialog open={model.confEditDlg} title={`编辑 ${model.confEditFile.file || ''}`} width={900} okText="保存并重载" confirmLoading={model.confSaving} onOpenChange={model.setConfEditDlg} onOk={() => void model.saveConf()}>
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          {model.confEditFile.dir ? <span className="truncate font-mono text-xs text-muted" title={`${model.confEditFile.dir}/${model.confEditFile.file}`}>{model.confEditFile.dir}/{model.confEditFile.file}</span> : null}
+          {model.confEditFile.managed ? <StatusPill label="面板生成" tone="info" /> : null}
+          <span className="ml-auto text-xs text-muted">保存时自动 nginx -t 校验，失败自动回滚</span>
+        </div>
+        <TextAreaField value={model.confContent} onChange={model.setConfContent} className="h-[60vh] min-h-[420px] resize-y font-mono text-xs" />
+      </Dialog>
       <Dialog open={model.arDlg} title="域名接入结果" width={900} showFooter={false} onOpenChange={model.setArDlg}>{model.arCert ? <Alert tone={model.arCert.ok ? 'ok' : 'danger'} title={model.arCert.ok ? '证书处理完成' : '证书处理未完成'}>{model.arCert.text}</Alert> : null}<DataTable columns={accessColumns} rows={model.arRows} rowKey={(row) => row.domain} emptyTitle="没有接入明细" ariaLabel="域名接入结果" /></Dialog>
 
       <Drawer open={model.cdnDlg} title={`CDN 管理 · ${model.cdnSite?.name || ''}`} width={820} onOpenChange={model.setCdnDlg}>

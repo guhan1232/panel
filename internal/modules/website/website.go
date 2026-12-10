@@ -85,6 +85,8 @@ func (m *Module) Register(api gin.IRouter) {
 	g.DELETE("/:id", m.remove)
 	g.POST("/:id/toggle", m.toggle)
 	g.GET("/:id/log", m.siteLog)
+	// 站点日志导出下载（全量文件流式传输，日志大不占内存）
+	g.GET("/:id/log/download", m.siteLogDownload)
 	g.GET("/panel-proxy", m.panelProxySite)
 	g.POST("/:id/backup", m.siteBackup)
 	g.GET("/backups", m.siteBackupList)
@@ -593,6 +595,15 @@ func (m *Module) panelProxyToggle(c *gin.Context) {
 	core.OK(c, gin.H{"enabled": s.Enabled})
 }
 
+// nginxLogDir Nginx 站点日志目录（测试注入临时目录；包级变量仅测试改写，运行期只读）。
+var nginxLogDir = "/var/log/nginx"
+
+// siteLogFilePath 站点日志文件路径（hanyuxin_<name>.<access|error>.log）。
+// 站点名经 validate 的 nameRe 白名单校验（小写字母/数字/点/短横线），无路径穿越风险。
+func siteLogFilePath(name, kind string) string {
+	return filepath.Join(nginxLogDir, fmt.Sprintf("hanyuxin_%s.%s.log", name, kind))
+}
+
 func (m *Module) siteLog(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	var s Site
@@ -608,13 +619,36 @@ func (m *Module) siteLog(c *gin.Context) {
 	if kind != "access" && kind != "error" {
 		kind = "access"
 	}
-	path := fmt.Sprintf("/var/log/nginx/hanyuxin_%s.%s.log", s.Name, kind)
+	path := siteLogFilePath(s.Name, kind)
 	out, err := tailFile(path, n)
 	if err != nil {
 		core.Err(c, 404, "日志文件不存在或不可读: "+path)
 		return
 	}
 	core.OK(c, gin.H{"path": path, "content": out})
+}
+
+// siteLogDownload 站点日志导出下载（GET /sites/:id/log/download?type=access|error）。
+// FileAttachment 流式传输整个日志文件，日志再大也不占内存；文件名与实际日志文件一致。
+func (m *Module) siteLogDownload(c *gin.Context) {
+	id, _ := strconv.Atoi(c.Param("id"))
+	var s Site
+	if err := m.db.First(&s, id).Error; err != nil {
+		core.Err(c, 404, "站点不存在")
+		return
+	}
+	kind := c.DefaultQuery("type", "access")
+	if kind != "access" && kind != "error" {
+		kind = "access" // 与 siteLog 同口径：非法类型回退访问日志
+	}
+	name := fmt.Sprintf("hanyuxin_%s.%s.log", s.Name, kind)
+	path := siteLogFilePath(s.Name, kind)
+	if _, err := os.Stat(path); err != nil {
+		core.Err(c, 404, "日志文件不存在或不可读: "+path)
+		return
+	}
+	slog.Info("站点日志导出", "site", s.Name, "kind", kind, "by", c.GetString("user"))
+	c.FileAttachment(path, name)
 }
 
 // writePlaceholder 写入占位符文件；目标已存在（用户内容或上次占位）一律跳过，绝不覆盖。
