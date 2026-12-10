@@ -1,0 +1,1 @@
+import{t as e}from"./create-store-BPyHBwdz.js";import{n as t,t as n}from"./safe-storage-4XtVAZ1H.js";function r(){return n(`wm_theme`)===`dark`}var i=e(()=>({dark:r()}));function a(){let{dark:e}=i.get();typeof document<`u`&&document.documentElement.classList.toggle(`dark`,e),t(`wm_theme`,e?`dark`:`light`)}function o(){i.set(e=>({dark:!e.dark})),a()}export{i as n,o as r,a as t};

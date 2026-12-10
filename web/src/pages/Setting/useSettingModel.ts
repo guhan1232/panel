@@ -1316,7 +1316,8 @@ export function useSettingModel() {
   const pkgLabel = (p: any) => {
     const remain = p.traffic_remain_gb == null ? '' : Number(p.traffic_remain_gb) < 0 ? '流量不限' : `剩 ${p.traffic_remain_gb}GB`
     const exp = p.expires_at ? `，至 ${String(p.expires_at).slice(0, 10)}` : ''
-    return `${p.package_name || p.id}（${remain}${exp}）`
+    // 同名套餐可能有多份购买记录（如购买+分配各一份），带 #记录id 与上游控制台对照
+    return `${p.package_name || p.id}（${remain}${exp}${p.id ? `，#${p.id}` : ''}）`
   }
 
   const updateCdnKeyForm = (patch: Record<string, any>) => setCdnKeyForm((current: any) => ({ ...current, ...patch }))

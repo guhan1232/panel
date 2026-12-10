@@ -11,6 +11,21 @@ import { useWebsiteModel, type Site } from '../../src/pages/Website/useWebsiteMo
 const site = (id: number, name: string): Site => ({ id, name, type: 'static', domains: `${name}.test`, root: `/www/${name}`, locations: '[]', access_mode: 'none' })
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done }); return { promise, resolve } }
 
+// 2026-12-10 实测 GET /api/me/packages 原始结构（精简）：两份三网BGP购买记录的
+// package_id 同为 5（一份购买 #28、一份分配 #43），另有已下架产品的国内/亚太记录
+// 与过期、缺 package_id 的异常样本。
+const packages = [
+  { id: 19, package_id: 1, package_name: '国内套餐', traffic_remain_gb: -1, expires_at: '2027-07-13T15:00:28.024Z' },
+  { id: 24, package_id: 3, package_name: '亚太套餐', traffic_remain_gb: -1, expires_at: '2027-07-29T11:09:50.881Z' },
+  { id: 28, package_id: 5, package_name: '三网BGP套餐', traffic_remain_gb: 10000, expires_at: '2027-09-04T13:59:54.411Z' },
+  { id: 43, package_id: 5, package_name: '三网BGP套餐', traffic_remain_gb: 10000, expires_at: '2036-12-03T18:30:57.948Z' },
+  { id: 77, package_id: 9, package_name: '已过期套餐', traffic_remain_gb: 5, expires_at: '2026-01-01T00:00:00.000Z' },
+  { id: 88, package_id: null, package_name: '缺产品ID', traffic_remain_gb: 5, expires_at: '2027-01-01T00:00:00.000Z' }
+]
+const withPackages = (mock = apiMock.get) => mock.mockImplementation(async (url: string) => url === '/cdn/status'
+  ? { valid: true, configured: true, packages }
+  : url === '/sites' ? [{ site: site(1, 'alpha'), conf_exists: true }] : [])
+
 beforeEach(() => {
   // WEB-15：证书回绑前会重取 /sites 当前配置——mock 提供站点 1（值与编辑快照一致）
   apiMock.get.mockReset().mockImplementation(async (url: string) => url === '/cdn/status'
@@ -160,5 +175,34 @@ describe('Website M20', () => {
       act(() => result.current.downloadLog())
       expect(open).not.toHaveBeenCalled()
     } finally { vi.unstubAllGlobals() }
+  })
+
+  // 2026-12-10 报障回归：同一套餐多份购买记录不再按 package_id 合并吞并——旧逻辑
+  // 把两份三网BGP（package_id 同为 5）合并成一项，用户误以为上游只有一份套餐。
+  it('keeps every purchased package record instead of merging by package_id', async () => {
+    withPackages()
+    const { result } = await mounted()
+    await waitFor(() => expect(result.current.cdnPackages).toHaveLength(4))
+    // 两份三网BGP（package_id 同为 5）都保留；label 带 #记录id 供与上游控制台对照
+    const bgp = result.current.cdnPackages.filter((item: any) => item.package_id === 5)
+    expect(bgp.map((item: any) => item.id)).toEqual([28, 43])
+    expect(result.current.pkgLabel(bgp[0])).toBe('三网BGP套餐（剩 10000GB，至 2027-09-04，#28）')
+    // 下拉 value 用记录唯一 id（两份 package_id 相同不能重复）；过期 / 缺 package_id 剔除
+    expect(result.current.pkgOptionValue(bgp[1])).toBe('43')
+    expect(result.current.cdnPackages.some((item: any) => item.id === 77)).toBe(false)
+    expect(result.current.cdnPackages.some((item: any) => item.id === 88)).toBe(false)
+  })
+
+  // 选中记录反查产品 package_id 提交（上游创建站点接口只认产品 id），并按产品 id 回显选中
+  it('maps the selected record to the product package_id and echoes it back', async () => {
+    withPackages()
+    const { result } = await mounted()
+    await waitFor(() => expect(result.current.cdnPackages).toHaveLength(4))
+    act(() => result.current.setCDNPackage('43'))
+    expect(result.current.cdnCfg.package_id).toBe(5)
+    expect(result.current.cdnPackageValue).toBe('28') // package_id=5 命中第一条记录 #28
+    act(() => result.current.setCDNPackage(''))
+    expect(result.current.cdnCfg.package_id).toBeNull()
+    expect(result.current.cdnPackageValue).toBe('')
   })
 })

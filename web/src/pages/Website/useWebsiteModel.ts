@@ -137,14 +137,20 @@ export function useWebsiteModel() {
     const a = left.version.split('.').map(Number); const b = right.version.split('.').map(Number)
     return (b[0] || 0) - (a[0] || 0) || (b[1] || 0) - (a[1] || 0)
   })
-  // WEB-12：从 Map.values 构造稳定套餐对象数组——此前 Array.from(Map) 得到键值元组
-  // 迭代器，按套餐对象取 package_id 取不到、两次消费结果不一致。
-  const cdnPackages: any[] = Array.from((cdnStatus.packages || []).reduce((map: Map<number, any>, item: any) => {
-    if (!item?.package_id || (item.expires_at && new Date(item.expires_at) <= new Date())) return map
-    const previous = map.get(item.package_id)
-    if (!previous || String(item.expires_at || '') > String(previous.expires_at || '')) map.set(item.package_id, item)
-    return map
-  }, new Map<number, any>()).values())
+  // 每份购买记录一项，不做 package_id 合并：同一套餐存在多份购买记录时上游要求
+  // 明确选择其中一份（2026-12-10 报障实测：POST /api/sites 传产品 package_id 报
+  // 「该套餐有多份购买记录」，传记录 id 报「套餐已不存在」，不传自动选取也卡死）；
+  // 按到期合并展示会让用户误以为上游只有一份套餐。过滤已过期的记录。
+  const cdnPackages: any[] = (cdnStatus.packages || []).filter((item: any) => item?.package_id && !(item.expires_at && new Date(item.expires_at) <= new Date()))
+  // 下拉 value 用记录唯一 id（SelectField 的 key/id 不允许重复，两份三网BGP 的
+  // package_id 相同会冲突）；选中后反查产品 package_id 写回 cdnCfg（上游创建
+  // 站点接口只认产品 package_id，记录 id 一律「套餐已不存在」）。
+  const pkgOptionValue = (item: any) => String(item.id ?? item.package_id)
+  const cdnPackageValue = cdnCfg.package_id == null ? '' : pkgOptionValue(cdnPackages.find((item: any) => item.package_id === cdnCfg.package_id) || { package_id: cdnCfg.package_id })
+  const setCDNPackage = (recordValue: string) => {
+    const record = cdnPackages.find((item: any) => pkgOptionValue(item) === recordValue)
+    setCDNCfg((current: CDNConfig) => ({ ...current, package_id: record ? Number(record.package_id) : recordValue ? Number(recordValue) : null }))
+  }
 
   const loadCdnMap = async () => {
     try { const list = await api.get('/cdn/bindings') as any[]; const map: Record<number, any[]> = {}; for (const binding of list || []) (map[binding.site_id] = map[binding.site_id] || []).push(binding); setCDNMap(map) } catch { setCDNMap({}) }
@@ -387,7 +393,8 @@ export function useWebsiteModel() {
     trafficDlg, setTrafficDlg, trafficSite, trafficDays, setTrafficDays, trafficSummary, trafficIPs, trafficTotal, trafficPage, setTrafficPage, trafficSort, setTrafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,
     tplDlg, setTplDlg, tplIndexHTML, setTplIndexHTML, tpl404HTML, setTpl404HTML, tplSaving, openPlaceholderTpl, savePlaceholderTpl, resetPlaceholderTpl,
     dnsProviderName: (id: string) => dnsProviders.find((provider) => provider.id === id)?.name || id,
-    pkgLabel: (item: any) => `${item.package_name}（${item.traffic_remain_gb == null ? '' : Number(item.traffic_remain_gb) < 0 ? '流量不限' : `剩 ${item.traffic_remain_gb}GB`}${item.expires_at ? `，至 ${String(item.expires_at).slice(0, 10)}` : ''}）`,
+    pkgLabel: (item: any) => `${item.package_name}（${item.traffic_remain_gb == null ? '' : Number(item.traffic_remain_gb) < 0 ? '流量不限' : `剩 ${item.traffic_remain_gb}GB`}${item.expires_at ? `，至 ${String(item.expires_at).slice(0, 10)}` : ''}${item.id ? `，#${item.id}` : ''}）`,
+    pkgOptionValue, cdnPackageValue, setCDNPackage,
     nginxLabel: !nginx.installed ? 'Nginx 未安装' : nginx.running ? 'Nginx 运行中' : 'Nginx 已停止',
     nginxTone: !nginx.installed ? 'danger' as const : nginx.running ? 'ok' as const : 'warn' as const
   }
