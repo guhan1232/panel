@@ -31,15 +31,16 @@ import (
 
 // CdnSite CDN 站点绑定：面板站点域名 ↔ 恒枢云 CDN 站点。
 type CdnSite struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	SiteID    uint      `gorm:"index" json:"site_id"`       // 面板站点 ID（sites.id）
-	Domain    string    `gorm:"size:256" json:"domain"`      // 加速域名
-	CdnSiteID int64     `json:"cdn_site_id"`                 // 恒枢云站点 ID（0=创建失败待重试）
-	Cname     string    `gorm:"size:256" json:"cname"`       // 系统分配的 CNAME 目标
-	PackageID int64     `gorm:"default:0" json:"package_id"` // 0=系统自动选取套餐
-	Enabled   bool      `json:"enabled"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID            uint      `gorm:"primaryKey" json:"id"`
+	SiteID        uint      `gorm:"index" json:"site_id"`             // 面板站点 ID（sites.id）
+	Domain        string    `gorm:"size:256" json:"domain"`           // 加速域名
+	CdnSiteID     int64     `json:"cdn_site_id"`                      // 恒枢云站点 ID（0=创建失败待重试）
+	Cname         string    `gorm:"size:256" json:"cname"`            // 系统分配的 CNAME 目标
+	PackageID     int64     `gorm:"default:0" json:"package_id"`      // 基础套餐 ID（0=系统自动选取套餐）
+	SoldPackageID int64     `gorm:"default:0" json:"sold_package_id"` // 本次购买记录 ID（同款多份购买消歧，0=未指定）
+	Enabled       bool      `json:"enabled"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func (CdnSite) TableName() string { return "cdn_sites" }
@@ -236,7 +237,8 @@ type configItem struct {
 func (m *Module) configure(c *gin.Context) {
 	siteID, _ := strconv.Atoi(c.Param("siteID"))
 	var req struct {
-		PackageID      int64  `json:"package_id"`
+		PackageID      int64  `json:"package_id"`       // 基础套餐 ID（0=系统自动选取套餐）
+		SoldPackageID  int64  `json:"sold_package_id"`  // 本次购买记录 ID（同款多份购买时必须指定其一）
 		OriginAddr     string `json:"origin_addr"`
 		OriginProtocol string `json:"origin_protocol"` // http | https | follow（空=follow）
 		ForceHTTPS     bool   `json:"force_https"`
@@ -314,6 +316,11 @@ func (m *Module) configure(c *gin.Context) {
 		}
 		if req.PackageID > 0 {
 			payload["package_id"] = req.PackageID
+			// 同款套餐多份购买记录时上游仅在唯一候选时自动绑定，其余必须明确选择（2026-12-10 报障）；
+			// 文档语义：package_id=基础套餐，sold_package_id=本次购买记录，两值须对应。
+			if req.SoldPackageID > 0 {
+				payload["sold_package_id"] = req.SoldPackageID
+			}
 		}
 		site, ignored, err := cl.CreateSite(payload)
 		if err != nil {
@@ -340,7 +347,13 @@ func (m *Module) configure(c *gin.Context) {
 				}
 			}
 		}
-		row := CdnSite{SiteID: uint(siteID), Domain: d, CdnSiteID: item.CdnSiteID, Cname: item.Cname, PackageID: req.PackageID, Enabled: true}
+		// 以保存响应核对实际绑定（文档要求：HTTP 成功不能替代对所选购买记录的核验）
+		if req.SoldPackageID > 0 {
+			if bound := toInt64(site["sold_package_id"]); bound > 0 && bound != req.SoldPackageID {
+				item.Warnings = append(item.Warnings, fmt.Sprintf("上游实际绑定购买记录 #%d 与所选 #%d 不一致，请到恒枢云控制台核对", bound, req.SoldPackageID))
+			}
+		}
+		row := CdnSite{SiteID: uint(siteID), Domain: d, CdnSiteID: item.CdnSiteID, Cname: item.Cname, PackageID: req.PackageID, SoldPackageID: req.SoldPackageID, Enabled: true}
 		if err := m.db.Create(&row).Error; err != nil {
 			item.Warnings = append(item.Warnings, "绑定记录保存失败: "+err.Error())
 		}

@@ -13,13 +13,13 @@ export interface SiteForm {
   id: number; name: string; type: Site['type']; sub_type: string; domains: string; root: string; php_socket: string; upstream: string
   extra: Array<{ prefix: string; target: string }>; ssl_cert: string; force_https: boolean; dns_account_id: number; access_mode: string
 }
-export interface CDNConfig { package_id: number | null; origin_addr: string; origin_protocol: string; force_https: boolean; dns_account_id: number }
+export interface CDNConfig { package_id: number | null; sold_package_id: number | null; origin_addr: string; origin_protocol: string; force_https: boolean; dns_account_id: number }
 export interface AccessRow { domain: string; dns: string; cdn: string; ok: boolean; msg: string }
 export interface CertResult { ok: boolean; text: string }
 
 const AUTO_CERT = '__auto__'
 const emptyForm = (): SiteForm => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [], ssl_cert: '', force_https: false, dns_account_id: 0, access_mode: 'direct' })
-const emptyCDN = (): CDNConfig => ({ package_id: null, origin_addr: '', origin_protocol: 'follow', force_https: true, dns_account_id: 0 })
+const emptyCDN = (): CDNConfig => ({ package_id: null, sold_package_id: null, origin_addr: '', origin_protocol: 'follow', force_https: true, dns_account_id: 0 })
 const actionNames: Record<string, string> = { create: '新建', update: '已更新', skip: '无变更', delete: '已删除', failed: '失败' }
 
 export function siteCategory(site: Site): string {
@@ -138,18 +138,27 @@ export function useWebsiteModel() {
     return (b[0] || 0) - (a[0] || 0) || (b[1] || 0) - (a[1] || 0)
   })
   // 每份购买记录一项，不做 package_id 合并：同一套餐存在多份购买记录时上游要求
-  // 明确选择其中一份（2026-12-10 报障实测：POST /api/sites 传产品 package_id 报
-  // 「该套餐有多份购买记录」，传记录 id 报「套餐已不存在」，不传自动选取也卡死）；
-  // 按到期合并展示会让用户误以为上游只有一份套餐。过滤已过期的记录。
+  // 明确选择其中一份（2026-12-10 报障）。按到期合并展示会让用户误以为上游只有
+  // 一份套餐。过滤已过期的记录。
   const cdnPackages: any[] = (cdnStatus.packages || []).filter((item: any) => item?.package_id && !(item.expires_at && new Date(item.expires_at) <= new Date()))
   // 下拉 value 用记录唯一 id（SelectField 的 key/id 不允许重复，两份三网BGP 的
-  // package_id 相同会冲突）；选中后反查产品 package_id 写回 cdnCfg（上游创建
-  // 站点接口只认产品 package_id，记录 id 一律「套餐已不存在」）。
+  // package_id 相同会冲突）。上游文档（/docs/api/，2026-12-01 版）：创建/修改均支持
+  // package_id（基础套餐）+ sold_package_id（本次购买记录）双字段消歧，同款多份
+  // 必须明确选择；仅传产品 package_id 且候选不唯一时报「多份购买记录」。
   const pkgOptionValue = (item: any) => String(item.id ?? item.package_id)
-  const cdnPackageValue = cdnCfg.package_id == null ? '' : pkgOptionValue(cdnPackages.find((item: any) => item.package_id === cdnCfg.package_id) || { package_id: cdnCfg.package_id })
+  // 回显优先按已选购买记录（sold_package_id）精确匹配，回退按产品 id 匹配第一条
+  const cdnPackageValue = cdnCfg.package_id == null ? '' : pkgOptionValue(
+    (cdnCfg.sold_package_id && cdnPackages.find((item: any) => Number(item.id) === cdnCfg.sold_package_id)) ||
+    cdnPackages.find((item: any) => item.package_id === cdnCfg.package_id) ||
+    { package_id: cdnCfg.package_id }
+  )
   const setCDNPackage = (recordValue: string) => {
     const record = cdnPackages.find((item: any) => pkgOptionValue(item) === recordValue)
-    setCDNCfg((current: CDNConfig) => ({ ...current, package_id: record ? Number(record.package_id) : recordValue ? Number(recordValue) : null }))
+    setCDNCfg((current: CDNConfig) => ({
+      ...current,
+      package_id: record ? Number(record.package_id) : recordValue ? Number(recordValue) : null,
+      sold_package_id: record && record.id != null ? Number(record.id) : null
+    }))
   }
 
   const loadCdnMap = async () => {
@@ -209,7 +218,7 @@ export function useWebsiteModel() {
       force_https: form.force_https, dns_account_id: form.access_mode === 'none' ? 0 : form.dns_account_id || 0, access_mode: form.access_mode
     }
   }
-  const cdnPayload = (config: CDNConfig) => ({ package_id: config.package_id || 0, origin_addr: config.origin_addr.trim(), origin_protocol: config.origin_protocol, force_https: config.force_https, dns_account_id: config.dns_account_id || 0 })
+  const cdnPayload = (config: CDNConfig) => ({ package_id: config.package_id || 0, sold_package_id: config.sold_package_id || 0, origin_addr: config.origin_addr.trim(), origin_protocol: config.origin_protocol, force_https: config.force_https, dns_account_id: config.dns_account_id || 0 })
   const save = async () => {
     if (saving) return
     const sequence = editorSequence.current

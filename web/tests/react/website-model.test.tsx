@@ -103,17 +103,17 @@ describe('Website M20', () => {
     act(() => {
       result.current.updateForm('access_mode', 'cdn')
       result.current.updateForm('dns_account_id', 7)
-      result.current.setCDNCfg({ package_id: 8, origin_addr: '192.0.2.1', origin_protocol: 'https', force_https: true, dns_account_id: 0 })
+      result.current.setCDNCfg({ package_id: 8, sold_package_id: 88, origin_addr: '192.0.2.1', origin_protocol: 'https', force_https: true, dns_account_id: 0 })
     })
     let saving!: Promise<void>
     act(() => { saving = result.current.save() })
     act(() => {
       result.current.openEdit(site(2, 'beta'))
-      result.current.setCDNCfg({ package_id: 9, origin_addr: '192.0.2.2', origin_protocol: 'http', force_https: false, dns_account_id: 99 })
+      result.current.setCDNCfg({ package_id: 9, sold_package_id: null, origin_addr: '192.0.2.2', origin_protocol: 'http', force_https: false, dns_account_id: 99 })
     })
     await act(async () => { first.resolve({}); await saving })
-    expect(apiMock.post).toHaveBeenCalledWith('/cdn/sites/1', { package_id: 8, origin_addr: '192.0.2.1', origin_protocol: 'https', force_https: true, dns_account_id: 7 })
-    expect(result.current.cdnCfg).toEqual(expect.objectContaining({ package_id: 9, origin_addr: '192.0.2.2', dns_account_id: 99 }))
+    expect(apiMock.post).toHaveBeenCalledWith('/cdn/sites/1', { package_id: 8, sold_package_id: 88, origin_addr: '192.0.2.1', origin_protocol: 'https', force_https: true, dns_account_id: 7 })
+    expect(result.current.cdnCfg).toEqual(expect.objectContaining({ package_id: 9, sold_package_id: null, origin_addr: '192.0.2.2', dns_account_id: 99 }))
     expect(result.current.dlg).toBe(true)
   })
 
@@ -193,16 +193,18 @@ describe('Website M20', () => {
     expect(result.current.cdnPackages.some((item: any) => item.id === 88)).toBe(false)
   })
 
-  // 选中记录反查产品 package_id 提交（上游创建站点接口只认产品 id），并按产品 id 回显选中
-  it('maps the selected record to the product package_id and echoes it back', async () => {
+  // 选中记录写回双字段（package_id=产品 id + sold_package_id=购买记录 id）并按记录回显选中
+  it('maps the selected record to both ids and echoes it back', async () => {
     withPackages()
     const { result } = await mounted()
     await waitFor(() => expect(result.current.cdnPackages).toHaveLength(4))
     act(() => result.current.setCDNPackage('43'))
     expect(result.current.cdnCfg.package_id).toBe(5)
-    expect(result.current.cdnPackageValue).toBe('28') // package_id=5 命中第一条记录 #28
+    expect(result.current.cdnCfg.sold_package_id).toBe(43)
+    expect(result.current.cdnPackageValue).toBe('43') // 回显优先按已选购买记录精确匹配
     act(() => result.current.setCDNPackage(''))
     expect(result.current.cdnCfg.package_id).toBeNull()
+    expect(result.current.cdnCfg.sold_package_id).toBeNull()
     expect(result.current.cdnPackageValue).toBe('')
   })
 })
