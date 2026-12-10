@@ -1,15 +1,15 @@
 {
-  "version": "0.42.175",
-  "notes": "hanyuxin-panel 0.42.175 (CNB cloud build)",
+  "version": "0.42.176",
+  "notes": "hanyuxin-panel 0.42.176 (CNB cloud build)",
   "arch": {
     "amd64": {
-      "url": "https://cnb.cool/hanyuxin/panel/-/releases/download/panel-v0.42.175/hanyuxin-linux-amd64",
-      "sha256": "54a4d3a9cf56cfb21f1bfa8c823d221940425977a8922a7cd0682f71b741baa0",
+      "url": "https://cnb.cool/hanyuxin/panel/-/releases/download/panel-v0.42.176/hanyuxin-linux-amd64",
+      "sha256": "70b40daa2abd380d6230569d226215d5b2276323d8de6ec3f6b574ada7b22f33",
       "encoding": ""
     },
     "arm64": {
-      "url": "https://cnb.cool/hanyuxin/panel/-/releases/download/panel-v0.42.175/hanyuxin-linux-arm64",
-      "sha256": "5993be3944592536485a4ac39be9d31c29bfd4bad8afe35201c7e81909b18553",
+      "url": "https://cnb.cool/hanyuxin/panel/-/releases/download/panel-v0.42.176/hanyuxin-linux-arm64",
+      "sha256": "e6bbfc91f6cf54eb06c2767873212dd69ac05187096742b1ac15122d2fbd42ac",
       "encoding": ""
     }
   }
