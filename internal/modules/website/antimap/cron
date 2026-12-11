@@ -1,0 +1,1 @@
+*/10 * * * * root /usr/local/sbin/antimap-ban.sh >> /var/log/nginx/antimap-ban.log 2>&1

@@ -60,6 +60,7 @@ type Site struct {
 	Enabled      bool      `json:"enabled"`
 	System       bool      `json:"system"`                      // 系统站点（面板反代等），不在网站页显示
 	SourceFile   string    `gorm:"size:256" json:"source_file"` // CLOUD-14：导入站点源配置（接管后指向备份路径）
+	Antimap      bool      `json:"antimap"`                     // 反测绘与蜜罐规则（genConf 注入 snippets/antimap-server.conf，站点管理 API 维护）
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -107,6 +108,12 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/placeholder", m.placeholderSet)
 	// SSL 证书页「部署到网站」：证书 SAN 覆盖站点域名校验 + 绑定证书启用 HTTPS
 	g.POST("/apply-cert", m.applyCert)
+	// 站点反测绘与蜜罐（404 归一 + 慢速陷阱 + canary 令牌 + 自动封禁）：
+	// 静态路由 /antimap/* 优先于 /:id 参数段（与 /panel-proxy 同段共存先例一致）
+	g.GET("/antimap/status", m.antimapStatus)
+	g.POST("/antimap/uninstall", m.antimapUninstall)
+	g.POST("/:id/antimap/deploy", m.antimapDeploy)
+	g.POST("/:id/antimap/remove", m.antimapRemove)
 }
 
 func (m *Module) Start() error {
@@ -144,18 +151,30 @@ func genConf(s *Site) string {
 		w("server {\n    listen 80;\n    server_name %s;\n", domains)
 	}
 	w("    access_log %s hanyuxin;\n    error_log %s;\n", logAcc, logErr)
+	if s.Antimap {
+		// 反测绘与蜜罐：站点 conf 内唯一与片段的连接点，genConf 按 DB 状态输出；
+		// 片段内自带 404 归一版 error_page，下方 static/php 分支不再重复输出原行
+		//（同 server 块两条同 code 的 error_page 会取先声明条目，双来源易歧义）。
+		w("    # 反测绘与蜜罐（404 归一/慢速陷阱/canary 令牌）——由面板站点管理维护，勿手工删除\n")
+		w("    include %s;\n", antimapInclude)
+	}
 
 	switch s.Type {
 	case "static":
 		w("    root %s;\n    index index.html index.htm;\n", s.Root)
 		// 默认 404 页：根目录 404.html（创建站点时自动写入，接入腾讯公益404）；
-		// try_files 兜底改 =404，否则任意路径都回 index.html，404 页永远不会触发
-		w("    error_page 404 /404.html;\n")
+		// try_files 兜底改 =404，否则任意路径都回 index.html，404 页永远不会触发。
+		// 反测绘片段自带归一版 error_page（403/405/410 等一并改写），此处跳过
+		if !s.Antimap {
+			w("    error_page 404 /404.html;\n")
+		}
 		w("    location / {\n        try_files $uri $uri/ =404;\n    }\n")
 	case "php":
 		w("    root %s;\n    index index.php index.html;\n", s.Root)
 		// nginx 层 404 兜底到 404.html；动态路由 404 仍由 PHP 框架输出
-		w("    error_page 404 /404.html;\n")
+		if !s.Antimap {
+			w("    error_page 404 /404.html;\n")
+		}
 		w("    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }\n")
 		sock := s.PHPSocket
 		if sock == "" {

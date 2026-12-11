@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { Code2, Download, LayoutTemplate, Plus, RefreshCw, Search } from 'lucide-react'
+import { Code2, Download, LayoutTemplate, Plus, RefreshCw, Search, ShieldCheck } from 'lucide-react'
 import { Switch } from '@heroui/react/switch'
 import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, EmptyState, FormField, Input, LoadingMask, PageHeader, Panel, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
 import { EChart } from '../../components/kit/EChart'
@@ -50,7 +50,7 @@ export default function WebsitePage() {
     <main className="flex min-w-0 flex-col gap-4">
       <PageHeader title="网站管理" description="Nginx 站点、域名解析、SSL、CDN、备份与流量" actions={<div className="flex flex-wrap gap-2"><Button size="sm" icon={RefreshCw} onClick={() => void model.load()}>刷新</Button><Button size="sm" type="primary" icon={Plus} onClick={() => model.openCreate()}>创建站点</Button></div>} />
       {!model.nginx.installed ? <Alert tone="warn" title="Nginx 未安装">安装 Nginx 后才能管理网站。<div className="mt-3"><Button type="primary" loading={model.installing} onClick={() => void model.installNginx()}>一键安装 Nginx</Button></div></Alert> : null}
-      <Panel dense actions={<div className="flex flex-wrap items-center gap-2"><StatusPill label={model.nginxLabel} tone={model.nginxTone} /><Button size="sm" disabled={!model.nginx.installed} loading={model.acting === 'start'} onClick={() => void model.nginxDo('start')}>启动</Button><Button size="sm" disabled={!model.nginx.installed} loading={model.acting === 'stop'} onClick={() => void model.nginxDo('stop')}>停止</Button><Button size="sm" disabled={!model.nginx.installed} loading={model.acting === 'restart'} onClick={() => void model.nginxDo('restart')}>重启</Button><Button size="sm" disabled={!model.nginx.installed} loading={model.acting === 'reload'} onClick={() => void model.nginxDo('reload')}>重载</Button><Button size="sm" icon={Code2} onClick={model.openConfigs}>配置文件</Button><Button size="sm" icon={LayoutTemplate} onClick={() => void model.openPlaceholderTpl()}>默认页面模板</Button><Button size="sm" icon={Search} loading={model.importing} onClick={() => void model.importScan()}>同步系统站点</Button></div>}>
+      <Panel dense actions={<div className="flex flex-wrap items-center gap-2"><StatusPill label={model.nginxLabel} tone={model.nginxTone} /><Button size="sm" disabled={!model.nginx.installed} loading={model.acting === 'start'} onClick={() => void model.nginxDo('start')}>启动</Button><Button size="sm" disabled={!model.nginx.installed} loading={model.acting === 'stop'} onClick={() => void model.nginxDo('stop')}>停止</Button><Button size="sm" disabled={!model.nginx.installed} loading={model.acting === 'restart'} onClick={() => void model.nginxDo('restart')}>重启</Button><Button size="sm" disabled={!model.nginx.installed} loading={model.acting === 'reload'} onClick={() => void model.nginxDo('reload')}>重载</Button><Button size="sm" icon={Code2} onClick={model.openConfigs}>配置文件</Button><Button size="sm" icon={LayoutTemplate} onClick={() => void model.openPlaceholderTpl()}>默认页面模板</Button><Button size="sm" icon={ShieldCheck} onClick={model.openAntimap}>反测绘</Button><Button size="sm" icon={Search} loading={model.importing} onClick={() => void model.importScan()}>同步系统站点</Button></div>}>
         <div className="flex flex-wrap items-center gap-3"><Segmented value={model.seg} onChange={(value) => { model.setSeg(String(value)); model.setSubFilter('') }} options={[{ value: 'all', label: `全部 ${model.catCounts.all || 0}` }, { value: 'html', label: `HTML ${model.catCounts.html || 0}` }, { value: 'php', label: `PHP ${model.catCounts.php || 0}` }, { value: 'proxy', label: `反代 ${model.catCounts.proxy || 0}` }]} />{model.seg === 'proxy' ? <SelectField className="w-40" value={model.subFilter} onChange={(value) => model.setSubFilter(String(value))} options={[{ value: '', label: '全部反代' }, ...backendTypes.map((type) => ({ value: type.id, label: type.name }))]} /> : null}<span className="ml-auto text-xs text-muted">{model.filteredSites.length} 个站点 · CDN {model.cdnTotal} 个绑定</span></div>
       </Panel>
       <Panel flush><DataTable columns={columns} rows={model.filteredSites} rowKey={(site) => String(site.id)} loading={model.loading} emptyTitle="还没有网站" emptyDescription="创建第一个站点，或同步系统已有 Nginx 配置。" ariaLabel="网站列表" /></Panel>
@@ -127,6 +127,29 @@ export default function WebsitePage() {
         <TextAreaField value={model.confContent} onChange={model.setConfContent} className="h-[60vh] min-h-[420px] resize-y font-mono text-xs" />
       </Dialog>
       <Dialog open={model.arDlg} title="域名接入结果" width={900} showFooter={false} onOpenChange={model.setArDlg}>{model.arCert ? <Alert tone={model.arCert.ok ? 'ok' : 'danger'} title={model.arCert.ok ? '证书处理完成' : '证书处理未完成'}>{model.arCert.text}</Alert> : null}<DataTable columns={accessColumns} rows={model.arRows} rowKey={(row) => row.domain} emptyTitle="没有接入明细" ariaLabel="域名接入结果" /></Dialog>
+
+      <Dialog open={model.antimapDlg} title="反测绘与蜜罐规则" width={820} showFooter={false} onOpenChange={model.setAntimapDlg}>
+        <Alert tone="info" title="一套统一的反测绘规则">部署后站点具备：404 响应长度归一（消除按响应大小探测路径）、蜜罐路径慢速陷阱（扫描器线程挂住约 1 小时）、canary 令牌诱饵（robots.txt 内嵌 8 条蜜罐令牌）、扫描器 UA 拦截、蜜罐命中 IP 每 10 分钟自动封禁。仅支持静态 / PHP 站点；robots.txt 将由规则接管（内置诱饵版）。</Alert>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span className="text-sm font-medium">全局规则</span>
+          {model.antimapInstalled ? <StatusPill label="已安装" tone="ok" /> : <StatusPill label="未安装" tone="neutral" />}
+          <Button size="sm" icon={RefreshCw} loading={model.antimapLoading} onClick={() => void model.loadAntimapStatus()}>刷新</Button>
+          {model.antimapInstalled && model.antimapSites.some((row) => row.antimap) ? <Button size="sm" type="danger-ghost" className="ml-auto" loading={model.antimapActing === 'uninstall'} onClick={() => void model.antimapUninstall()}>全局卸载</Button> : null}
+        </div>
+        <div className="relative mt-2 flex flex-col divide-y divide-separator rounded-2xl border border-separator">
+          {model.antimapSites.map((row) => (
+            <div key={row.id} className="flex items-center gap-3 px-4 py-2.5">
+              <div className="flex min-w-0 flex-col"><b className="truncate">{row.name}</b><span className="text-xs text-muted">{row.type === 'static' ? '静态站' : row.type === 'php' ? 'PHP 站' : '反代'}</span></div>
+              <div className="ml-auto flex items-center gap-2">
+                <StatusPill label={row.antimap ? '已部署' : row.type === 'proxy' ? '不支持' : '未部署'} tone={row.antimap ? 'ok' : 'neutral'} />
+                {row.antimap ? <Button size="sm" type="danger-ghost" loading={model.antimapActing === 'remove-' + row.id} onClick={() => void model.antimapRemove(row)}>移除</Button> : <Button size="sm" type="primary" disabled={row.type === 'proxy'} loading={model.antimapActing === 'deploy-' + row.id} onClick={() => void model.antimapDeploy(row)}>部署</Button>}
+              </div>
+            </div>
+          ))}
+          {!model.antimapLoading && model.antimapSites.length === 0 ? <div className="p-3"><EmptyState title="还没有站点" compact /></div> : null}
+          <LoadingMask active={model.antimapLoading} />
+        </div>
+      </Dialog>
 
       <Drawer open={model.cdnDlg} title={`CDN 管理 · ${model.cdnSite?.name || ''}`} width={820} onOpenChange={model.setCdnDlg}>
         {!model.cdnStatus.valid ? <Alert tone="warn">CDN API 密钥未配置或已失效。<Button size="sm" className="ml-2" onClick={model.goCdnSetting}>前往系统设置</Button></Alert> : null}

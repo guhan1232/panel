@@ -1,0 +1,11 @@
+User-agent: *
+Disallow: /backup-{T1}.zip
+Disallow: /.env.{T2}
+Disallow: /.git-{T3}/config
+Disallow: /wp-content/uploads/{T4}.pem
+Disallow: /sitemap-{T5}.xml.bak
+Disallow: /admin-{T6}/index.php
+Disallow: /.aws/credentials-{T7}
+Disallow: /dump-{T8}.sql
+Disallow: /admin/
+Disallow: /wp-admin/

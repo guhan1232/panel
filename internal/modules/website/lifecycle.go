@@ -23,11 +23,14 @@ var nginxLifecycleMu = nginxcoord.LifecycleMu()
 
 // siteRuntime 仅注入 I/O 边界；测试用临时目录和模拟命令，不调用真实 nginx。
 // running 为 nginx 服务状态探测（nginxcoord.IsRunning 默认实现），测试注入替身。
+// antimapDir 反测绘全局资产根目录（生产为空 = 固定路径 /etc/nginx/conf.d、
+// /etc/nginx/snippets、/var/www/antimap 等；测试锚定临时目录）。
 type siteRuntime struct {
-	dir     string
-	run     func(args ...string) error
-	write   func(path string, data []byte, mode os.FileMode) error
-	running func() (running, known bool)
+	dir        string
+	run        func(args ...string) error
+	write      func(path string, data []byte, mode os.FileMode) error
+	running    func() (running, known bool)
+	antimapDir string
 }
 
 func (m *Module) siteRuntime() siteRuntime {

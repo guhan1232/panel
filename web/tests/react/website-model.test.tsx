@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { apiMock } = vi.hoisted(() => ({ apiMock: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
 vi.mock('../../src/api', () => ({ default: apiMock }))
+import { confirmBox, toast } from '../../src/feedback'
 vi.mock('../../src/feedback', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }, confirmBox: vi.fn(), promptBox: vi.fn() }))
 vi.mock('../../src/app/page', () => ({ usePage: () => ({ route: { query: {} }, replaceQuery: vi.fn(), navigate: vi.fn() }) }))
 
@@ -206,5 +207,35 @@ describe('Website M20', () => {
     expect(result.current.cdnCfg.package_id).toBeNull()
     expect(result.current.cdnCfg.sold_package_id).toBeNull()
     expect(result.current.cdnPackageValue).toBe('')
+  })
+
+  // 反测绘与蜜罐：状态加载、部署（幂等重写 conf）调用参数、移除/全局卸载需确认
+  it('loads antimap status and deploys/removes/uninstalls with confirmation', async () => {
+    apiMock.get.mockImplementation(async (url: string) => url === '/cdn/status'
+      ? { valid: true, configured: true }
+      : url === '/sites' ? [{ site: site(1, 'alpha'), conf_exists: true }]
+      : url === '/sites/antimap/status' ? { installed: true, sites: [{ id: 1, name: 'alpha', type: 'static', antimap: false }] } : [])
+    const { result } = await mounted()
+    act(() => result.current.openAntimap())
+    expect(result.current.antimapDlg).toBe(true)
+    // waitFor 状态落地（弹窗打开与状态加载异步）
+    await waitFor(() => expect(result.current.antimapInstalled).toBe(true))
+    await waitFor(() => expect(result.current.antimapSites).toEqual([{ id: 1, name: 'alpha', type: 'static', antimap: false }]))
+    // 部署：POST 带超时参数，随后刷新状态
+    await act(async () => { await result.current.antimapDeploy({ id: 1, name: 'alpha', type: 'static', antimap: false }) })
+    expect(apiMock.post).toHaveBeenCalledWith('/sites/1/antimap/deploy', {}, { timeout: 120000 })
+    expect(result.current.antimapActing).toBe('')
+    // 移除需确认：取消时不发请求
+    vi.mocked(confirmBox).mockRejectedValueOnce(new Error('cancel'))
+    await act(async () => { await result.current.antimapRemove({ id: 1, name: 'alpha', type: 'static', antimap: true }) })
+    expect(apiMock.post.mock.calls.filter(([url]) => url === '/sites/1/antimap/remove')).toHaveLength(0)
+    // 确认后移除
+    vi.mocked(confirmBox).mockResolvedValueOnce(undefined as never)
+    await act(async () => { await result.current.antimapRemove({ id: 1, name: 'alpha', type: 'static', antimap: true }) })
+    expect(apiMock.post).toHaveBeenCalledWith('/sites/1/antimap/remove', {}, { timeout: 120000 })
+    // 全局卸载需确认（确认后调用）
+    vi.mocked(confirmBox).mockResolvedValueOnce(undefined as never)
+    await act(async () => { await result.current.antimapUninstall() })
+    expect(apiMock.post).toHaveBeenCalledWith('/sites/antimap/uninstall', {}, { timeout: 180000 })
   })
 })

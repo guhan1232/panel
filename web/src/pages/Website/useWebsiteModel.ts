@@ -16,6 +16,7 @@ export interface SiteForm {
 export interface CDNConfig { package_id: number | null; sold_package_id: number | null; origin_addr: string; origin_protocol: string; force_https: boolean; dns_account_id: number }
 export interface AccessRow { domain: string; dns: string; cdn: string; ok: boolean; msg: string }
 export interface CertResult { ok: boolean; text: string }
+export interface AntimapSiteRow { id: number; name: string; type: string; antimap: boolean }
 
 const AUTO_CERT = '__auto__'
 const emptyForm = (): SiteForm => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [], ssl_cert: '', force_https: false, dns_account_id: 0, access_mode: 'direct' })
@@ -128,6 +129,12 @@ export function useWebsiteModel() {
   const [tplIndexHTML, setTplIndexHTML] = useState('')
   const [tpl404HTML, setTpl404HTML] = useState('')
   const [tplSaving, setTplSaving] = useState(false)
+  // 反测绘与蜜罐（404 归一 + 慢速陷阱 + canary 令牌 + 自动封禁）
+  const [antimapDlg, setAntimapDlg] = useState(false)
+  const [antimapInstalled, setAntimapInstalled] = useState(false)
+  const [antimapSites, setAntimapSites] = useState<AntimapSiteRow[]>([])
+  const [antimapLoading, setAntimapLoading] = useState(false)
+  const [antimapActing, setAntimapActing] = useState('') // 'deploy-<id>' | 'remove-<id>' | 'uninstall'
 
   const typeFilter = subFilter || seg
   const filteredSites = typeFilter === 'all' ? sites : sites.filter((site) => siteCategory(site) === typeFilter)
@@ -385,6 +392,43 @@ export function useWebsiteModel() {
     try { await api.post('/sites/placeholder', { index_html: tplIndexHTML, notfound_html: tpl404HTML }); toast.success('默认页面模板已保存'); setTplDlg(false) } finally { setTplSaving(false) }
   }
   const resetPlaceholderTpl = () => { setTplIndexHTML(''); setTpl404HTML('') }
+
+  const loadAntimapStatus = async () => {
+    setAntimapLoading(true)
+    try {
+      const result = await api.get('/sites/antimap/status') as { installed?: boolean; sites?: AntimapSiteRow[] }
+      setAntimapInstalled(!!result.installed); setAntimapSites(result.sites || [])
+    } catch { setAntimapInstalled(false); setAntimapSites([]) } finally { setAntimapLoading(false) }
+  }
+  const openAntimap = () => { setAntimapDlg(true); void loadAntimapStatus() }
+  // 部署幂等：重复部署按同一内容重写 conf（后端 saveSite 全链路 -t+reload）
+  const antimapDeploy = async (row: AntimapSiteRow) => {
+    setAntimapActing('deploy-' + row.id)
+    try {
+      await api.post(`/sites/${row.id}/antimap/deploy`, {}, { timeout: 120000 })
+      toast.success(`站点「${row.name}」反测绘规则已部署`)
+      await loadAntimapStatus(); void load()
+    } finally { setAntimapActing('') }
+  }
+  const antimapRemove = async (row: AntimapSiteRow) => {
+    try { await confirmBox({ title: '移除反测绘规则', content: `确认移除站点「${row.name}」的反测绘与蜜罐规则？站点将失去 404 归一、慢速陷阱与自动封禁防护。`, okText: '移除', cancelText: '取消', danger: true }) } catch { return }
+    setAntimapActing('remove-' + row.id)
+    try {
+      await api.post(`/sites/${row.id}/antimap/remove`, {}, { timeout: 120000 })
+      toast.success(`站点「${row.name}」反测绘规则已移除`)
+      await loadAntimapStatus(); void load()
+    } finally { setAntimapActing('') }
+  }
+  const antimapUninstall = async () => {
+    try { await confirmBox({ title: '全局卸载反测绘规则', content: '将从所有站点移除反测绘规则，并删除全局配置、封禁名单与蜜罐资产（不可恢复）。继续？', okText: '卸载', cancelText: '取消', danger: true }) } catch { return }
+    setAntimapActing('uninstall')
+    try {
+      await api.post('/sites/antimap/uninstall', {}, { timeout: 180000 })
+      toast.success('反测绘规则已全局卸载')
+      await loadAntimapStatus(); void load()
+    } finally { setAntimapActing('') }
+  }
+
   const loadTrafficIPs = async (siteName = trafficSite, pageNumber = trafficPage, query = trafficQ) => {
     try { const result = await api.get('/traffic/ips', { params: { site: siteName, page: pageNumber, size: 10, sort: trafficSort, q: query } }) as { items?: any[]; total?: number }; setTrafficIPs(result.items || []); setTrafficTotal(result.total || 0) } catch { /* 静默 */ }
   }
@@ -401,6 +445,7 @@ export function useWebsiteModel() {
     bakDlg, setBakDlg, bakSite, siteBackups, bakLoading, bakCreating, uploadBakFile, setUploadBakFile, openSiteBackup, createSiteBackup, downloadSiteBackup, restoreSiteBackup, deleteSiteBackup, uploadRestore,
     trafficDlg, setTrafficDlg, trafficSite, trafficDays, setTrafficDays, trafficSummary, trafficIPs, trafficTotal, trafficPage, setTrafficPage, trafficSort, setTrafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,
     tplDlg, setTplDlg, tplIndexHTML, setTplIndexHTML, tpl404HTML, setTpl404HTML, tplSaving, openPlaceholderTpl, savePlaceholderTpl, resetPlaceholderTpl,
+    antimapDlg, setAntimapDlg, antimapInstalled, antimapSites, antimapLoading, antimapActing, openAntimap, antimapDeploy, antimapRemove, antimapUninstall, loadAntimapStatus,
     dnsProviderName: (id: string) => dnsProviders.find((provider) => provider.id === id)?.name || id,
     pkgLabel: (item: any) => `${item.package_name}（${item.traffic_remain_gb == null ? '' : Number(item.traffic_remain_gb) < 0 ? '流量不限' : `剩 ${item.traffic_remain_gb}GB`}${item.expires_at ? `，至 ${String(item.expires_at).slice(0, 10)}` : ''}${item.id ? `，#${item.id}` : ''}）`,
     pkgOptionValue, cdnPackageValue, setCDNPackage,
