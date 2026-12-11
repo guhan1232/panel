@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,7 @@ func (m *Module) Register(protected, protectedRW, protectedAdmin *gin.RouterGrou
 	w.POST("/instances/:id/restart", m.powerAction("restart"))
 	w.POST("/instances/:id/force-stop", m.powerAction("force-stop"))
 	w.POST("/instances/:id/resize", m.resizeH)
+	w.POST("/instances/:id/eject-iso", m.ejectISOH)
 	w.POST("/instances/:id/forwards", m.addForwardH)
 	w.DELETE("/instances/:id/forwards/:port", m.delForwardH)
 	w.POST("/images", m.addImageH)
@@ -80,15 +82,15 @@ func (m *Module) checkH(c *gin.Context) {
 	}
 	installed := m.GetInstalledKinds()
 	resp := gin.H{
-		"host":            host,
-		"max_instance":    max,
-		"max_tier":        maxTier,
-		"installed_count": installedCount,
-		"installed":       installed,
-		"allocable_mem_gb": AllocableMem(host.MemTotalGB, installed, m.cfg),
-		"reserve_gb":       BaseReserve(host.MemTotalGB, m.cfg.BaseReserveGB) + TotalOverhead(installed, m.cfg),
-		"engines":          reports,
-		"config":           m.cfg,
+		"host":              host,
+		"max_instance":      max,
+		"max_tier":          maxTier,
+		"installed_count":   installedCount,
+		"installed":         installed,
+		"allocable_mem_gb":  AllocableMem(host.MemTotalGB, installed, m.cfg),
+		"reserve_gb":        BaseReserve(host.MemTotalGB, m.cfg.BaseReserveGB) + TotalOverhead(installed, m.cfg),
+		"engines":           reports,
+		"config":            m.cfg,
 		"running_vm_mem_gb": m.runningVMMem(),
 	}
 	core.OK(c, resp)
@@ -167,7 +169,7 @@ func (m *Module) uninstallH(c *gin.Context) {
 		return
 	}
 	// 引擎实时检查 + DB 兜底
-	ctx, cancel := context.WithTimeout(context.Background(), 30 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if list, err := m.engineOf(kind).List(ctx); err == nil && len(list) > 0 {
 		core.Err(c, 400, fmt.Sprintf("该入口下还有 %d 个实例，卸载前请先全部删除", len(list)))
@@ -269,7 +271,7 @@ func (m *Module) powerAction(action string) gin.HandlerFunc {
 					short, host.MemTotalGB, alloc))
 				return
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 120 * time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 			if err := m.engineOf(row.Engine).Power(ctx, row.Name, action); err != nil {
 				vmStartMu.Unlock()
 				cancel()
@@ -292,7 +294,7 @@ func (m *Module) powerAction(action string) gin.HandlerFunc {
 					m.runningVMMem()+float64(row.MemoryMB)/1024, alloc)
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 120 * time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 		if err := m.engineOf(row.Engine).Power(ctx, row.Name, action); err != nil {
 			core.Err(c, 500, "操作失败: "+err.Error())
@@ -315,20 +317,24 @@ var vmStartMu sync.Mutex
 
 // createReq 创建实例请求（§6.6 创建流程）。
 type createReq struct {
-	Engine   string `json:"engine"`   // lxc | kvm | incus
-	Type     string `json:"type"`     // container | vm
+	Engine   string `json:"engine"` // lxc | kvm | incus
+	Type     string `json:"type"`   // container | vm
 	Name     string `json:"name"`
 	VCPU     int    `json:"vcpu"`
 	MemoryMB int    `json:"memory_mb"`
 	DiskGB   int    `json:"disk_gb"`
 	Dist     string `json:"dist"`
 	Release  string `json:"release"`
-	Image    string `json:"image"`   // cloud 镜像名或 ISO 名（KVM）；镜像别名（Incus）
-	Mode     string `json:"mode"`    // cloud | iso（KVM）
+	Image    string `json:"image"` // cloud 镜像名或 ISO 名（KVM）；镜像别名（Incus）
+	Mode     string `json:"mode"`  // cloud | iso（KVM）
+	// GuestOS 访客系统：空 = Linux；Windows 为 win10/win11/win2k19/win2k22/win2k25（仅 KVM+ISO）
+	GuestOS  string `json:"guest_os"`
 	User     string `json:"user"`
 	Password string `json:"password"`
-	Bridge   string `json:"bridge"`
-	Macvtap  string `json:"macvtap"`
+	// SSHPubKeys 多行 SSH 公钥（可选，一行一个）：KVM 云镜像/Incus 经 cloud-init 注入
+	SSHPubKeys string `json:"ssh_pub_keys"`
+	Bridge     string `json:"bridge"`
+	Macvtap    string `json:"macvtap"`
 }
 
 // createH POST /virt/instances：创建实例（服务端校验单台上限，§6.4）。
@@ -379,10 +385,37 @@ func (m *Module) createH(c *gin.Context) {
 			return
 		}
 	}
+	// Windows 安装单独路径：仅 KVM + ISO；版本白名单；无 cloud-init 注入（安装器里手动配置）
+	if req.GuestOS != "" {
+		if req.Engine != engineKVM {
+			core.Err(c, 400, "guest_os 仅 KVM 入口支持")
+			return
+		}
+		if _, err := winVariantOf(req.GuestOS); err != nil {
+			core.Err(c, 400, err.Error())
+			return
+		}
+		if req.Mode != "iso" {
+			core.Err(c, 400, "Windows 仅支持 ISO 安装")
+			return
+		}
+		if req.User != "" || req.Password != "" || strings.TrimSpace(req.SSHPubKeys) != "" {
+			core.Err(c, 400, "Windows 安装不支持 cloud-init 注入（账号 / 密码 / SSH 公钥请在安装器中配置）")
+			return
+		}
+	}
+	// SSH 公钥逐行白名单校验（会原样写进 cloud-config YAML，非法内容拒绝创建）
+	if strings.TrimSpace(req.SSHPubKeys) != "" {
+		if _, err := normalizeSSHKeys(req.SSHPubKeys); err != nil {
+			core.Err(c, 400, err.Error())
+			return
+		}
+	}
 	spec := Spec{
 		Name: req.Name, Type: req.Type, VCPU: req.VCPU, MemoryMB: req.MemoryMB, DiskGB: req.DiskGB,
-		Dist: req.Dist, Release: req.Release, Image: req.Image, Mode: req.Mode,
-		User: req.User, Password: req.Password, Bridge: req.Bridge, Macvtap: req.Macvtap,
+		Dist: req.Dist, Release: req.Release, Image: req.Image, Mode: req.Mode, GuestOS: req.GuestOS,
+		User: req.User, Password: req.Password, SSHPubKeys: req.SSHPubKeys,
+		Bridge: req.Bridge, Macvtap: req.Macvtap,
 	}
 	if spec.Type == "" {
 		spec.Type = TypeContainer
@@ -423,7 +456,7 @@ func (m *Module) resizeH(c *gin.Context) {
 		core.Err(c, 400, over)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := m.engineOf(row.Engine).Resize(ctx, row.Name, Spec{VCPU: req.VCPU, MemoryMB: req.MemoryMB}); err != nil {
 		core.Err(c, 500, "调整失败: "+err.Error())
@@ -440,6 +473,27 @@ func (m *Module) resizeH(c *gin.Context) {
 		m.db.Model(row).Updates(updates)
 	}
 	core.OK(c, gin.H{"ok": true, "hint": "CPU/内存上限已更新，重启实例后完全生效"})
+}
+
+// ejectISOH POST /virt/instances/:id/eject-iso：弹出 KVM 虚拟机光驱里的 ISO。
+// Windows 安装完成后弹出安装盘，重启不再进安装器（光驱常驻时每次重启都会引导 ISO）。
+func (m *Module) ejectISOH(c *gin.Context) {
+	row, err := m.loadInstance(c.Param("id"))
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	if row.Engine != engineKVM {
+		core.Err(c, 400, "仅 KVM 虚拟机支持弹出 ISO")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := m.kvmEjectISO(ctx, row.Name); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	core.OK(c, gin.H{"ok": true})
 }
 
 // deleteH DELETE /virt/instances/:id?disks=1：删除实例（仅 admin；「是否删磁盘」默认不删；
@@ -459,7 +513,7 @@ func (m *Module) deleteH(c *gin.Context) {
 		core.Err(c, 400, fmt.Sprintf("%s 引擎删除实例必然连带根盘，无法保留磁盘；如需保留数据请先备份/导出后再选择彻底删除", row.Engine))
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 180 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	if err := eng.Remove(ctx, row.Name, disks); err != nil {
 		core.Err(c, 500, "删除失败: "+err.Error())
@@ -476,7 +530,7 @@ func (m *Module) metricsH(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	data, err := m.engineOf(row.Engine).Metrics(ctx, row.Name)
 	if err != nil {
@@ -497,7 +551,7 @@ func (m *Module) listForwardsH(c *gin.Context) {
 		core.Err(c, 400, "端口转发当前仅 Incus 入口支持（LXC/KVM 需写 DNAT 规则，在后续版本提供）")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	list, err := m.engineOf(row.Engine).(*incusEngine).ListForwards(ctx, row.Name)
 	if err != nil {
@@ -534,7 +588,7 @@ func (m *Module) addForwardH(c *gin.Context) {
 		core.Err(c, 400, "端口需在 1024-65535（宿主机监听）/ 1-65535（实例目标）之间")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := m.engineOf(row.Engine).SetForward(ctx, row.Name, req, false); err != nil {
 		core.Err(c, 500, "添加失败: "+err.Error())
@@ -564,7 +618,7 @@ func (m *Module) delForwardH(c *gin.Context) {
 		core.Err(c, 400, "端口非法")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := m.engineOf(row.Engine).SetForward(ctx, row.Name, ForwardSpec{ListenPort: port, Protocol: proto}, true); err != nil {
 		core.Err(c, 500, "删除失败: "+err.Error())

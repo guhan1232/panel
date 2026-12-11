@@ -19,23 +19,53 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/core"
 )
 
-// 内置云镜像清单（创建 KVM 云镜像实例时可一键下载；官方地址，国内建议先换镜像站或手动上传）。
-var builtinCloudImages = []map[string]string{
-	{ "name": "debian-12-generic-amd64.qcow2", "os": "debian12", "arch": "amd64",
-		"url": "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-amd64.qcow2" },
-	{ "name": "debian-13-generic-amd64.qcow2", "os": "debian13", "arch": "amd64",
-		"url": "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2" },
-	{ "name": "ubuntu-24.04-server-cloudimg-amd64.img", "os": "ubuntu24.04", "arch": "amd64",
-		"url": "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img" },
-	{ "name": "ubuntu-22.04-server-cloudimg-amd64.img", "os": "ubuntu22.04", "arch": "amd64",
-		"url": "https://cloud-images.ubuntu.com/releases/22.04/release/ubuntu-22.04-server-cloudimg-amd64.img" },
+// BuiltinMirror 内置镜像的下载源（国内镜像站收录情况各异：Debian→中科大、Ubuntu→清华，均实测可达）。
+type BuiltinMirror struct {
+	ID   string `json:"id"`   // tuna（清华大学镜像站）| ustc（中科大镜像站）
+	Name string `json:"name"` // 展示名
+	URL  string `json:"url"`
 }
 
-// BuiltinCloudImages 供创建向导使用的内置清单（只读副本）。
-func BuiltinCloudImages() []map[string]string {
-	out := make([]map[string]string, len(builtinCloudImages))
-	for i, m := range builtinCloudImages {
-		out[i] = map[string]string{"name": m["name"], "os": m["os"], "arch": m["arch"], "url": m["url"]}
+// BuiltinImage 内置云镜像清单项：URL 为官方源（国际），Mirrors 为国内镜像站（按实际收录提供）。
+type BuiltinImage struct {
+	Name    string          `json:"name"`
+	OS      string          `json:"os"`
+	Arch    string          `json:"arch"`
+	URL     string          `json:"url"`               // 官方源（国际直连）
+	Mirrors []BuiltinMirror `json:"mirrors,omitempty"` // 国内镜像站（收录方可下）
+}
+
+// 内置云镜像清单（创建 KVM 云镜像实例时可一键下载）。
+// 国内可达性（§9 R9）：Debian 云镜像走中科大 debian-cdimage（清华未收录），
+// Ubuntu 云镜像走清华 ubuntu-cloud-images（中科大未收录）；收录情况 2026-12-11 实测。
+// 注意 TUNA 的 current 目录文件名不带版本前缀（noble-server-cloudimg-*），下载时统一落盘为规范文件名。
+var builtinCloudImages = []BuiltinImage{
+	{ Name: "debian-12-generic-amd64.qcow2", OS: "debian12", Arch: "amd64",
+		URL: "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-amd64.qcow2",
+		Mirrors: []BuiltinMirror{{ ID: "ustc", Name: "中科大镜像站",
+			URL: "https://mirrors.ustc.edu.cn/debian-cdimage/cloud/bookworm/latest/debian-12-generic-amd64.qcow2" }} },
+	{ Name: "debian-13-generic-amd64.qcow2", OS: "debian13", Arch: "amd64",
+		URL: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2",
+		Mirrors: []BuiltinMirror{{ ID: "ustc", Name: "中科大镜像站",
+			URL: "https://mirrors.ustc.edu.cn/debian-cdimage/cloud/trixie/latest/debian-13-generic-amd64.qcow2" }} },
+	{ Name: "ubuntu-24.04-server-cloudimg-amd64.img", OS: "ubuntu24.04", Arch: "amd64",
+		URL: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img",
+		Mirrors: []BuiltinMirror{{ ID: "tuna", Name: "清华大学镜像站",
+			URL: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cloud-images/noble/current/noble-server-cloudimg-amd64.img" }} },
+	{ Name: "ubuntu-22.04-server-cloudimg-amd64.img", OS: "ubuntu22.04", Arch: "amd64",
+		URL: "https://cloud-images.ubuntu.com/releases/22.04/release/ubuntu-22.04-server-cloudimg-amd64.img",
+		Mirrors: []BuiltinMirror{{ ID: "tuna", Name: "清华大学镜像站",
+			URL: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cloud-images/jammy/current/jammy-server-cloudimg-amd64.img" }} },
+}
+
+// BuiltinCloudImages 供创建向导使用的内置清单（深拷贝，调用方不可改清单）。
+func BuiltinCloudImages() []BuiltinImage {
+	out := make([]BuiltinImage, len(builtinCloudImages))
+	for i, img := range builtinCloudImages {
+		out[i] = BuiltinImage{Name: img.Name, OS: img.OS, Arch: img.Arch, URL: img.URL}
+		if len(img.Mirrors) > 0 {
+			out[i].Mirrors = append([]BuiltinMirror(nil), img.Mirrors...)
+		}
 	}
 	return out
 }

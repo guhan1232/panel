@@ -437,6 +437,11 @@ func (e *incusEngine) Create(ctx context.Context, spec Spec, t *Task) (Instance,
 	if spec.MemoryMB > 0 {
 		body["config"].(map[string]any)["limits.memory"] = fmt.Sprintf("%dMiB", spec.MemoryMB)
 	}
+	// SSH 公钥经 cloud-init 注入镜像默认账号（debian/ubuntu 的 cloud 镜像自带 cloud-init），
+	// 创建启动后可直接免密 SSH；公钥行已在 createH 白名单校验。
+	if strings.TrimSpace(spec.SSHPubKeys) != "" {
+		body["config"].(map[string]any)["user.user-data"] = cloudConfig(spec.Name, "", "", spec.SSHPubKeys)
+	}
 	if spec.DiskGB > 0 {
 		body["devices"].(map[string]any)["root"].(map[string]any)["size"] = fmt.Sprintf("%dGiB", spec.DiskGB)
 	}

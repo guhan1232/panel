@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import api from '../../api'
 import { confirmBox, toast } from '../../feedback'
 import { authStore } from '../../app/stores/auth'
@@ -39,7 +39,8 @@ export interface ImageItem {
   id: number; kind: string; name: string; os: string; arch: string
   size: number; sha256: string; source: string; created_at: string
 }
-export interface BuiltinImage { name: string; os: string; arch: string; url: string }
+export interface BuiltinMirror { id: 'tuna' | 'ustc'; name: string; url: string }
+export interface BuiltinImage { name: string; os: string; arch: string; url: string; mirrors?: BuiltinMirror[] }
 export interface TaskItem {
   id: string; action: string; target: string; status: 'running' | 'done' | 'error' | 'canceled'
   step: string; progress: number; logs: string[]; err?: string; start_at: string
@@ -74,12 +75,40 @@ export const lxcDists = [
   { dist: 'ubuntu', release: '24.04', label: 'Ubuntu 24.04 LTS' }
 ]
 
+// ---- KVM Windows 安装（guest_os，后端白名单同源） ----
+export const winVersions = [
+  { value: 'win10', label: 'Windows 10' },
+  { value: 'win11', label: 'Windows 11（UEFI + TPM）' },
+  { value: 'win2k19', label: 'Windows Server 2019' },
+  { value: 'win2k22', label: 'Windows Server 2022' },
+  { value: 'win2k25', label: 'Windows Server 2025（UEFI + TPM）' }
+]
+export const isWinGuest = (v: string) => v.startsWith('win')
+
+// ---- 内置镜像下载源（国内=清华 TUNA / 中科大 USTC，国际=官方源） ----
+// 收录情况各异（Debian→中科大、Ubuntu→清华），未收录的镜像在对应源下禁用按钮。
+export type ImageMirrorId = 'official' | 'tuna' | 'ustc'
+export const imageMirrorOptions: { value: ImageMirrorId; label: string }[] = [
+  { value: 'official', label: '官方源（国际）' },
+  { value: 'tuna', label: '清华大学镜像' },
+  { value: 'ustc', label: '中科大镜像' }
+]
+export const imageMirrorName = (id: ImageMirrorId): string =>
+  ({ official: '官方源', tuna: '清华大学镜像站', ustc: '中科大镜像站' }[id])
+// builtinUrlFor 镜像在指定下载源下的 URL：官方恒有；国内镜像站未收录返回空。
+export const builtinUrlFor = (img: BuiltinImage, mirrorId: ImageMirrorId): string => {
+  if (mirrorId === 'official') return img.url
+  return img.mirrors?.find((m) => m.id === mirrorId)?.url || ''
+}
+
 const emptyCreate = () => ({
   engine: 'lxc' as 'lxc' | 'kvm' | 'incus',
   name: '', vcpu: 1, memGB: 1, diskGB: 10,
   dist: 'debian', release: '12',
   type: 'container' as 'container' | 'vm', alias: 'debian/12/cloud',
   mode: 'cloud' as 'cloud' | 'iso', image: '', user: 'debian', password: '',
+  guestOS: '', // KVM 访客系统：'' = Linux；Windows 为 win10/win11/win2k19/win2k22/win2k25
+  sshKeys: '', // SSH 公钥（多行，一行一个；KVM cloud / Incus 经 cloud-init 注入）
   bridge: '', macvtap: ''
 })
 const emptySettings = () => ({
@@ -102,6 +131,14 @@ export function useVirtualizationModel() {
   const [busy, setBusy] = useState<string>('')
   const [engineBusy, setEngineBusy] = useState<string>('')
 
+  // 控制台（定义提前：loadInstances 的「创建后自动进控制台」引用它，避免 TDZ）
+  const [consoleInst, setConsoleInst] = useState<InstItem | null>(null)
+  const [consoleMode, setConsoleMode] = useState<'text' | 'vnc'>('text')
+  const openConsole = useCallback((row: InstItem, mode: 'text' | 'vnc' = 'text') => {
+    setConsoleMode(mode)
+    setConsoleInst(row)
+  }, [])
+
   // 创建向导
   const [dlgCreate, setDlgCreate] = useState(false)
   const [createForm, setCreateForm] = useState(emptyCreate)
@@ -118,11 +155,10 @@ export function useVirtualizationModel() {
   const [dlgImage, setDlgImage] = useState(false)
   const [imageUrl, setImageUrl] = useState('')
   const [imageKind, setImageKind] = useState<'iso' | 'cloud'>('iso')
+  const [imageMirror, setImageMirror] = useState<ImageMirrorId>('official')
   const [pulling, setPulling] = useState(false)
 
-  // 控制台
-  const [consoleInst, setConsoleInst] = useState<InstItem | null>(null)
-  const [consoleMode, setConsoleMode] = useState<'text' | 'vnc'>('text')
+  // 控制台（state 在上方已声明）
 
   // 端口转发（Incus）
   const [dlgForwards, setDlgForwards] = useState<InstItem | null>(null)
@@ -149,12 +185,21 @@ export function useVirtualizationModel() {
     try {
       const list = await api.get('/virt/instances') as unknown as InstItem[]
       setInsts(engineFilter ? list.filter((x) => x.engine === engineFilter) : list)
+      // 创建后自动进控制台：目标实例首次出现在同步列表即打开一次（详见 autoConsoleRef）
+      if (autoConsoleRef.current) {
+        const target = autoConsoleRef.current
+        const found = list.find((x) => x.engine === target.engine && x.name === target.name)
+        if (found) {
+          autoConsoleRef.current = null
+          openConsole(found, target.mode)
+        }
+      }
     } catch {
       if (!silent) setInsts([])
     } finally {
       if (!silent) setInstLoading(false)
     }
-  }, [engineFilter])
+  }, [engineFilter, openConsole])
 
   const loadImages = useCallback(async () => {
     try {
@@ -208,11 +253,18 @@ export function useVirtualizationModel() {
   const updateCreate = <K extends keyof ReturnType<typeof emptyCreate>>(key: K, value: ReturnType<typeof emptyCreate>[K]) =>
     setCreateForm((f) => ({ ...f, [key]: value }))
 
+  // 创建成功后自动进控制台（可视化操作）：KVM ISO → VNC 图形安装界面，KVM 云镜像 →
+  // 串口控制台看启动过程。创建 API 返回时实例还没入库（长任务完成才 upsertInstance），
+  // 用 ref 挂起目标，实例首次出现在同步列表即打开一次。LXC/Incus 创建后是停止态，
+  // 控制台连不上，不自动开。
+  const autoConsoleRef = useRef<{ engine: 'kvm'; name: string; mode: 'text' | 'vnc' } | null>(null)
+
   const createInstance = useCallback(async () => {
     const f = createForm
     if (!f.name.trim()) return toast.warning('请填写实例名')
     if (!/^[a-z0-9][a-z0-9-_.]{1,63}$/.test(f.name)) return toast.warning('实例名需为 2-64 位小写字母/数字，可含 -_.，以字母或数字开头')
     if (!f.vcpu || !f.memGB || !f.diskGB) return toast.warning('请填写 CPU / 内存 / 磁盘')
+    const win = f.engine === 'kvm' && isWinGuest(f.guestOS)
     if (f.engine === 'kvm' && !f.image.trim()) return toast.warning(f.mode === 'iso' ? '请选择 ISO 镜像' : '请选择云镜像')
     if (f.engine === 'kvm' && f.mode === 'cloud' && !f.password.trim()) return toast.warning('请填写注入密码（cloud-init）')
     // WEB-17：Incus 用户选择的是镜像别名（f.alias），此前提交仍取 f.image 发送空值——
@@ -220,13 +272,19 @@ export function useVirtualizationModel() {
     if (f.engine === 'incus' && !f.alias.trim()) return toast.warning('请选择镜像别名')
     setCreating(true)
     try {
+      // Windows 无 cloud-init：注入字段一律清空提交（后端显式拒绝非空）
       await api.post('/virt/instances', {
         engine: f.engine, type: f.engine === 'kvm' ? 'vm' : f.type,
         name: f.name, vcpu: f.vcpu, memory_mb: Math.round(f.memGB * 1024), disk_gb: f.diskGB,
         dist: f.dist, release: f.release, image: f.engine === 'incus' ? f.alias : f.image, mode: f.mode,
-        user: f.user, password: f.password, bridge: f.bridge, macvtap: f.macvtap
+        guest_os: f.engine === 'kvm' ? f.guestOS : '',
+        user: win ? '' : f.user, password: win ? '' : f.password, ssh_pub_keys: win ? '' : f.sshKeys,
+        bridge: f.bridge, macvtap: f.macvtap
       }, { timeout: 60000 })
-      toast.success('创建任务已开始（模板/镜像下载需数分钟），请关注任务进度')
+      if (f.engine === 'kvm') {
+        autoConsoleRef.current = { engine: 'kvm', name: f.name, mode: f.mode === 'iso' ? 'vnc' : 'text' }
+      }
+      toast.success(f.engine === 'kvm' && f.mode === 'iso' ? '创建任务已开始，完成后自动打开 VNC 图形安装界面' : '创建任务已开始（模板/镜像下载需数分钟），请关注任务进度')
       setDlgCreate(false)
       void loadTasks(); void loadInstances()
     } finally { setCreating(false) }
@@ -274,10 +332,19 @@ export function useVirtualizationModel() {
     setBusy(`r${row.id}`)
     try {
       await api.post(`/virt/instances/${row.id}/resize`, { vcpu, memory_mb: Math.round(memGB * 1024) })
-      toast.success('规格已更新（重启实例后完全生效）')
+      toast.success('规格已更新（重启实例后生效）')
       void loadInstances()
     } finally { setBusy('') }
   }, [loadInstances])
+
+  // ejectISO 弹出 KVM 虚拟机光驱里的 ISO（Windows 装完弹出安装盘，重启不再进安装器）。
+  const ejectISO = useCallback(async (row: InstItem) => {
+    setBusy(`e${row.id}`)
+    try {
+      await api.post(`/virt/instances/${row.id}/eject-iso`)
+      toast.success('ISO 已弹出，重启后将直接从磁盘引导')
+    } catch { /* 拦截器已提示 */ } finally { setBusy('') }
+  }, [])
 
   // ---- 镜像 ----
   const openImageDlg = () => { setImageUrl(''); setDlgImage(true) }
@@ -312,12 +379,15 @@ export function useVirtualizationModel() {
   }, [loadImages])
 
   const downloadBuiltin = useCallback(async (img: BuiltinImage) => {
+    const url = builtinUrlFor(img, imageMirror)
+    if (!url) return toast.warning(`${imageMirrorName(imageMirror)}未收录「${img.name}」，请切换下载源`)
     try {
-      await api.post('/virt/images/url', { url: img.url, kind: 'cloud', name: img.name })
+      await api.post('/virt/images/url', { url, kind: 'cloud', name: img.name })
       toast.success('云镜像下载已开始（支持断点续传）')
+      setDlgImage(false)
       void loadImages(); void loadTasks()
     } catch { /* 拦截器已提示 */ }
-  }, [loadImages, loadTasks])
+  }, [imageMirror, loadImages, loadTasks])
 
   // ---- 任务 ----
   const cancelTask = useCallback(async (id: string) => {
@@ -375,10 +445,7 @@ export function useVirtualizationModel() {
   }, [openForwards])
 
   // ---- 控制台 ----
-  const openConsole = useCallback((row: InstItem, mode: 'text' | 'vnc' = 'text') => {
-    setConsoleMode(mode)
-    setConsoleInst(row)
-  }, [])
+
   const closeConsole = useCallback(() => setConsoleInst(null), [])
 
   // 初始化加载 + 轮询（2s 轮任务，任务回调内决定是否顺带刷新实例；15s 轮实例与检测）。
@@ -403,10 +470,10 @@ export function useVirtualizationModel() {
     dlgCreate, setDlgCreate, createForm, updateCreate, openCreate, creating, createInstance,
     usableEngines,
     dlgSettings, setDlgSettings, settings, updateSettings, openSettings, saveSettings, savingCfg, restoreDefault, showAdvanced, setShowAdvanced,
-    dlgImage, setDlgImage, openImageDlg, imageUrl, setImageUrl, imageKind, setImageKind, pulling, pullImage, uploadImage, deleteImage, downloadBuiltin,
+    dlgImage, setDlgImage, openImageDlg, imageUrl, setImageUrl, imageKind, setImageKind, imageMirror, setImageMirror, pulling, pullImage, uploadImage, deleteImage, downloadBuiltin,
     cancelTask,
     dlgForwards, setDlgForwards, forwards, fwdLoading, fwdForm, setFwdForm, openForwards, addForward, delForward,
     consoleInst, consoleMode, openConsole, closeConsole,
-    power, removeInst, resize
+    power, removeInst, resize, ejectISO
   }
 }

@@ -1,11 +1,12 @@
 import { Download, HardDrive, Monitor, RefreshCw, Server, Wrench } from 'lucide-react'
 import {
   Alert, Button, DataTable, Dialog, FormField, Input, NumberField, PageHeader, Panel,
-  PasswordInput, Segmented, SelectField, StatusPill, type DataTableColumn
+  PasswordInput, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn
 } from '../../components/kit'
 import {
-  fmtSize, fmtTime, incusAliases, lxcDists, statusLabel, statusTone,
-  useVirtualizationModel, type EngineReport, type GateItem, type ImageItem, type InstItem, type TaskItem
+  builtinUrlFor, fmtSize, fmtTime, imageMirrorName, imageMirrorOptions, incusAliases, isWinGuest, lxcDists,
+  statusLabel, statusTone, useVirtualizationModel, winVersions,
+  type BuiltinImage, type EngineReport, type GateItem, type ImageItem, type ImageMirrorId, type InstItem, type TaskItem
 } from './useVirtualizationModel'
 import { ConsoleDrawer } from './ConsoleDrawer'
 
@@ -67,7 +68,7 @@ export default function VirtualizationPage() {
     { key: 'os', header: '系统', width: 150, cell: (row) => <span className="text-xs text-muted">{row.os || '—'}</span> },
     { key: 'updated', header: '同步时间', width: 160, cell: (row) => <span className="font-mono text-xs text-muted">{fmtTime(row.updated_at)}</span> },
     { key: 'actions', header: '操作', width: 340, align: 'end', cell: (row) => {
-      const busy = model.busy === `p${row.id}` || model.busy === `d${row.id}` || model.busy === `r${row.id}`
+      const busy = model.busy === `p${row.id}` || model.busy === `d${row.id}` || model.busy === `r${row.id}` || model.busy === `e${row.id}`
       const running = row.status === 'running'
       const exec = model.canExecute
       const admin = model.isAdmin
@@ -79,6 +80,8 @@ export default function VirtualizationPage() {
           {exec && running ? <Button type="danger-ghost" size="sm" disabled={busy} onClick={() => void model.power(row, 'force-stop')}>强停</Button> : null}
           {exec ? <Button type="text" size="sm" icon={Monitor} onClick={() => model.openConsole(row, 'text')}>控制台</Button> : null}
           {exec && row.engine === 'kvm' && running ? <Button type="text" size="sm" onClick={() => model.openConsole(row, 'vnc')}>VNC</Button> : null}
+          {/* Windows 装完弹出安装盘：光驱常驻时每次重启都会再次引导进安装器 */}
+          {exec && row.engine === 'kvm' ? <Button type="text" size="sm" disabled={busy} title="弹出光驱里的 ISO（Windows 安装完成后执行）" onClick={() => void model.ejectISO(row)}>弹 ISO</Button> : null}
           {exec && row.engine === 'incus' ? <Button type="text" size="sm" disabled={busy} onClick={() => void model.openForwards(row)}>转发</Button> : null}
           {exec ? <Button type="text" size="sm" disabled={busy} onClick={() => {
             const vcpu = row.vcpu || 1
@@ -230,14 +233,15 @@ export default function VirtualizationPage() {
           />
           {model.builtinCloud.length ? (
             <div className="border-t border-[var(--hr-border)] px-3 py-2">
-              <p className="mb-2 text-xs text-muted">内置云镜像（官方源，国内建议先用镜像站加速或手动上传）：</p>
-              <div className="flex flex-wrap gap-2">
-                {model.builtinCloud.map((img) => (
-                  <Button key={img.name} size="sm" icon={Download} disabled={!model.canExecute} onClick={() => void model.downloadBuiltin(img)}>
-                    {img.name}
-                  </Button>
-                ))}
+              <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+                <p className="text-xs text-muted">内置云镜像（先选下载源再点镜像名，国内服务器建议走镜像站）：</p>
+                <Segmented
+                  options={imageMirrorOptions}
+                  value={model.imageMirror}
+                  onChange={(value) => model.setImageMirror(value as ImageMirrorId)}
+                />
               </div>
+              <BuiltinCloudButtons model={model} />
             </div>
           ) : null}
         </Panel>
@@ -281,7 +285,30 @@ export default function VirtualizationPage() {
             </FormField>
           ) : null}
           {model.createForm.engine === 'kvm' ? (
-            <FormField label="安装方式" help={model.createForm.mode === 'cloud' ? '云镜像 + cloud-init，无需 ISO 和 VNC' : '从 ISO 安装，需在 VNC 控制台完成安装'}>
+            <FormField label="系统类型" help={isWinGuest(model.createForm.guestOS) ? 'Windows 仅支持 ISO 安装：ISO 请自行从微软官网下载后在「镜像」页上传或 URL 拉取；创建后自动打开 VNC 图形安装界面' : 'Linux 支持 ISO 安装与云镜像导入'}>
+              <Segmented
+                options={[{ label: 'Linux', value: 'linux' }, { label: 'Windows', value: 'win' }]}
+                value={isWinGuest(model.createForm.guestOS) ? 'win' : 'linux'}
+                onChange={(value) => {
+                  const win = value === 'win'
+                  if (win && model.createForm.mode !== 'iso') model.updateCreate('mode', 'iso')
+                  model.updateCreate('guestOS', win ? (isWinGuest(model.createForm.guestOS) ? model.createForm.guestOS : 'win10') : '')
+                }}
+              />
+            </FormField>
+          ) : null}
+          {model.createForm.engine === 'kvm' && isWinGuest(model.createForm.guestOS) ? (
+            <FormField label="Windows 版本" help="Win11 / Server 2025 自动配置 UEFI + TPM 2.0（宿主机需已装 ovmf）；磁盘与网卡自动换安装器自带的 SATA / e1000（无 virtio 驱动）">
+              <SelectField
+                className="w-full"
+                options={winVersions}
+                value={model.createForm.guestOS}
+                onChange={(value) => model.updateCreate('guestOS', String(value))}
+              />
+            </FormField>
+          ) : null}
+          {model.createForm.engine === 'kvm' && !isWinGuest(model.createForm.guestOS) ? (
+            <FormField label="安装方式" help={model.createForm.mode === 'cloud' ? '云镜像 + cloud-init，无需 ISO 和 VNC' : '从 ISO 安装：创建后自动打开 VNC 图形控制台完成安装'}>
               <SelectField
                 className="w-full"
                 options={[{ value: 'cloud', label: '云镜像导入' }, { value: 'iso', label: 'ISO 安装' }]}
@@ -310,6 +337,11 @@ export default function VirtualizationPage() {
               />
             </FormField>
           ) : null}
+          {model.createForm.engine === 'incus' ? (
+            <FormField label="SSH 公钥（可选）" help="注入镜像默认账号（debian/ubuntu），实例启动后直接免密 SSH">
+              <TextAreaField rows={3} value={model.createForm.sshKeys} onChange={(value) => model.updateCreate('sshKeys', value)} placeholder="ssh-ed25519 AAAA... user@host" />
+            </FormField>
+          ) : null}
           {model.createForm.engine === 'kvm' ? (
             <FormField label={model.createForm.mode === 'iso' ? 'ISO 镜像' : '云镜像'} help="先在「镜像」页下载或上传">
               <SelectField
@@ -322,10 +354,15 @@ export default function VirtualizationPage() {
           ) : null}
         </div>
         {model.createForm.engine === 'kvm' && model.createForm.mode === 'cloud' ? (
-          <div className="grid grid-cols-2 gap-2">
-            <FormField label="账号（cloud-init 注入）"><Input className="font-mono" value={model.createForm.user} onChange={(value) => model.updateCreate('user', value)} /></FormField>
-            <FormField label="密码"><PasswordInput value={model.createForm.password} onChange={(value) => model.updateCreate('password', value)} /></FormField>
-          </div>
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              <FormField label="账号（cloud-init 注入）"><Input className="font-mono" value={model.createForm.user} onChange={(value) => model.updateCreate('user', value)} /></FormField>
+              <FormField label="密码"><PasswordInput value={model.createForm.password} onChange={(value) => model.updateCreate('password', value)} /></FormField>
+            </div>
+            <FormField label="SSH 公钥（可选）" help="一行一个 OpenSSH 公钥（ssh-ed25519 / ssh-rsa / ecdsa），创建后直接免密 SSH 登录；留空则仅用密码登录">
+              <TextAreaField rows={3} value={model.createForm.sshKeys} onChange={(value) => model.updateCreate('sshKeys', value)} placeholder="ssh-ed25519 AAAA... user@host" />
+            </FormField>
+          </>
         ) : null}
         <div className="grid grid-cols-3 gap-2">
           <FormField label={`CPU 核数（≤ ${check?.max_instance.cpu ?? '—'}）`}>
@@ -394,6 +431,19 @@ export default function VirtualizationPage() {
         <FormField label="镜像类型">
           <Segmented options={[{ label: 'ISO（安装盘）', value: 'iso' }, { label: '云镜像（免安装）', value: 'cloud' }]} value={model.imageKind} onChange={(value) => model.setImageKind(value as typeof model.imageKind)} />
         </FormField>
+        <FormField
+          label="快捷下载（云镜像）"
+          help="先选下载源再点镜像名即开始下载；国内服务器建议走镜像站（Debian 收录于中科大、Ubuntu 收录于清华，未收录的源自动禁用）。ISO 请用 URL 拉取或本地上传"
+        >
+          <div className="flex flex-col gap-2">
+            <Segmented
+              options={imageMirrorOptions}
+              value={model.imageMirror}
+              onChange={(value) => model.setImageMirror(value as ImageMirrorId)}
+            />
+            <BuiltinCloudButtons model={model} />
+          </div>
+        </FormField>
         <FormField label="从 URL 拉取" help="流式写盘、断点续传、可取消；大文件不占用面板内存">
           <div className="flex gap-2">
             <Input className="flex-1 font-mono" value={model.imageUrl} onChange={model.setImageUrl} placeholder="https://.../debian-12-generic-amd64.qcow2" />
@@ -441,6 +491,28 @@ export default function VirtualizationPage() {
       {/* ---- 控制台抽屉（xterm / noVNC） ---- */}
       <ConsoleDrawer model={model} />
     </main>
+  )
+}
+
+// BuiltinCloudButtons 内置云镜像一键下载：按当前下载源取 URL（官方/清华/中科大），
+// 该源未收录的镜像禁用并提示（收录情况来自后端清单，Debian→中科大、Ubuntu→清华）。
+function BuiltinCloudButtons({ model }: { model: ReturnType<typeof useVirtualizationModel> }) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      {model.builtinCloud.map((img: BuiltinImage) => {
+        const url = builtinUrlFor(img, model.imageMirror)
+        return (
+          <Button
+            key={img.name} size="sm" icon={Download}
+            disabled={!url || !model.canExecute}
+            title={url ? img.name : `${imageMirrorName(model.imageMirror)}未收录该镜像，请切换下载源`}
+            onClick={() => void model.downloadBuiltin(img)}
+          >
+            {img.name}
+          </Button>
+        )
+      })}
+    </div>
   )
 }
 

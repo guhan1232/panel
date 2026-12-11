@@ -206,8 +206,8 @@ func kvmStatusMap(s string) string {
 }
 
 // buildCloudInitSeed 生成 cloud-init 种子 ISO（user-data + meta-data → genisoimage）。
-// 云镜像配合 cloud-init 注入账号后直接可用，不用装系统（§2 术语）。
-func buildCloudInitSeed(ctx context.Context, name, user, password, seedISO string) error {
+// 云镜像配合 cloud-init 注入账号与 SSH 公钥后直接可用，不用装系统（§2 术语）。
+func buildCloudInitSeed(ctx context.Context, name, user, password, sshKeys, seedISO string) error {
 	dir := filepath.Dir(seedISO)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -218,16 +218,7 @@ func buildCloudInitSeed(ctx context.Context, name, user, password, seedISO strin
 	if password == "" {
 		password = generatePseudoPassword(name)
 	}
-	userData := fmt.Sprintf(`#cloud-config
-hostname: %s
-users:
-  - name: %s
-    plain_text_passwd: %s
-    lock_passwd: false
-    shell: /bin/bash
-    sudo: ALL=(ALL) NOPASSWD:ALL
-ssh_pwauth: true
-`, name, user, password)
+	userData := cloudConfig(name, user, password, sshKeys)
 	metaData := fmt.Sprintf("instance-id: iid-%s\nlocal-hostname: %s\n", name, name)
 	ud, md := filepath.Join(dir, name+"-user-data"), filepath.Join(dir, name+"-meta-data")
 	if err := os.WriteFile(ud, []byte(userData), 0o600); err != nil {
@@ -260,9 +251,93 @@ func generatePseudoPassword(name string) string {
 	return strings.TrimSpace(out)
 }
 
+// virtInstallArgs 组装 virt-install 参数（§6.6）。纯参数函数（hasUefi 由调用方探测）便于测试。
+// Windows：安装器不带 virtio 驱动（看不到磁盘），换安装器自带的 sata（AHCI）磁盘与
+// e1000 网卡；win11 / win2k25 微软硬性要求 UEFI + TPM 2.0，宿主不支持时显式报错。
+// Linux：维持 virtio + osinfo 自动检测。
+func virtInstallArgs(spec Spec, disk, cdromISO, seedISO string, hasUefi bool) ([]string, error) {
+	diskBus, nicModel, osVariant := "virtio", "virtio", "detect=on,name=generic"
+	var extra []string
+	if isWindows(spec.GuestOS) {
+		v, err := winVariantOf(spec.GuestOS)
+		if err != nil {
+			return nil, err
+		}
+		diskBus, nicModel, osVariant = "sata", "e1000", v
+		if winUEFIVariants[v] {
+			if !hasUefi {
+				return nil, fmt.Errorf("该 Windows 版本需要 UEFI 固件与 TPM 2.0：请先在宿主机安装 ovmf 和 osinfo-db 软件包再创建")
+			}
+			extra = append(extra, "--boot", "uefi", "--tpm", "emulator,version=2.0")
+		}
+	}
+	args := []string{
+		"--connect", "qemu:///system",
+		"--name", spec.Name,
+		"--memory", strconv.Itoa(spec.MemoryMB),
+		"--vcpus", strconv.Itoa(spec.VCPU),
+		// 系统盘只定义一次（旧版 ISO 分支把同一文件定义了两次，已修正）
+		"--disk", "path=" + disk + ",format=qcow2,bus=" + diskBus,
+		"--os-variant", osVariant,
+		// RUN-14：VNC 显式仅回环监听（§6.7 不设密码的不变量）——不依赖宿主
+		// libvirt 默认配置，避免不可用或非预期对外监听。
+		"--graphics", "vnc,listen=127.0.0.1",
+		"--noautoconsole",
+	}
+	args = append(args, extra...)
+	// 网络：默认 NAT（libvirt default），可选宿主机已有网桥，或 macvtap
+	switch {
+	case spec.Bridge != "":
+		if !bridgeNameValid(spec.Bridge) {
+			return nil, fmt.Errorf("网桥名非法")
+		}
+		args = append(args, "--network", "bridge="+spec.Bridge+",model="+nicModel)
+	case spec.Macvtap != "":
+		if !bridgeNameValid(spec.Macvtap) {
+			return nil, fmt.Errorf("网卡名非法")
+		}
+		args = append(args, "--network", "direct,"+spec.Macvtap+",macvtap")
+	default:
+		args = append(args, "--network", "network=default,model="+nicModel)
+	}
+	if cdromISO != "" {
+		args = append(args, "--cdrom", cdromISO) // ISO 安装：virt-install 默认先引导光驱
+	}
+	if seedISO != "" {
+		args = append(args, "--disk", seedISO+",device=cdrom", "--import") // 云镜像导入 + cloud-init 种子盘
+	}
+	return args, nil
+}
+
+// uefiSupported 宿主 UEFI 引导支持探测：osinfo-db（--boot uefi 固件自动选择依赖）
+// 与 OVMF 固件文件缺一不可。
+func uefiSupported() bool {
+	dbOK := false
+	for _, db := range []string{"/usr/share/osinfo/db", "/usr/share/libosinfo/db"} {
+		if st, err := os.Stat(db); err == nil && st.IsDir() {
+			dbOK = true
+			break
+		}
+	}
+	if !dbOK {
+		return false
+	}
+	for _, fw := range []string{
+		"/usr/share/OVMF/OVMF_CODE_4M.secboot.fd", "/usr/share/OVMF/OVMF_CODE.secboot.fd",
+		"/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd",
+		"/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd", "/usr/share/edk2/ovmf/OVMF_CODE.fd",
+		"/usr/share/edk2-ovmf/x64/OVMF_CODE.fd", "/usr/share/qemu/OVMF_CODE.fd",
+	} {
+		if _, err := os.Stat(fw); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Create 创建虚拟机（§6.6）：
 //   - 云镜像：qemu-img 建磁盘；生成 cloud-init 种子盘注入账号；virt-install --import（不需要 ISO 和 VNC）
-//   - ISO：virt-install --cdrom，从 VNC 控制台装系统（装 Windows 走这条路）
+//   - ISO：virt-install --cdrom，从 VNC 控制台装系统（Windows 走这条路，见 virtInstallArgs）
 func (e *kvmEngine) Create(ctx context.Context, spec Spec, t *Task) (Instance, error) {
 	if !nameValid(spec.Name) {
 		return Instance{}, fmt.Errorf("实例名需为 2-64 位小写字母/数字，可含 -_.，以字母或数字开头")
@@ -291,33 +366,7 @@ func (e *kvmEngine) Create(ctx context.Context, spec Spec, t *Task) (Instance, e
 		return Instance{}, fmt.Errorf("创建磁盘失败: %w", err)
 	}
 	t.setStep("组装 virt-install 参数", 30)
-	args := []string{
-		"--connect", "qemu:///system",
-		"--name", spec.Name,
-		"--memory", strconv.Itoa(spec.MemoryMB),
-		"--vcpus", strconv.Itoa(spec.VCPU),
-		"--disk", "path=" + disk + ",format=qcow2,bus=virtio",
-		"--os-variant", "detect=on,name=generic",
-		// RUN-14：VNC 显式仅回环监听（§6.7 不设密码的不变量）——不依赖宿主
-		// libvirt 默认配置，避免不可用或非预期对外监听。
-		"--graphics", "vnc,listen=127.0.0.1",
-		"--noautoconsole",
-	}
-	// 网络：默认 NAT（libvirt default），可选宿主机已有网桥，或 macvtap
-	switch {
-	case spec.Bridge != "":
-		if !bridgeNameValid(spec.Bridge) {
-			return Instance{}, fmt.Errorf("网桥名非法")
-		}
-		args = append(args, "--network", "bridge="+spec.Bridge+",model=virtio")
-	case spec.Macvtap != "":
-		if !bridgeNameValid(spec.Macvtap) {
-			return Instance{}, fmt.Errorf("网卡名非法")
-		}
-		args = append(args, "--network", "direct,"+spec.Macvtap+",macvtap")
-	default:
-		args = append(args, "--network", "network=default,model=virtio")
-	}
+	var cdromISO, seedISO string
 	switch spec.Mode {
 	case "iso":
 		isoPath := filepath.Join(e.m.imagesDir(), safeImageName(spec.Image))
@@ -325,7 +374,7 @@ func (e *kvmEngine) Create(ctx context.Context, spec Spec, t *Task) (Instance, e
 			return Instance{}, fmt.Errorf("ISO 镜像不存在: %s", spec.Image)
 		}
 		t.logf("ISO 安装: %s（从 VNC 控制台继续安装系统）", spec.Image)
-		args = append(args, "--disk", disk+",boot.order=1", "--cdrom", isoPath)
+		cdromISO = isoPath
 	default: // cloud
 		cloudPath := filepath.Join(e.m.imagesDir(), safeImageName(spec.Image))
 		if st, err := os.Stat(cloudPath); err != nil || st.IsDir() {
@@ -336,7 +385,7 @@ func (e *kvmEngine) Create(ctx context.Context, spec Spec, t *Task) (Instance, e
 			return Instance{}, err
 		}
 		seed := filepath.Join(e.seedDir(), spec.Name+"-seed.iso")
-		if err := buildCloudInitSeed(ctx, spec.Name, spec.User, spec.Password, seed); err != nil {
+		if err := buildCloudInitSeed(ctx, spec.Name, spec.User, spec.Password, spec.SSHPubKeys, seed); err != nil {
 			return Instance{}, fmt.Errorf("生成 cloud-init 种子盘失败: %w", err)
 		}
 		t.setStep("导入云镜像", 55)
@@ -344,7 +393,11 @@ func (e *kvmEngine) Create(ctx context.Context, spec Spec, t *Task) (Instance, e
 		if _, _, err := execx.RunContext(ctx, "virt:kvm", "qemu-img", "convert", "-O", "qcow2", cloudPath, disk); err != nil {
 			return Instance{}, fmt.Errorf("云镜像转换失败: %w", err)
 		}
-		args = append(args, "--disk", disk+",boot.order=1", "--disk", seed+",device=cdrom", "--import")
+		seedISO = seed
+	}
+	args, aerr := virtInstallArgs(spec, disk, cdromISO, seedISO, uefiSupported())
+	if aerr != nil {
+		return Instance{}, aerr
 	}
 	t.setStep("启动安装（virt-install）", 70)
 	if _, _, err := execx.RunContext(ctx, "virt:kvm", "virt-install", args...); err != nil {
@@ -488,6 +541,44 @@ func (e *kvmEngine) Resize(ctx context.Context, name string, spec Spec) error {
 	if spec.VCPU > 0 {
 		if _, err := virshRun(ctx, "virt:kvm", "setvcpus", name, strconv.Itoa(spec.VCPU), "--config"); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// parseDomblklistCdrom 从 virsh domblklist --details 输出找 cdrom 设备的 target 列。
+// 列结构固定：Type Device Target Source；Device 列为 cdrom 的行取 Target。
+func parseDomblklistCdrom(out string) []string {
+	targets := []string{}
+	for i, ln := range strings.Split(out, "\n") {
+		if i < 2 { // 前两行：表头 + 分隔线
+			continue
+		}
+		f := strings.Fields(ln)
+		if len(f) >= 3 && f[1] == "cdrom" {
+			targets = append(targets, f[2])
+		}
+	}
+	return targets
+}
+
+// kvmEjectISO 弹出 KVM 虚拟机光驱里的 ISO（Windows 安装完成后弹出安装盘，
+// 重启不再进安装器）。运行中与停止状态均可执行。
+func (m *Module) kvmEjectISO(ctx context.Context, name string) error {
+	if !nameValid(name) {
+		return fmt.Errorf("实例名非法")
+	}
+	out, err := virshRun(ctx, "virt:kvm", "domblklist", name, "--details")
+	if err != nil {
+		return fmt.Errorf("查询块设备失败: %w", err)
+	}
+	targets := parseDomblklistCdrom(out)
+	if len(targets) == 0 {
+		return fmt.Errorf("该虚拟机没有挂载的 ISO（光驱为空）")
+	}
+	for _, tg := range targets {
+		if _, err := virshRun(ctx, "virt:kvm", "change-media", name, tg, "--eject"); err != nil {
+			return fmt.Errorf("弹出 %s 失败: %w", tg, err)
 		}
 	}
 	return nil

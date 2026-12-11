@@ -143,4 +143,122 @@ describe('Virtualization', () => {
     expect(toast.warning).toHaveBeenCalled()
     expect(apiMock.post).not.toHaveBeenCalled()
   })
+
+  // ---- 内置镜像下载源区分（官方/清华/中科大，未收录的源拒绝提交） ----
+  const debianImg = {
+    name: 'debian-12-generic-amd64.qcow2', os: 'debian12', arch: 'amd64',
+    url: 'https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-amd64.qcow2',
+    mirrors: [{ id: 'ustc' as const, name: '中科大镜像站', url: 'https://mirrors.ustc.edu.cn/debian-cdimage/cloud/bookworm/latest/debian-12-generic-amd64.qcow2' }]
+  }
+
+  it('downloads builtin image from the official source by default', async () => {
+    const { result } = await mounted()
+    await act(async () => { await result.current.downloadBuiltin(debianImg) })
+    expect(apiMock.post).toHaveBeenCalledWith('/virt/images/url', { url: debianImg.url, kind: 'cloud', name: debianImg.name })
+  })
+
+  it('downloads builtin image from the selected mirror URL and closes the dialog', async () => {
+    const { result } = await mounted()
+    act(() => { result.current.setImageMirror('ustc'); result.current.setDlgImage(true) })
+    await act(async () => { await result.current.downloadBuiltin(debianImg) })
+    expect(apiMock.post).toHaveBeenCalledWith('/virt/images/url', { url: debianImg.mirrors[0].url, kind: 'cloud', name: debianImg.name })
+    expect(result.current.dlgImage).toBe(false)
+  })
+
+  it('refuses builtin download when the selected mirror does not carry the image', async () => {
+    const { result } = await mounted()
+    act(() => { result.current.setImageMirror('tuna') })
+    await act(async () => { await result.current.downloadBuiltin(debianImg) })
+    expect(toast.warning).toHaveBeenCalledWith('清华大学镜像站未收录「debian-12-generic-amd64.qcow2」，请切换下载源')
+    expect(apiMock.post).not.toHaveBeenCalled()
+  })
+
+  // ---- 创建实例：SSH 公钥注入 + 创建后自动进控制台（可视化安装） ----
+  it('submits ssh_pub_keys when creating a KVM cloud instance', async () => {
+    const { result } = await mounted()
+    act(() => {
+      result.current.updateCreate('engine', 'kvm')
+      result.current.updateCreate('name', 'vm1')
+      result.current.updateCreate('image', 'debian-12-generic-amd64.qcow2')
+      result.current.updateCreate('password', 'pw123')
+      result.current.updateCreate('sshKeys', 'ssh-ed25519 AAAA1 a@b')
+    })
+    await act(async () => { await result.current.createInstance() })
+    expect(apiMock.post).toHaveBeenCalledWith('/virt/instances', expect.objectContaining({
+      engine: 'kvm', mode: 'cloud', ssh_pub_keys: 'ssh-ed25519 AAAA1 a@b'
+    }), expect.anything())
+  })
+
+  it('opens the VNC console automatically after an ISO create', async () => {
+    const { result } = await mounted()
+    apiMock.get.mockImplementation(async (url: string) => {
+      if (url === '/virt/check') return checkData
+      if (url === '/virt/instances') return [inst({ id: 9, engine: 'kvm', engine_name: 'KVM 虚拟机', type: 'vm', name: 'vm1' })]
+      if (url === '/virt/images') return { items: [], builtin_cloud: [] }
+      if (url === '/virt/tasks') return []
+      return []
+    })
+    act(() => {
+      result.current.updateCreate('engine', 'kvm')
+      result.current.updateCreate('name', 'vm1')
+      result.current.updateCreate('mode', 'iso')
+      result.current.updateCreate('image', 'debian-12.iso')
+    })
+    await act(async () => { await result.current.createInstance() })
+    // 创建 API 返回时实例尚未入库（长任务完成才 upsert）；同步列表出现 vm1 后自动打开 VNC
+    await waitFor(() => expect(result.current.consoleInst?.name).toBe('vm1'))
+    expect(result.current.consoleMode).toBe('vnc')
+  })
+
+  it('keeps the LXC create flow untouched by the auto console', async () => {
+    const { result } = await mounted()
+    act(() => {
+      result.current.updateCreate('engine', 'lxc')
+      result.current.updateCreate('name', 'web1')
+      result.current.updateCreate('vcpu', 1)
+      result.current.updateCreate('memGB', 1)
+      result.current.updateCreate('diskGB', 5)
+    })
+    await act(async () => { await result.current.createInstance() })
+    expect(apiMock.post).toHaveBeenCalledWith('/virt/instances', expect.objectContaining({ engine: 'lxc' }), expect.anything())
+    expect(result.current.consoleInst).toBeNull()
+  })
+
+  // ---- Windows 单独安装路径（guest_os + 清空 cloud-init 注入） ----
+  it('submits guest_os and clears cloud-init fields for Windows install', async () => {
+    const { result } = await mounted()
+    act(() => {
+      result.current.updateCreate('engine', 'kvm')
+      result.current.updateCreate('name', 'win11vm')
+      result.current.updateCreate('guestOS', 'win11')
+      result.current.updateCreate('mode', 'iso')
+      result.current.updateCreate('image', 'Win11.iso')
+      result.current.updateCreate('user', 'debian') // 残留账号应在提交时清空
+      result.current.updateCreate('password', 'pw')
+    })
+    await act(async () => { await result.current.createInstance() })
+    expect(apiMock.post).toHaveBeenCalledWith('/virt/instances', expect.objectContaining({
+      engine: 'kvm', mode: 'iso', guest_os: 'win11', user: '', password: '', ssh_pub_keys: ''
+    }), expect.anything())
+  })
+
+  it('leaves guest_os empty for Linux KVM creates', async () => {
+    const { result } = await mounted()
+    act(() => {
+      result.current.updateCreate('engine', 'kvm')
+      result.current.updateCreate('name', 'vm1')
+      result.current.updateCreate('image', 'debian-12-generic-amd64.qcow2')
+      result.current.updateCreate('password', 'pw')
+    })
+    await act(async () => { await result.current.createInstance() })
+    expect(apiMock.post).toHaveBeenCalledWith('/virt/instances', expect.objectContaining({
+      engine: 'kvm', guest_os: '', user: 'debian', password: 'pw'
+    }), expect.anything())
+  })
+
+  it('ejects ISO via the dedicated endpoint', async () => {
+    const { result } = await mounted()
+    await act(async () => { await result.current.ejectISO(inst({ id: 5, engine: 'kvm' })) })
+    expect(apiMock.post).toHaveBeenCalledWith('/virt/instances/5/eject-iso')
+  })
 })
