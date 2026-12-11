@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -61,6 +62,8 @@ type Site struct {
 	System       bool      `json:"system"`                      // 系统站点（面板反代等），不在网站页显示
 	SourceFile   string    `gorm:"size:256" json:"source_file"` // CLOUD-14：导入站点源配置（接管后指向备份路径）
 	Antimap      bool      `json:"antimap"`                     // 反测绘与蜜罐规则（genConf 注入 snippets/antimap-server.conf，站点管理 API 维护）
+	RealIPHeader string    `gorm:"size:64" json:"real_ip_header"` // 客户端真实 IP 请求头（CDN 透传 realip；空=不启用），如 X-Forwarded-For
+	RealIPFrom   string    `gorm:"size:256" json:"real_ip_from"`  // realip 信任网段（空格分隔 IP/CIDR；空=信任所有来源）
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -114,6 +117,9 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/antimap/uninstall", m.antimapUninstall)
 	g.POST("/:id/antimap/deploy", m.antimapDeploy)
 	g.POST("/:id/antimap/remove", m.antimapRemove)
+	// 站点客户端真实 IP（CDN 透传 realip）：每站点独立配置，genConf 注入
+	// set_real_ip_from / real_ip_header / real_ip_recursive
+	g.POST("/:id/realip", m.realipSet)
 }
 
 func (m *Module) Start() error {
@@ -132,6 +138,30 @@ func splitDomains(s string) []string {
 		}
 	}
 	return out
+}
+
+// realIPFromList realip 信任网段列表：配置为空时信任所有来源——CDN 回源网段
+// 不固定时的唯一可行口径（客户端伪造请求头可自行填假 IP，属开启功能时的已知
+// 取舍，real_ip_recursive on 已把非信任段伪造链剔除）；非空按空格/逗号/分号/
+// 换行拆分（与 Domains 同口径，逐项经 validate 校验）。
+func realIPFromList(from string) []string {
+	fields := splitDomains(from)
+	if len(fields) == 0 {
+		return []string{"0.0.0.0/0", "::/0"}
+	}
+	return fields
+}
+
+// headerNameRe HTTP 请求头名称白名单：字母开头，字母/数字/中划线/下划线。
+var headerNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+
+// validIPField realip 信任网段单项校验：单个 IP 或 CIDR（IPv4/IPv6 均可）。
+func validIPField(f string) bool {
+	if strings.Contains(f, "/") {
+		_, _, err := net.ParseCIDR(f)
+		return err == nil
+	}
+	return net.ParseIP(f) != nil
 }
 
 func genConf(s *Site) string {
@@ -157,6 +187,17 @@ func genConf(s *Site) string {
 		//（同 server 块两条同 code 的 error_page 会取先声明条目，双来源易歧义）。
 		w("    # 反测绘与蜜罐（404 归一/慢速陷阱/canary 令牌）——由面板站点管理维护，勿手工删除\n")
 		w("    include %s;\n", antimapInclude)
+	}
+	if s.RealIPHeader != "" {
+		// 客户端真实 IP（CDN 透传）：nginx realip 模块按信任网段把指定请求头还原
+		// 进 $remote_addr，访问日志、流量统计与反代透传给上游的 IP 均为真实访客。
+		// recursive on 自右向左跳过信任段 IP：CDN 回源追加的链路 IP 被剔除，
+		// 客户端伪造的头仅在整体位于信任网段之外时才可能生效。
+		w("    # 客户端真实 IP（CDN 透传）——由面板站点管理维护，勿手工删除\n")
+		for _, from := range realIPFromList(s.RealIPFrom) {
+			w("    set_real_ip_from %s;\n", from)
+		}
+		w("    real_ip_header %s;\n    real_ip_recursive on;\n", s.RealIPHeader)
 	}
 
 	switch s.Type {
@@ -420,6 +461,17 @@ func (m *Module) validate(s *Site) error {
 	case "", "direct", "cdn", "none":
 	default:
 		return fmt.Errorf("接入方式非法")
+	}
+	// 客户端真实 IP（CDN 透传）配置校验（/sites/:id/realip 独立端点也走这里）
+	if s.RealIPHeader != "" {
+		if !headerNameRe.MatchString(s.RealIPHeader) {
+			return fmt.Errorf("真实 IP 请求头名称非法（字母开头，仅字母/数字/中划线/下划线）")
+		}
+		for _, from := range splitDomains(s.RealIPFrom) {
+			if !validIPField(from) {
+				return fmt.Errorf("信任网段非法: %s（应为 IP 或 CIDR，如 173.245.48.0/20）", from)
+			}
+		}
 	}
 	return nil
 }

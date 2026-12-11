@@ -8,6 +8,7 @@ import { confirmBox, toast } from '../../feedback'
 export interface Site {
   id: number; name: string; type: 'static' | 'php' | 'proxy'; sub_type?: string; domains: string; root: string; php_socket?: string; upstream?: string
   locations?: string; ssl_cert?: string; ssl_key?: string; force_https?: boolean; dns_account_id?: number; access_mode?: string; enabled?: boolean; conf_exists?: boolean
+  real_ip_header?: string; real_ip_from?: string
 }
 export interface SiteForm {
   id: number; name: string; type: Site['type']; sub_type: string; domains: string; root: string; php_socket: string; upstream: string
@@ -17,6 +18,10 @@ export interface CDNConfig { package_id: number | null; sold_package_id: number 
 export interface AccessRow { domain: string; dns: string; cdn: string; ok: boolean; msg: string }
 export interface CertResult { ok: boolean; text: string }
 export interface AntimapSiteRow { id: number; name: string; type: string; antimap: boolean }
+
+// 请求头（CDN 真实 IP）预设：覆盖主流 CDN 透传头，其余走「自定义…」
+export const realIPPresets = ['X-Forwarded-For', 'X-Real-IP', 'CF-Connecting-IP', 'True-Client-IP']
+export const REALIP_CUSTOM = '__custom__'
 
 const AUTO_CERT = '__auto__'
 const emptyForm = (): SiteForm => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [], ssl_cert: '', force_https: false, dns_account_id: 0, access_mode: 'direct' })
@@ -135,6 +140,13 @@ export function useWebsiteModel() {
   const [antimapSites, setAntimapSites] = useState<AntimapSiteRow[]>([])
   const [antimapLoading, setAntimapLoading] = useState(false)
   const [antimapActing, setAntimapActing] = useState('') // 'deploy-<id>' | 'remove-<id>' | 'uninstall'
+  // 请求头（CDN 真实 IP，每站点独立配置）：hdrHeader ''=不启用 | 预设 | REALIP_CUSTOM
+  const [hdrDlg, setHdrDlg] = useState(false)
+  const [hdrSite, setHdrSite] = useState<Site | null>(null)
+  const [hdrHeader, setHdrHeader] = useState('')
+  const [hdrCustom, setHdrCustom] = useState('')
+  const [hdrFrom, setHdrFrom] = useState('')
+  const [hdrSaving, setHdrSaving] = useState(false)
 
   const typeFilter = subFilter || seg
   const filteredSites = typeFilter === 'all' ? sites : sites.filter((site) => siteCategory(site) === typeFilter)
@@ -429,6 +441,28 @@ export function useWebsiteModel() {
     } finally { setAntimapActing('') }
   }
 
+  // ---- 请求头（CDN 真实 IP，每站点独立配置，保存走 /sites/:id/realip 全链路重建 conf）----
+  const openHeaders = (site: Site) => {
+    setHdrSite(site)
+    const header = site.real_ip_header || ''
+    if (header && !realIPPresets.includes(header)) { setHdrHeader(REALIP_CUSTOM); setHdrCustom(header) }
+    else { setHdrHeader(header); setHdrCustom('') }
+    setHdrFrom((site.real_ip_from || '').split(' ').filter(Boolean).join('\n'))
+    setHdrDlg(true)
+  }
+  const saveHeaders = async () => {
+    if (!hdrSite || hdrSaving) return
+    const header = hdrHeader === REALIP_CUSTOM ? hdrCustom.trim() : hdrHeader
+    if (hdrHeader === REALIP_CUSTOM && !header) return toast.warning('请填写自定义请求头名称')
+    if (header && !/^[A-Za-z][A-Za-z0-9_-]*$/.test(header)) return toast.warning('请求头名称非法（字母开头，仅字母/数字/中划线/下划线）')
+    setHdrSaving(true)
+    try {
+      await api.post(`/sites/${hdrSite.id}/realip`, { header, from: hdrFrom })
+      toast.success(header ? '请求头配置已保存并重载 Nginx' : '请求头功能已关闭并重载 Nginx')
+      setHdrDlg(false); void load()
+    } finally { setHdrSaving(false) }
+  }
+
   const loadTrafficIPs = async (siteName = trafficSite, pageNumber = trafficPage, query = trafficQ) => {
     try { const result = await api.get('/traffic/ips', { params: { site: siteName, page: pageNumber, size: 10, sort: trafficSort, q: query } }) as { items?: any[]; total?: number }; setTrafficIPs(result.items || []); setTrafficTotal(result.total || 0) } catch { /* 静默 */ }
   }
@@ -446,6 +480,7 @@ export function useWebsiteModel() {
     trafficDlg, setTrafficDlg, trafficSite, trafficDays, setTrafficDays, trafficSummary, trafficIPs, trafficTotal, trafficPage, setTrafficPage, trafficSort, setTrafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,
     tplDlg, setTplDlg, tplIndexHTML, setTplIndexHTML, tpl404HTML, setTpl404HTML, tplSaving, openPlaceholderTpl, savePlaceholderTpl, resetPlaceholderTpl,
     antimapDlg, setAntimapDlg, antimapInstalled, antimapSites, antimapLoading, antimapActing, openAntimap, antimapDeploy, antimapRemove, antimapUninstall, loadAntimapStatus,
+    hdrDlg, setHdrDlg, hdrSite, hdrHeader, setHdrHeader, hdrCustom, setHdrCustom, hdrFrom, setHdrFrom, hdrSaving, openHeaders, saveHeaders,
     dnsProviderName: (id: string) => dnsProviders.find((provider) => provider.id === id)?.name || id,
     pkgLabel: (item: any) => `${item.package_name}（${item.traffic_remain_gb == null ? '' : Number(item.traffic_remain_gb) < 0 ? '流量不限' : `剩 ${item.traffic_remain_gb}GB`}${item.expires_at ? `，至 ${String(item.expires_at).slice(0, 10)}` : ''}${item.id ? `，#${item.id}` : ''}）`,
     pkgOptionValue, cdnPackageValue, setCDNPackage,
