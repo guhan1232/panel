@@ -1,5 +1,5 @@
 // SettingsScreen.kt —— 1.3.0 系统设置：面板名称 / 修改管理员密码 / 开放 API Token。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -44,9 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)

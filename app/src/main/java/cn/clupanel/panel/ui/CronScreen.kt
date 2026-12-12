@@ -1,5 +1,5 @@
 // CronScreen.kt —— 计划任务：列表 + 启停 + 立即执行 + 删除 + 执行日志 + 新建 shell 任务。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,12 +43,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.PageResp
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.Task
-import cn.hanyuxin.panel.data.TaskLog
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.PageResp
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.Task
+import cn.clupanel.panel.data.TaskLog
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.launch
 
 private val TASK_TYPES = mapOf(

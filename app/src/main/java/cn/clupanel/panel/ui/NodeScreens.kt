@@ -1,7 +1,7 @@
 // NodeScreens.kt —— 多机管理（设备总控中心）与单机管理（远程设备操作）：
 // ① MultiDeviceScreen：在线/离线汇总（最近上报 5 分钟内=在线）+ 设备卡列表 + 全员批量执行
 // ② NodeDetailScreen：设备信息卡 + 快捷命令宫格（系统信息/磁盘/内存/网络/进程）+ 自由 shell + 终端输出块 + 命令历史回填
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,11 +54,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.NodeItem
-import cn.hanyuxin.panel.data.UnauthorizedException
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.NodeItem
+import cn.clupanel.panel.data.UnauthorizedException
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.LocalDateTime

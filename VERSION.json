@@ -1,4 +1,4 @@
 {
-  "latest_version": "1.5.7",
-  "release_notes": "不再兼容旧版 hanyuxin 面板与旧协议：仅识别 clupanel:// 扫码/深链码（旧版面板请升级到 0.42.184+ 或按公告焕新重装）；移除内部兼容迁移逻辑；其余同 1.5.6（品牌云枢面板/CluPanel、产物 clupanel-panel-*.apk）"
+  "latest_version": "1.5.8",
+  "release_notes": "应用包名变更 cn.hanyuxin.panel → cn.clupanel.panel：老版本 APP 无法覆盖升级，需卸载重装 1.5.8（签名不变，重装后重新扫码绑定）；签名密钥文件同步更名 clupanel-panel.jks；其余同 1.5.7（仅识别 clupanel:// 扫码/深链码，旧版面板请升级到 0.42.185+ 或按公告焕新）"
 }

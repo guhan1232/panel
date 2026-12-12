@@ -1,5 +1,5 @@
 // DockerScreen.kt —— Docker 管理：状态概览 + 容器（启停/重启/删除/日志）+ 镜像（列表/拉取/清理）。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,10 +57,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.DockerOverview
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.DockerOverview
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive

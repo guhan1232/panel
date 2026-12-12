@@ -1,5 +1,5 @@
 // DatabaseScreen.kt —— 数据库管理：MySQL/PostgreSQL 双引擎，库列表/建库/删库 + 用户/授权。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
@@ -43,10 +43,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.DbStatus
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.DbStatus
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
@@ -98,7 +98,7 @@ fun DatabaseScreen(server: ServerInfo) {
                     apiGuard(onError = { loadErr = it.message }) {
                         Api.dbUsers(clientFor(server), "mysql").mapNotNull {
                             when (it) {
-                                is cn.hanyuxin.panel.data.DbUser -> "${it.user}@${it.host}"
+                                is cn.clupanel.panel.data.DbUser -> "${it.user}@${it.host}"
                                 is String -> it
                                 else -> null
                             }

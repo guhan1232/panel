@@ -1,5 +1,5 @@
 // MeScreens.kt —— 「我的」（系统设置：服务器信息/设备管理/生物识别锁/检查更新/退出）与消息中心。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import android.app.DownloadManager
 import android.content.Context
@@ -79,13 +79,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.PanelInfo
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.ServerStore
-import cn.hanyuxin.panel.data.SessionItem
-import cn.hanyuxin.panel.data.UpdateInfo
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.PanelInfo
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.ServerStore
+import cn.clupanel.panel.data.SessionItem
+import cn.clupanel.panel.data.UpdateInfo
+import cn.clupanel.panel.data.clientFor
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
@@ -469,13 +469,13 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val client = clientFor(server)
     var tab by remember { mutableIntStateOf(0) }
-    var rules by remember(server.host) { mutableStateOf<List<cn.hanyuxin.panel.data.AlertRule>?>(null) }
-    var events by remember(server.host) { mutableStateOf<cn.hanyuxin.panel.data.AlertEventsPage?>(null) }
+    var rules by remember(server.host) { mutableStateOf<List<cn.clupanel.panel.data.AlertRule>?>(null) }
+    var events by remember(server.host) { mutableStateOf<cn.clupanel.panel.data.AlertEventsPage?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var createOpen by remember { mutableStateOf(false) }
-    var editTarget by remember { mutableStateOf<cn.hanyuxin.panel.data.AlertRule?>(null) }
-    var delTarget by remember { mutableStateOf<cn.hanyuxin.panel.data.AlertRule?>(null) }
+    var editTarget by remember { mutableStateOf<cn.clupanel.panel.data.AlertRule?>(null) }
+    var delTarget by remember { mutableStateOf<cn.clupanel.panel.data.AlertRule?>(null) }
     var busyId by remember { mutableStateOf<Long?>(null) }
     // AL-2：触发历史分页（首页 50 条，「加载更多」逐页追加）
     var eventsPage by remember(server.host) { mutableIntStateOf(1) }
@@ -649,7 +649,7 @@ fun AlertsScreen(server: ServerInfo, onClose: () -> Unit) {
                         else -> null
                     }
                     if (dialogErr != null) return@TextButton
-                    val f = cn.hanyuxin.panel.data.AlertRule(
+                    val f = cn.clupanel.panel.data.AlertRule(
                         id = editing?.id ?: 0, name = name2, metric = metric, op = op,
                         threshold = th!!, duration_min = du!!, cooldown_min = cd!!,
                         node_id = editing?.node_id ?: 0,
@@ -717,7 +717,7 @@ fun QrCodeImage(content: String, modifier: Modifier = Modifier) {
 
 // ---- 两因素验证（TOTP）宝塔式：Web 显示二维码 → APP 扫码/粘贴 secret → APP 即验证器（显示动态码）----
 @Composable
-fun TwoFADialog(client: cn.hanyuxin.panel.data.PanelClient, onDismiss: () -> Unit, onChanged: (Boolean?) -> Unit, onScan: () -> Unit) {
+fun TwoFADialog(client: cn.clupanel.panel.data.PanelClient, onDismiss: () -> Unit, onChanged: (Boolean?) -> Unit, onScan: () -> Unit) {
 	val scope = rememberCoroutineScope()
 	var enabled by remember { mutableStateOf<Boolean?>(null) }
 	var secret by remember { mutableStateOf(ServerStore.totpSecret()) }

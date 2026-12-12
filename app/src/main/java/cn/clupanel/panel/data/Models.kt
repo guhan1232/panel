@@ -1,6 +1,6 @@
 // Models.kt —— 面板 /api 响应结构对应的 data class（docs/APP.md §6/§7）。
 // 字段名与后端 JSON 完全对齐；ignoreUnknownKeys 容忍后端加字段。
-package cn.hanyuxin.panel.data
+package cn.clupanel.panel.data
 
 import kotlinx.serialization.Serializable
 

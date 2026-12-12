@@ -1,6 +1,6 @@
 ﻿// Theme.kt —— 工行轻简风设计体系：红主色 + 青绿辅色 + 暖米白底 + 白卡；
 // 践行轻简精柔理念，深色跟随系统。旧语义色名保留作别名，便于存量引用。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme

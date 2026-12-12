@@ -1,5 +1,5 @@
 // AppStoreScreen.kt —— 软件商店：模板安装（含参数表单）+ 已装应用管理（升级/卸载/强卸两段式）。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,12 +60,12 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.ApiException
-import cn.hanyuxin.panel.data.AppInst
-import cn.hanyuxin.panel.data.AppTemplate
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.ApiException
+import cn.clupanel.panel.data.AppInst
+import cn.clupanel.panel.data.AppTemplate
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.launch
 
 @Composable

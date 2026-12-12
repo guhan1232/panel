@@ -3,7 +3,7 @@
 //    与 BuildConfig.VERSION_NAME 比对；APK 直链公开可下载，无需任何面板会话。
 // ② startAppUpdate：OkHttp 流式下载 + SHA256 校验（可选）+ FileProvider 拉起安装（从 MeScreens 迁出共享）。
 // ③ AppUpdateBanner：银行风「发现新版本」横幅卡（红主按钮 + 下载进度）。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -33,10 +33,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.BuildVersion
-import cn.hanyuxin.panel.data.Http
-import cn.hanyuxin.panel.data.UpdateInfo
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.BuildVersion
+import cn.clupanel.panel.data.Http
+import cn.clupanel.panel.data.UpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext

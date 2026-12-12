@@ -3,7 +3,7 @@
 // ② 工行式消息通知条（红色「消息」标签 + 系统信息）
 // ③ 「账户明细」式监控列表卡（CPU/内存/磁盘/负载=左右行：名称+细进度条+数值）
 // ④ 趋势卡（金融收益曲线位）+ 系统信息。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -69,11 +69,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.DashboardSummary
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.ServerStore
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.DashboardSummary
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.ServerStore
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.delay
 
 // 青绿渐变头（工行轻简风）：与 BankUi 共用同一品牌渐变

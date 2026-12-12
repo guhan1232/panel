@@ -1,6 +1,6 @@
 // ApiClient.kt —— OkHttp 网络层：Bearer 会话 + 入口 Cookie + 自签证书 TOFU 指纹锁定。
 // 安全设计见 docs/APP.md §8.4：首次连接记录服务器公钥指纹，后续连接指纹不一致立即断连。
-package cn.hanyuxin.panel.data
+package cn.clupanel.panel.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -116,11 +116,11 @@ object Http {
                     b.header("Cookie", "wm_entrance=${server.entrance}")
                 }
                 b.header("Accept", "application/json")
-                if (cn.hanyuxin.panel.BuildConfig.DEBUG) {
+                if (cn.clupanel.panel.BuildConfig.DEBUG) {
                     android.util.Log.d("AZHTTP", "REQ " + chain.request().method + " " + chain.request().url + " token?=" + (!token.isNullOrBlank()))
                 }
                 val resp = chain.proceed(b.build())
-                if (cn.hanyuxin.panel.BuildConfig.DEBUG) {
+                if (cn.clupanel.panel.BuildConfig.DEBUG) {
                     android.util.Log.d("AZHTTP", "RESP " + resp.code + " " + chain.request().url)
                 }
                 resp

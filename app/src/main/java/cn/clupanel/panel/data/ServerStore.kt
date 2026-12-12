@@ -1,6 +1,6 @@
 // ServerStore.kt —— 多服务器本地存储：服务器元数据 + 会话令牌 + TOFU 指纹。
 // 全部落 EncryptedSharedPreferences（androidx.security-crypto），见 docs/APP.md §4.3/§8.4。
-package cn.hanyuxin.panel.data
+package cn.clupanel.panel.data
 
 import android.content.Context
 import android.content.SharedPreferences
@@ -14,7 +14,7 @@ import kotlinx.serialization.json.Json
 
 @Serializable
 data class ServerInfo(
-    val host: String, // 如 https://154.8.165.155:27958 或 https://panel.hanyuxin.cn
+    val host: String, // 如 https://154.8.165.155:27958 或 https://panel.example.com
     val entrance: String = "",
     val name: String = "",
     val addedAt: Long = 0,

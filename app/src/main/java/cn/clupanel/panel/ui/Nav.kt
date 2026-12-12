@@ -1,5 +1,5 @@
 // Nav.kt —— 轻量路由栈（Overlay 覆盖式导航）+ 会话状态 + 根装配。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
@@ -54,10 +54,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import cn.hanyuxin.panel.data.Http
-import cn.hanyuxin.panel.data.QrData
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.ServerStore
+import cn.clupanel.panel.data.Http
+import cn.clupanel.panel.data.QrData
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.ServerStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -83,7 +83,7 @@ object Router {
         data class Proc(val server: ServerInfo) : Route()
         // 多机管理：设备总览 / 单机管理
         data class MultiDevice(val server: ServerInfo) : Route()
-        data class NodeDetail(val server: ServerInfo, val node: cn.hanyuxin.panel.data.NodeItem) : Route()
+        data class NodeDetail(val server: ServerInfo, val node: cn.clupanel.panel.data.NodeItem) : Route()
         data class Firewall(val server: ServerInfo) : Route()
         data class Certs(val server: ServerInfo) : Route()
         data class Audit(val server: ServerInfo) : Route()
@@ -120,7 +120,7 @@ object Session {
 suspend fun <T> apiGuard(onError: (Exception) -> Unit = {}, block: suspend () -> T): T? =
     try {
         block()
-    } catch (e: cn.hanyuxin.panel.data.UnauthorizedException) {
+    } catch (e: cn.clupanel.panel.data.UnauthorizedException) {
         Session.leave(clearToken = true)
         null
     } catch (e: Exception) {

@@ -1,5 +1,5 @@
 // PanelGroupScreens.kt —— 1.3.0 面板组三页：审计日志 / 通知与存储 / 用户管理。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,15 +51,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.AuditItem
-import cn.hanyuxin.panel.data.NotifyEmailCfg
-import cn.hanyuxin.panel.data.NotifyWebhookCfg
-import cn.hanyuxin.panel.data.S3Cfg
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.TermLogItem
-import cn.hanyuxin.panel.data.UserItem
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.AuditItem
+import cn.clupanel.panel.data.NotifyEmailCfg
+import cn.clupanel.panel.data.NotifyWebhookCfg
+import cn.clupanel.panel.data.S3Cfg
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.TermLogItem
+import cn.clupanel.panel.data.UserItem
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.launch
 
 // ---- 通用小件 ----

@@ -15,16 +15,16 @@ if (ksFile.exists()) {
 }
 
 android {
-    namespace = "cn.hanyuxin.panel"
+    namespace = "cn.clupanel.panel"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "cn.hanyuxin.panel"
+        applicationId = "cn.clupanel.panel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
-        versionName = "1.5.7"
+        versionCode = 34
+        versionName = "1.5.8"
     }
 
     if (ksFile.exists()) {

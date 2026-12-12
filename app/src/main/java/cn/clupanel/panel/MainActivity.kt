@@ -1,5 +1,5 @@
 // MainActivity.kt —— 单 Activity 入口 + 生物识别锁门（docs/APP.md §4.3）。
-package cn.hanyuxin.panel
+package cn.clupanel.panel
 
 import android.content.Intent
 import android.os.Bundle
@@ -31,11 +31,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import cn.hanyuxin.panel.data.QrData
-import cn.hanyuxin.panel.data.ServerStore
-import cn.hanyuxin.panel.ui.handleScan
-import cn.hanyuxin.panel.ui.AppTheme
-import cn.hanyuxin.panel.ui.RootApp
+import cn.clupanel.panel.data.QrData
+import cn.clupanel.panel.data.ServerStore
+import cn.clupanel.panel.ui.handleScan
+import cn.clupanel.panel.ui.AppTheme
+import cn.clupanel.panel.ui.RootApp
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

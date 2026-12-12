@@ -1,5 +1,5 @@
 // BankUi.kt —— 工行轻简风基础构件：青绿 Hero、白卡、页头、分组、宫格、通知条、空态。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border

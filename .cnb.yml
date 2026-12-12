@@ -2,7 +2,7 @@
 # CNB 云原生构建：每次 push 自动出 **正式签名** APK（与本地 assembleRelease 同签名：CN=Hanyuxin Panel），
 # 发布到仓库 Release 附件（tag: app-release）。
 #
-# 正式签名密钥以加密形态入库：keystore/hanyuxin-panel.jks.enc（AES-256-CBC + PBKDF2）。
+# 正式签名密钥以加密形态入库：keystore/clupanel-panel.jks.enc（AES-256-CBC + PBKDF2）。
 # 解密与签名密码来自仓库私密环境变量 KEYSTORE_PASS（CNB 仓库设置 → 环境变量，勾选私密）。
 # 未配置 KEYSTORE_PASS 时构建失败并提示，避免悄悄产出 Debug 签名版。
 azapp:
@@ -49,18 +49,18 @@ azapp:
         - name: 恢复正式签名密钥
           script: |
             openssl version
-            openssl enc -d -aes-256-cbc -pbkdf2 -in keystore/hanyuxin-panel.jks.enc -out keystore/hanyuxin-panel.jks -pass pass:"$KEYSTORE_PASS" \
+            openssl enc -d -aes-256-cbc -pbkdf2 -in keystore/clupanel-panel.jks.enc -out keystore/clupanel-panel.jks -pass pass:"$KEYSTORE_PASS" \
               || { echo "❌ 密钥解密失败：KEYSTORE_PASS 不正确"; exit 1; }
             cat > keystore.properties <<EOF
-            storeFile=keystore/hanyuxin-panel.jks
+            storeFile=keystore/clupanel-panel.jks
             storePassword=$KEYSTORE_PASS
             keyAlias=hanyuxin-panel
             keyPassword=$KEYSTORE_PASS
             EOF
             # 校验密钥库完整性与别名（防密码正确但文件损坏）
-            keytool -list -keystore keystore/hanyuxin-panel.jks -storepass "$KEYSTORE_PASS" -alias hanyuxin-panel >/dev/null \
+            keytool -list -keystore keystore/clupanel-panel.jks -storepass "$KEYSTORE_PASS" -alias hanyuxin-panel >/dev/null \
               || { echo "❌ 密钥库校验失败"; exit 1; }
-            echo "✓ 正式签名密钥已就绪（hanyuxin-panel）"
+            echo "✓ 正式签名密钥已就绪（clupanel-panel）"
         - name: 构建 Release APK（正式签名）
           script: |
             gradle assembleRelease --no-daemon --console=plain
@@ -166,7 +166,7 @@ azapp:
                 "$KEEP"|VERSION.json)
                   echo "保留: $A_NAME"
                   ;;
-                clupanel-panel-*.apk|hanyuxin-panel-*.apk)
+                clupanel-panel-*.apk|clupanel-panel-*.apk)
                   C=$(curl -sS -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/$REL_ID/assets/$A_ID") || C="ERR"
                   if [ "$C" = "200" ] || [ "$C" = "204" ]; then
                     echo "🗑️ 已删旧版: $A_NAME (id=$A_ID)"

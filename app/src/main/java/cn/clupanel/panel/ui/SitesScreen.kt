@@ -1,5 +1,5 @@
 // SitesScreen.kt —— 网站管理：列表 + 启停开关 + 详情（完整创建/编辑引导用 Web 端）。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
@@ -41,11 +41,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.ApiException
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.Site
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.ApiException
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.Site
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.launch
 
 @Composable

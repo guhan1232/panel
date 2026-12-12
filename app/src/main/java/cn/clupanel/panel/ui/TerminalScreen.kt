@@ -1,7 +1,7 @@
 // TerminalScreen.kt —— 服务器终端：WebSocket 连 /api/ws/terminal（本机）或 /api/ws/ssh?host_id=（SSH 主机，面板代理解密凭据）。
 // 深色终端区 + 键盘工具条（ESC/TAB/CTRL 系列/方向键）+ 历史命令回填 + 主机切换 + 断线重连。
 // 输入为 JSON 帧（{type:"input",data:"cmd\n"}），PTY 输出为文本帧（轻量 ANSI 清洗）。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -48,9 +48,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Http
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.ServerStore
+import cn.clupanel.panel.data.Http
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.ServerStore
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -101,7 +101,7 @@ fun TerminalScreen(server: ServerInfo) {
     // SSH 主机收藏列表（面板 /api/term/hosts）
     LaunchedEffect(server.host) {
         runCatching {
-            val pc = cn.hanyuxin.panel.data.PanelClient(server, ServerStore.token(server.host))
+            val pc = cn.clupanel.panel.data.PanelClient(server, ServerStore.token(server.host))
             hosts = pc.request<List<TermHostRef>>("GET", "/api/term/hosts") ?: emptyList()
         }
     }

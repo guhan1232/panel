@@ -1,5 +1,5 @@
 // FirewallCertsScreen.kt —— 防火墙（状态/规则增删/同步/防扫描）+ SSL 证书（列表/删除/上传 PEM/HTTP-01 申请）。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -42,12 +42,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.CertInfo
-import cn.hanyuxin.panel.data.FirewallRule
-import cn.hanyuxin.panel.data.FirewallStatus
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.CertInfo
+import cn.clupanel.panel.data.FirewallRule
+import cn.clupanel.panel.data.FirewallStatus
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.launch
 
 // ============ 防火墙 ============

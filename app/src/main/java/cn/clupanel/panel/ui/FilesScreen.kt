@@ -1,5 +1,5 @@
 // FilesScreen.kt —— 文件管理：浏览、mkdir/重命名/删除、上传下载、文本编辑（docs/APP.md §6.5）。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,11 +54,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.ApiException
-import cn.hanyuxin.panel.data.FileEntry
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.ApiException
+import cn.clupanel.panel.data.FileEntry
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,7 +70,7 @@ fun FilesScreen(server: ServerInfo) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var path by remember(server.host) { mutableStateOf("/") }
-    var listing by remember(path) { mutableStateOf<cn.hanyuxin.panel.data.FileList?>(null) }
+    var listing by remember(path) { mutableStateOf<cn.clupanel.panel.data.FileList?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }

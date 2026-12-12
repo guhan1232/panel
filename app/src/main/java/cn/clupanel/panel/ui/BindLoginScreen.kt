@@ -1,5 +1,5 @@
 // BindLoginScreen.kt —— 绑定码扫码后的免密登录执行页：自动 bind-login → 进入主界面。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
@@ -17,11 +17,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.ApiException
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.ServerStore
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.ApiException
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.ServerStore
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.launch
 import android.os.Build
 

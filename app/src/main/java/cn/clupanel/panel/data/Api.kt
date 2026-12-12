@@ -1,5 +1,5 @@
 // Api.kt —— 各业务模块的 API 封装（复用面板现有 /api/*，见 docs/APP.md §6）。
-package cn.hanyuxin.panel.data
+package cn.clupanel.panel.data
 
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -475,5 +475,5 @@ internal fun jsonObjToMap(o: kotlinx.serialization.json.JsonObject?): Map<String
 /** APP 当前版本号（与 build.gradle.kts versionName 同步）。 */
 object BuildVersion {
     /** 当前 APP 版本号（来自 build.gradle.kts versionName，构建期注入 BuildConfig）。 */
-    val CURRENT: String get() = cn.hanyuxin.panel.BuildConfig.VERSION_NAME
+    val CURRENT: String get() = cn.clupanel.panel.BuildConfig.VERSION_NAME
 }

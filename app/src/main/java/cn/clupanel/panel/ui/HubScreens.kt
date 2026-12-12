@@ -1,6 +1,6 @@
 // HubScreens.kt —— 工行轻简风功能中心：分组白卡 + 5 列宫格（红/青绿交替），
 // 以及「功能直达」全局搜索页（金融 APP 顶部搜索形态）。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,7 +51,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.ServerInfo
+import cn.clupanel.panel.data.ServerInfo
 
 private data class HubItem(val title: String, val icon: ImageVector, val tint: Color, val route: Router.Route)
 

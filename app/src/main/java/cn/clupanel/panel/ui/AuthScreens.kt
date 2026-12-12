@@ -1,5 +1,5 @@
 // AuthScreens.kt —— 服务器列表、手动添加、扫码、登录、扫码授权确认（docs/APP.md §5/§6.1）。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -81,14 +81,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.ApiException
-import cn.hanyuxin.panel.data.QrData
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.ServerStore
-import cn.hanyuxin.panel.data.UnauthorizedException
-import cn.hanyuxin.panel.data.UpdateInfo
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.ApiException
+import cn.clupanel.panel.data.QrData
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.ServerStore
+import cn.clupanel.panel.data.UnauthorizedException
+import cn.clupanel.panel.data.UpdateInfo
+import cn.clupanel.panel.data.clientFor
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -140,7 +140,7 @@ fun ServersScreen(onEnter: (ServerInfo) -> Unit, onAdd: () -> Unit, onScan: () -
                     Spacer(Modifier.width(9.dp))
                     Text("云枢面板", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Text(
-                        "v" + cn.hanyuxin.panel.BuildConfig.VERSION_NAME,
+                        "v" + cn.clupanel.panel.BuildConfig.VERSION_NAME,
                         color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp,
                     )
                 }

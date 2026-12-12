@@ -1,5 +1,5 @@
 // Components.kt —— 通用小组件：卡片、指标卡、Canvas 折线图、空态/错误条、设置行/分段器/搜索框等重构组件。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border

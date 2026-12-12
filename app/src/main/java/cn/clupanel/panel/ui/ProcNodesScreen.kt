@@ -1,6 +1,6 @@
 // ProcNodesScreen.kt —— 进程管理（列表/kill + systemd 服务控制）。
 // 节点管理已升级为「多机管理」，见 NodeScreens.kt（MultiDeviceScreen / NodeDetailScreen）。
-package cn.hanyuxin.panel.ui
+package cn.clupanel.panel.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,12 +41,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.hanyuxin.panel.data.Api
-import cn.hanyuxin.panel.data.NodeItem
-import cn.hanyuxin.panel.data.ProcInfo
-import cn.hanyuxin.panel.data.ServerInfo
-import cn.hanyuxin.panel.data.ServiceInfo
-import cn.hanyuxin.panel.data.clientFor
+import cn.clupanel.panel.data.Api
+import cn.clupanel.panel.data.NodeItem
+import cn.clupanel.panel.data.ProcInfo
+import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.ServiceInfo
+import cn.clupanel.panel.data.clientFor
 import kotlinx.coroutines.launch
 
 // ============ 进程管理 ============
