@@ -144,8 +144,11 @@ type OAuthIdentity struct {
 }
 
 // OpenDB 打开面板 SQLite 数据库（纯 Go 驱动，CGO_ENABLED=0 可编译），并自动迁移核心表。
-// D2：DSN 级 PRAGMA（busy_timeout/synchronous/journal_mode 对池中所有连接生效），
-// 连接池限 1——面板 QPS 低，单连接消除 SQLITE_BUSY 写冲突，busy_timeout 兜底。
+// D2：DSN 级 PRAGMA（busy_timeout/synchronous/journal_mode 对池中所有连接生效）。
+// C2（NET-OPT P1-4）：WAL 已允许并发读 + 单写，连接池从 1 放宽到 4——
+// 读请求不再排队等写；写仍由 SQLite 自身写锁 + busy_timeout(5000) 兜底串行化。
+// 字面上的读写分池需要给全部模块重接 *gorm.DB，在本面板的 QPS 下收益不成比例，
+// 故用"放大池 + WAL"达成同一目标（并发读不阻塞）。
 func OpenDB(dataDir string) (*gorm.DB, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
@@ -162,8 +165,8 @@ func OpenDB(dataDir string) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	sqlDB.SetMaxOpenConns(1)
-	sqlDB.SetMaxIdleConns(1)
+	sqlDB.SetMaxOpenConns(4)
+	sqlDB.SetMaxIdleConns(4)
 	if err := db.AutoMigrate(&User{}, &Session{}, &Setting{}, &TerminalLog{}, &OAuthIdentity{}); err != nil {
 		return nil, err
 	}
