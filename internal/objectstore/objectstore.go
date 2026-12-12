@@ -60,7 +60,16 @@ func Upload(ctx context.Context, c S3Config, localPath, objectName string) (stri
 	defer cancel()
 	object := c.Prefix + objectName
 	contentType := "application/octet-stream"
-	_, err = mc.FPutObject(ctx, c.Bucket, object, localPath, minio.PutObjectOptions{ContentType: contentType})
+	// NET-OPT P1-7（F1）：显式指定分片与并发——>8MiB 的备份走 multipart，分片
+	// 8MiB（minio-go 下限 5MiB）、NumThreads=2 并行上传；≤8MiB 自动单 PUT 不受影响。
+	// ReadAt 路径按 SectionReader 流式上传分片，分片不会整块驻留内存；
+	// 峰值内存需在真实 S3 环境下用大备份实测复核（文档 F1 要求）。
+	opts := minio.PutObjectOptions{
+		ContentType: contentType,
+		PartSize:    8 << 20,
+		NumThreads:  2,
+	}
+	_, err = mc.FPutObject(ctx, c.Bucket, object, localPath, opts)
 	if err != nil {
 		return "", err
 	}
