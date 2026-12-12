@@ -5,6 +5,7 @@ package node
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -533,33 +534,71 @@ func (m *Module) ExecOnNode(ctx context.Context, nodeID uint, script string, tim
 }
 
 // aggregateHourly 将聚合水位之后的小时指标汇总入 NodeMetricHourly（幂等，按 node+hour 去重）。
+// NET-OPT C1：聚合 SQL 必须用 SQLite 的 strftime（此前误用 MySQL 的 date_format，
+// 查询恒报错且被静默吞掉，小时表永远为空，3 天后原始指标清理即数据丢失）。
+// 水位查询同样修复：空表时 MAX(hour) 为 NULL，此前直接 Scan time.Time 报错提前返回，
+// 首次聚合永远不会执行。
+// node_metrics.time 由驱动按 UTC 存储，桶边界按本地时区取整（'localtime'），
+// 与前端月视图的本地时间口径一致。
 func (m *Module) aggregateHourly() {
-	var lastHour time.Time
-	if err := m.db.Model(&NodeMetricHourly{}).Select("MAX(hour)").Scan(&lastHour).Error; err != nil {
+	// 水位直接在 SQL 内取整点文本（本地时区），不依赖驱动的时间存储格式
+	var wmStr sql.NullString
+	if err := m.db.Model(&NodeMetricHourly{}).
+		Select("strftime('%Y-%m-%d %H:00:00', MAX(hour), 'localtime')").Row().Scan(&wmStr); err != nil {
+		slog.Warn("节点小时聚合水位查询失败", "err", err)
 		return
 	}
-	if lastHour.IsZero() {
+	var lastHour time.Time
+	if wmStr.Valid && wmStr.String != "" {
+		var perr error
+		lastHour, perr = time.ParseInLocation("2006-01-02 15:04:05", wmStr.String, time.Local)
+		if perr != nil {
+			slog.Warn("节点小时聚合水位解析失败", "wm", wmStr.String, "err", perr)
+			return
+		}
+	} else {
 		lastHour = time.Now().AddDate(0, 0, -1)
 	}
 	rows2, rerr := m.db.Raw(`SELECT node_id,`+
-		" date_format(time, '%Y-%m-%d %H:00:00') AS hr,"+
+		" strftime('%Y-%m-%d %H:00:00', time, 'localtime') AS hr,"+
 		" AVG(cpu) AS avg_cpu, MAX(cpu) AS max_cpu, AVG(mem_pct) AS avg_mem, MAX(mem_pct) AS max_mem,"+
 		" MAX(load1) AS max_load1, COUNT(*) AS samples "+
 		"FROM node_metrics WHERE time > ? GROUP BY node_id, hr HAVING COUNT(*) >= 2", lastHour).Rows()
-	if rerr == nil {
-		defer rows2.Close()
-		for rows2.Next() {
-			var nodeID uint
-			var hr time.Time
-			var avgCPU, maxCPU, avgMem, maxMem, maxLoad float64
-			var samples int
-			if rows2.Scan(&nodeID, &hr, &avgCPU, &maxCPU, &avgMem, &maxMem, &maxLoad, &samples) == nil {
-				var cnt int64
-				m.db.Model(&NodeMetricHourly{}).Where("node_id = ? AND hour = ?", nodeID, hr).Count(&cnt)
-				if cnt == 0 {
-					m.db.Create(&NodeMetricHourly{NodeID: nodeID, Hour: hr, AvgCPU: avgCPU, MaxCPU: maxCPU, AvgMem: avgMem, MaxMem: maxMem, MaxLoad1: maxLoad, Samples: samples})
-				}
-			}
+	if rerr != nil {
+		slog.Warn("节点小时聚合查询失败", "err", rerr)
+		return
+	}
+	// 先收集全部聚合行并关闭游标再写库：连接池只有 1 条写连接，
+	// 在 Rows 迭代期间嵌套 Count/Create 会互相等待造成死锁
+	type hourAgg struct {
+		nodeID                          uint
+		hr                              time.Time
+		avgCPU, maxCPU, avgMem, maxMem  float64
+		maxLoad                         float64
+		samples                         int
+	}
+	var aggs []hourAgg
+	for rows2.Next() {
+		var a hourAgg
+		var hrStr string
+		if rows2.Scan(&a.nodeID, &hrStr, &a.avgCPU, &a.maxCPU, &a.avgMem, &a.maxMem, &a.maxLoad, &a.samples) != nil {
+			continue
+		}
+		// strftime 返回的是文本时间（本地时区），驱动不会自动转为 time.Time，这里显式解析
+		hr, perr := time.ParseInLocation("2006-01-02 15:04:05", hrStr, time.Local)
+		if perr != nil {
+			slog.Warn("节点小时聚合时间解析失败", "hr", hrStr, "err", perr)
+			continue
+		}
+		a.hr = hr
+		aggs = append(aggs, a)
+	}
+	rows2.Close()
+	for _, a := range aggs {
+		var cnt int64
+		m.db.Model(&NodeMetricHourly{}).Where("node_id = ? AND hour = ?", a.nodeID, a.hr).Count(&cnt)
+		if cnt == 0 {
+			m.db.Create(&NodeMetricHourly{NodeID: a.nodeID, Hour: a.hr, AvgCPU: a.avgCPU, MaxCPU: a.maxCPU, AvgMem: a.avgMem, MaxMem: a.maxMem, MaxLoad1: a.maxLoad, Samples: a.samples})
 		}
 	}
 }

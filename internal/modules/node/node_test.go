@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	sqlite "github.com/glebarez/sqlite"
@@ -109,4 +110,59 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+// NET-OPT P0-1（C1）：小时聚合此前误用 MySQL date_format（SQLite 无此函数）且错误
+// 被静默吞掉——原始指标 3 天清理后小时表始终为空，等于数据丢失。本用例写入同一
+// 节点同一小时的若干采样，调用 aggregateHourly 后必须落一行聚合，且均值/峰值正确。
+func TestAggregateHourly(t *testing.T) {
+	db := nodeTestDB(t)
+	m := New(db)
+	if err := db.AutoMigrate(&Node{}, &NodeMetric{}, &NodeMetricHourly{}); err != nil {
+		t.Fatal(err)
+	}
+	node := Node{Name: "agg-node", Hostname: "h", IP: "10.0.0.1"}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 同一小时内的 2 条采样：CPU 20%/40% → 均值 30 峰值 40；内存 50%/70% → 均值 60 峰值 70
+	base := time.Now().Add(-2 * time.Minute)
+	samples := []NodeMetric{
+		{NodeID: node.ID, Time: base, CPU: 20, MemPct: 50, MemUsed: 1, MemTotal: 2, Load1: 1.5},
+		{NodeID: node.ID, Time: base.Add(time.Minute), CPU: 40, MemPct: 70, MemUsed: 1, MemTotal: 2, Load1: 2.5},
+	}
+	if err := db.Create(&samples).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	m.aggregateHourly()
+
+	var rows []NodeMetricHourly
+	if err := db.Where("node_id = ?", node.ID).Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("同一小时应聚合为 1 行，实际 %d 行", len(rows))
+	}
+	r := rows[0]
+	if r.AvgCPU != 30 || r.MaxCPU != 40 {
+		t.Fatalf("CPU 均值/峰值不符: avg=%v max=%v", r.AvgCPU, r.MaxCPU)
+	}
+	if r.AvgMem != 60 || r.MaxMem != 70 {
+		t.Fatalf("内存均值/峰值不符: avg=%v max=%v", r.AvgMem, r.MaxMem)
+	}
+	if r.MaxLoad1 != 2.5 || r.Samples != 2 {
+		t.Fatalf("负载峰值/样本数不符: load=%v samples=%d", r.MaxLoad1, r.Samples)
+	}
+	// 时区口径：聚合桶必须落在采样的本地整点（'localtime'），不能偏到 UTC 桶
+	if got, want := r.Hour.In(time.Local).Format("2006-01-02 15"), base.Format("2006-01-02 15"); got != want {
+		t.Fatalf("聚合桶时区不符: got=%s want=%s", got, want)
+	}
+	// 幂等：重复聚合不产生重复行
+	m.aggregateHourly()
+	var cnt int64
+	db.Model(&NodeMetricHourly{}).Where("node_id = ?", node.ID).Count(&cnt)
+	if cnt != 1 {
+		t.Fatalf("重复聚合应保持 1 行，实际 %d 行", cnt)
+	}
 }
