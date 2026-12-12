@@ -7,24 +7,33 @@
 >   协议 `clupanel://`、TOTP issuer、桌面数据目录 `%AppData%\CluPanel`、nginx conf/日志
 >   `clupanel_*` 与 `log_format clupanel`、审计/防火墙导出文件名、软件商店单元 `clupanel-app-*`、
 >   Agent 路径 `/opt/clupanel-agent`、临时文件前缀、`__clu*` JS 标识、i18n 键 `clupanel-locale`。
-> - 仅保留：仓库地址/go module `cnb.cool/hanyuxin/panel`、ReTunnel 仓库 URL、用户域名
->   `hanyuxin.cn`、内置 CA 名称（`mianbanzjg`/`rootcag`/`frp-classic-ca`）、`digong` 兼容回退、
->   `release/upgrade-manifest.json`（版本点产物，下版 CI 按新名回写）。
-> - **兼容层已整体移除（2026-12-12 二次决策，panel-v0.42.184 + APP 1.5.7 已发版闭环）**：
->   用户拍板「不再兼容老的 hanyuxin 设备，重装测试机+发公告让用户焕新」——上述 v0.42.183/1.5.6
+> - **仅保留清单第三次收紧（2026-12-12 三次决策，panel-v0.42.185 + APP 1.5.8 已发版闭环）**：
+>   用户拍板「除了仓库地址和更新源不动以外其他都要动」——旧保留项再削减：
+>   `hanyuxin.cn` 域名示例→`example.com`/`clupanel.cn` 中性化（placeholder/注释/测试 fixture）、
+>   `digong` 兼容回退删除（restart/restore 仅认 clupanel）、发版邮箱 `git@clupanel.cn`
+>   **失败回退 `git@hanyuxin.cn`**（CNB 帐号实名邮箱，pre-receive 校验未注册邮箱拒绝——
+>   帐号身份与仓库地址同级保留）、azapp Kotlin 包名 `cn.hanyuxin.panel`→`cn.clupanel.panel`
+>   （目录树/namespace/applicationId 全量迁移，老 APP 须卸载重装）、签名密钥文件
+>   `clupanel-panel.jks.enc`（git mv 同名迁移；keystore 内部 alias `hanyuxin-panel` 与证书
+>   CN=Hanyuxin Panel 为密钥库实名/证书事实，无法变更仅保留）。测试 fixture SAN 改为
+>   `[example.org, *.example.com, 1.2.3.4]`（语义同构：精确/泛域/裸域/多级拒绝）。
+> - 兼容层已整体移除（2026-12-12 二次决策，panel-v0.42.184 + APP 1.5.7 发版闭环）：
+>   用户拍板「不再兼容老的 hanyuxin 设备，重装测试机+发公告让用户焕新」——v0.42.183/1.5.6
 >   曾引入的迁移兼容层（install.sh 旧安装搬迁、nginx 旧前缀 conf rename、旧应用单元 rename、
 >   旧 Agent 双名单、桌面旧数据目录搬迁、旧 `hanyuxin://` 码解析兼容、升级残留双模式清理、
 >   系统源旧备份后缀兼容、APP 旧协议归一化/旧 scheme/存储迁移）已全部删除，
 >   仅支持 clupanel 全新安装；老用户须卸载重装焕新（公告由用户发布）。
 > - 验证：go vet/test 全仓 EXIT=0、tsc+vitest 全绿、web/dist 已重建、脚本语法检查通过。
 > - **azapp 分支同步（2026-12-12）**：APP 文案与显示名（app_name「云枢面板」）、协议
->   `clupanel://`、产物名 `clupanel-panel-*.apk`；1.5.7 起移除旧协议归一化/旧 scheme/存储迁移；
->   仅保留：Kotlin 包名/applicationId `cn.hanyuxin.panel`（覆盖安装协议）、签名材料
->   `hanyuxin-panel.jks` 与别名、签名证书 CN=Hanyuxin Panel（身份不可变）、密钥仓库
->   `hanyuxin/panel-secrets` URL。**CI 陷阱实录**：.cnb.yml 是隐藏文件 rg 默认不搜，单独
->   sed 时保护清单漏了 `hanyuxin/panel-secrets` URL 致 pipeline init `GetResourceAccess`
->   失败——已修复重推（5a8121d9）；sed「寒语馨面板」→「云枢面板面板」重复二字已全仓修正。
->   发版核验：1.5.6 APK 88fd69b8…c23、1.5.7 APK 5998be10…6c81 均与 VERSION.json 一致。
+>   `clupanel://`、产物名 `clupanel-panel-*.apk`；1.5.7 起移除旧协议归一化/旧 scheme/存储迁移。
+>   **CI 陷阱实录**：① .cnb.yml 是隐藏文件 rg 默认不搜，单独 sed 时保护清单漏了
+>   `hanyuxin/panel-secrets` URL 致 pipeline init `GetResourceAccess` 失败——已修复重推（5a8121d9）；
+>   ② sed「寒语馨面板」→「云枢面板面板」重复二字已全仓修正；③ 发版回写邮箱改
+>   `git@clupanel.cn` 被 pre-receive 拒绝（CNB 帐号实名邮箱，805bddf5 恢复）；
+>   ④ 密钥引用改名后未 git mv 实际 .enc 文件致解密 404（443d2896 前置修复——**改文件引用
+>   必须同步 git mv 实体文件**）。
+>   发版核验：1.5.6 APK 88fd69b8…c23、1.5.7 APK 5998be10…6c81、1.5.8 APK f0461597…d4aa
+>   均与 VERSION.json 一致。
 > - CNB 平台仓库本身未改名（用户选择仓库不动）。
 > - 以下原文的「A 级不动」清单保留作历史参考，**不再代表当前口径**。
 
