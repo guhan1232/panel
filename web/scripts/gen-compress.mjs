@@ -2,11 +2,11 @@
 // 生成 .gz/.br 同名兄弟文件，运行时 ServeStatic 按客户端 Accept-Encoding 直接发送，
 // 不再逐请求压缩。仅新增文件、不改写原文件；woff2/png 等已压缩格式跳过。
 import { readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 
-const dist = fileURLToPath(new URL('../dist', import.meta.url))
+const dist = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
 const EXTENSIONS = new Set(['.js', '.css', '.html', '.svg', '.json', '.txt'])
 const MIN_BYTES = 1024
 
