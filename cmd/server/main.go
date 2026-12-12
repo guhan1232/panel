@@ -108,8 +108,9 @@ func main() {
 	r.GET("/s/:code", authSvc.HandleEntrance)
 
 	// API：全部经过入口防护；登录之外的接口需要会话
+	// NET-OPT P1-6（E3）：gzip 为组内最外层中间件，覆盖整条 /api 响应链
 	auditMod := audit.New(db, cfg.DataDir)
-	api := r.Group("/api", authSvc.EntranceRequired(), audit.Middleware(auditMod))
+	api := r.Group("/api", core.Gzip(), authSvc.EntranceRequired(), audit.Middleware(auditMod))
 	authSvc.Register(api)
 	protected := api.Group("", authSvc.Middleware())
 	authSvc.RegisterAdmin(protected)      // 用户管理（仅 admin）
