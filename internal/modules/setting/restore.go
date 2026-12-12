@@ -235,8 +235,7 @@ func (m *Module) launchRestore(dir string, items []string) error {
 		run = execx.Run
 	}
 	service := ""
-	// 更名迁移兼容：候选依次为新服务名 clupanel、旧品牌 hanyuxin、更早的 digong
-	for _, candidate := range []string{"clupanel", "hanyuxin", "digong"} {
+	for _, candidate := range []string{"clupanel", "digong"} {
 		if _, code, err := run("setting:restore", 10*time.Second, "systemctl", "is-active", "--quiet", candidate); err == nil && code == 0 {
 			service = candidate
 			break

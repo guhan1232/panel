@@ -259,8 +259,6 @@ func confPath(name string, enabled bool) string {
 // 文件名用中划线，避开站点 conf 的 clupanel_<name>.conf 命名空间。
 const logFormatFile = "clupanel-logformat.conf"
 
-// logFormatLegacyFile 旧品牌日志格式定义文件名（迁移时删除，由新文件替代）。
-const logFormatLegacyFile = "hanyuxin-logformat.conf"
 
 // logFormatContent combined 基础上追加 xff 字段：CDN 回源时 $remote_addr 是
 // CDN 节点 IP，X-Forwarded-For 的最左侧非内网 IP 才是真实访客。
@@ -274,53 +272,6 @@ log_format clupanel '$remote_addr - $remote_user [$time_local] '
 // accLogPlainRe 匹配「未指定格式名」的站点 access_log 行（已带 clupanel 的不匹配）。
 var accLogPlainRe = regexp.MustCompile(`(?m)^(\s*)access_log\s+(/var/log/nginx/clupanel_[^\s;]+\.access\.log)\s*;`)
 
-// migrateLegacyNginxNames 更名迁移：旧品牌 hanyuxin_ 前缀的站点 conf（含 .conf.off）
-// 一律 rename 为 clupanel_ 前缀，同时把 conf 内容里的旧安装路径 /opt/hanyuxin 与旧
-// 日志格式名 hanyuxin 替换为新名；旧日志格式定义文件直接删除（EnsureLogFormat 会重写）。
-// 存量站点零改动接续工作；幂等：无旧前缀文件时零操作。
-func migrateLegacyNginxNames(confDir string) {
-	entries, err := os.ReadDir(confDir)
-	if err != nil {
-		return
-	}
-	renamed := 0
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasPrefix(name, "hanyuxin") {
-			continue
-		}
-		full := filepath.Join(confDir, name)
-		if name == logFormatLegacyFile {
-			if err := os.Remove(full); err == nil {
-				renamed++
-			}
-			continue
-		}
-		if !strings.HasPrefix(name, "hanyuxin_") ||
-			(!strings.HasSuffix(name, ".conf") && !strings.HasSuffix(name, ".conf.off")) {
-			continue
-		}
-		data, err := os.ReadFile(full)
-		if err != nil {
-			continue
-		}
-		text := strings.ReplaceAll(string(data), "/opt/hanyuxin", "/opt/clupanel")
-		text = strings.ReplaceAll(text, "log_format hanyuxin", "log_format clupanel")
-		text = strings.ReplaceAll(text, " hanyuxin;", " clupanel;")
-		if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
-			slog.Warn("旧品牌站点 conf 内容迁移失败", "file", full, "err", err)
-			continue
-		}
-		if err := os.Rename(full, filepath.Join(confDir, strings.Replace(name, "hanyuxin_", "clupanel_", 1))); err != nil {
-			slog.Warn("旧品牌站点 conf 迁移失败", "file", full, "err", err)
-			continue
-		}
-		renamed++
-	}
-	if renamed > 0 {
-		slog.Info("已将旧品牌 hanyuxin_ 前缀 nginx 配置迁移为 clupanel_ 前缀", "files", renamed)
-	}
-}
 
 // EnsureLogFormat 确保 Nginx 站点日志使用带 X-Forwarded-For 的 clupanel 格式（幂等，可重复调用）：
 //  1. 写入/校准 conf.d/clupanel-logformat.conf；
@@ -335,7 +286,7 @@ func (m *Module) EnsureLogFormat() error {
 	if _, err := os.Stat(r.dir); err != nil {
 		return nil // 未安装 nginx
 	}
-	migrateLegacyNginxNames(r.dir)
+
 	type edit struct {
 		path    string
 		orig    []byte

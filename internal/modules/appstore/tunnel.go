@@ -442,9 +442,8 @@ func (m *Module) scanSystemd() []tunnelInst {
 		if unit == "" || len(f) < 4 {
 			continue
 		}
-		// 面板自管单元已由 panel 来源收录（旧品牌 hanyuxin-app-* 迁移前同样跳过）
-		if strings.HasPrefix(unit, "clupanel-app-") || unit == "clupanel.service" ||
-			strings.HasPrefix(unit, "hanyuxin-app-") || unit == "hanyuxin.service" {
+		// 面板自管单元已由 panel 来源收录
+		if strings.HasPrefix(unit, "clupanel-app-") || unit == "clupanel.service" {
 			continue
 		}
 		tl := matchTunnelTool(unit)

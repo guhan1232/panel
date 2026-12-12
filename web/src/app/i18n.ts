@@ -57,8 +57,7 @@ const dictionaries: Record<string, Record<string, string>> = {
 
 function storedLocale(): string {
   if (typeof localStorage === 'undefined') return 'zh-CN'
-  // 更名迁移：旧品牌 localStorage 键 hanyuxin-locale 作为回退
-  return localStorage.getItem('clupanel-locale') || localStorage.getItem('hanyuxin-locale') || 'zh-CN'
+  return localStorage.getItem('clupanel-locale') || 'zh-CN'
 }
 
 let locale = storedLocale()

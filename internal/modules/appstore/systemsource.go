@@ -19,19 +19,6 @@ import (
 // sysBackupSuffix 原始源文件备份后缀（首次换源时写入，恢复官方源用；不覆盖）。
 const sysBackupSuffix = ".clupanel-orig"
 
-// sysBackupLegacySuffix 旧品牌备份后缀（更名迁移兼容：存量机器旧备份仍可恢复）。
-const sysBackupLegacySuffix = ".hanyuxin-orig"
-
-// sysBackupFile 返回 path 对应的有效备份文件：优先新后缀，其次旧品牌后缀，均无则返回新后缀路径。
-func sysBackupFile(path string) string {
-	if _, err := os.Stat(path + sysBackupSuffix); err == nil {
-		return path + sysBackupSuffix
-	}
-	if _, err := os.Stat(path + sysBackupLegacySuffix); err == nil {
-		return path + sysBackupLegacySuffix
-	}
-	return path + sysBackupSuffix
-}
 
 // sysTargets 可选的系统源目标（official + 有 apt 镜像收录的 SoftwareSource）。
 func sysTargets() []map[string]string {
@@ -125,14 +112,15 @@ func mirrorRoot(target string) (ubuntuRoot, debianRoot string, ok bool) {
 
 // backupOnce 首次换源前备份源文件（原始文件只备份一次，恢复官方源用）。
 func backupOnce(path string) error {
-	if _, err := os.Stat(sysBackupFile(path)); err == nil {
-		return nil // 已有备份（含旧品牌后缀）：保留最初原始版本
+	bak := path + sysBackupSuffix
+	if _, err := os.Stat(bak); err == nil {
+		return nil // 已有备份：保留最初原始版本
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path+sysBackupSuffix, data, 0o644)
+	return os.WriteFile(bak, data, 0o644)
 }
 
 // rewriteAPT 按目标重写 apt 源内容（行级重组，保留 options/suite/components 结构）。
@@ -250,7 +238,7 @@ func sysSourceGet(c *gin.Context) {
 	_ = hasBackup
 	backup := false
 	for _, f := range aptSourceFiles() {
-		if _, err := os.Stat(sysBackupFile(f)); err == nil {
+		if _, err := os.Stat(f + sysBackupSuffix); err == nil {
 			backup = true
 			break
 		}
@@ -368,10 +356,10 @@ func sysSourceSet(c *gin.Context) {
 	}
 	// official：恢复备份
 	for _, f := range repoFiles {
-		bak := sysBackupFile(f)
+		bak := f + sysBackupSuffix
 		if data, err := os.ReadFile(bak); err == nil {
 			_ = os.WriteFile(f, data, 0o644)
-		} else if strings.HasSuffix(f, "clupanel-base.repo") || strings.HasSuffix(f, "hanyuxin-base.repo") {
+		} else if strings.HasSuffix(f, "clupanel-base.repo") {
 			_ = os.Remove(f)
 		}
 	}
@@ -384,7 +372,7 @@ func sysSourceRestore(c *gin.Context) {
 	files := aptSourceFiles()
 	restored := 0
 	for _, f := range files {
-		bak := sysBackupFile(f)
+		bak := f + sysBackupSuffix
 		data, err := os.ReadFile(bak)
 		if err != nil {
 			continue

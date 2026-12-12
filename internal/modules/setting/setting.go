@@ -449,7 +449,7 @@ func (m *Module) writePanelCertAndRestart(certPEM, keyPEM []byte, panelDir, mode
 	}
 	go func() {
 		time.Sleep(800 * time.Millisecond)
-		if _, _, err := execx.RunShell("setting:tls", 30*time.Second, "systemctl restart clupanel 2>/dev/null || systemctl restart hanyuxin 2>/dev/null || systemctl restart digong 2>/dev/null"); err != nil {
+		if _, _, err := execx.RunShell("setting:tls", 30*time.Second, "systemctl restart clupanel || systemctl restart digong 2>/dev/null"); err != nil {
 			slog.Warn("systemctl 重启不可用，改用 exec 自重启")
 			exe, _ := os.Executable()
 			if exePath, _ := filepath.Abs(exe); exePath != "" {
@@ -1168,7 +1168,7 @@ func (m *Module) runUpgrade(req upgradeApplyReq) {
 
 	// 异步重启（systemd 环境由守护进程拉起；否则 exec 自身）
 	time.Sleep(800 * time.Millisecond)
-	if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart clupanel 2>/dev/null || systemctl restart hanyuxin 2>/dev/null || systemctl restart digong 2>/dev/null"); err != nil {
+	if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart clupanel || systemctl restart digong 2>/dev/null"); err != nil {
 		slog.Warn("systemctl 重启不可用，改用 exec 自重启")
 		_ = syscall.Exec(exePath, os.Args, os.Environ())
 	}
@@ -1230,23 +1230,18 @@ func cleanupUpgradeResiduals(dir, exeBase, tmpDir string) {
 	drop(filepath.Join(dir, exeBase+".bak"))
 	drop(filepath.Join(dir, exeBase+".new"))
 	// install.sh 升级模式：带时间戳备份（匹配 clupanel.bak-<时间戳>，
-	// 与面板内升级的固定名 clupanel.bak 互不干扰，两处都清无副作用）。
-	// 更名迁移兼容：旧品牌 hanyuxin.bak-* / hanyuxin-upgrade-* 残留一并清理
-	for _, pattern := range []string{"clupanel.bak-*", "hanyuxin.bak-*"} {
-		if matches, err := filepath.Glob(filepath.Join(dir, pattern)); err == nil {
-			for _, p := range matches {
-				drop(p)
-			}
+	// 与面板内升级的固定名 clupanel.bak 互不干扰，两处都清无副作用）
+	if matches, err := filepath.Glob(filepath.Join(dir, "clupanel.bak-*")); err == nil {
+		for _, p := range matches {
+			drop(p)
 		}
 	}
 	// 系统临时目录：下载临时文件（当前版本 defer 已清；强杀残留按 mtime
 	// 超 24h 才清——下载超时上限 10 分钟，阈值留足裕量绝不误删进行中任务）
-	for _, pattern := range []string{"clupanel-upgrade-*", "hanyuxin-upgrade-*"} {
-		if matches, err := filepath.Glob(filepath.Join(tmpDir, pattern)); err == nil {
-			for _, p := range matches {
-				if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) > 24*time.Hour {
-					drop(p)
-				}
+	if matches, err := filepath.Glob(filepath.Join(tmpDir, "clupanel-upgrade-*")); err == nil {
+		for _, p := range matches {
+			if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) > 24*time.Hour {
+				drop(p)
 			}
 		}
 	}

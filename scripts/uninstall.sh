@@ -22,10 +22,7 @@ done
 
 systemctl disable --now clupanel 2>/dev/null || true
 rm -f /etc/systemd/system/clupanel.service
-# 更名迁移兼容：旧品牌服务/单元/journald 配置一并清理
-systemctl disable --now hanyuxin 2>/dev/null || true
-rm -f /etc/systemd/system/hanyuxin.service
-rm -f /etc/systemd/journald.conf.d/90-clupanel.conf /etc/systemd/journald.conf.d/90-hanyuxin.conf
+rm -f /etc/systemd/journald.conf.d/90-clupanel.conf
 systemctl daemon-reload
 
 remove_owned_runtime_link() {
@@ -45,8 +42,8 @@ remove_owned_runtime_link() {
 for runtime in node npm java; do
   remove_owned_runtime_link "/usr/local/bin/$runtime"
 done
-for u in /etc/systemd/system/clupanel-app-*.service /etc/systemd/system/hanyuxin-app-*.service; do
-  [ -e "$u" ] || continue
+for u in /etc/systemd/system/clupanel-app-*.service; do
+  [ -e "$u" ] || break
   unit=$(basename "$u")
   systemctl disable --now "$unit" 2>/dev/null || true
   rm -f "$u"
@@ -55,11 +52,9 @@ systemctl daemon-reload 2>/dev/null || true
 
 if [ "$PURGE" -eq 1 ]; then
   rm -rf "$INSTALL_DIR"
-  rm -rf /opt/hanyuxin /opt/hanyuxin.migrated-* 2>/dev/null || true
   echo "已完全卸载（含 $INSTALL_DIR 下全部应用数据与配置）"
   echo "注意: 容器与 named volume 未删除，可用 docker ps / docker volume ls 检查清理"
 else
   echo "面板服务已移除，数据保留在 $INSTALL_DIR（应用数据: $INSTALL_DIR/data/apps/）"
   echo "彻底删除请执行: sudo bash uninstall.sh --purge-data"
-  ls -d /opt/hanyuxin.migrated-* 2>/dev/null && echo "提示: 检测到旧品牌迁移残留目录，确认无需回滚后可手动删除"
 fi

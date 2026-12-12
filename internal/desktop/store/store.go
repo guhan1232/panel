@@ -93,7 +93,6 @@ type Store struct {
 }
 
 // DataDir 数据目录（%AppData%\CluPanel\desktop；测试可覆盖）。
-// 首次运行发现旧版目录（%AppData%\HanyuxinPanel\desktop）时整体搬迁，老用户服务器列表无损。
 func DataDir() string {
 	if p := os.Getenv("CLU_DESKTOP_PROFILE"); p != "" {
 		return p
@@ -102,17 +101,7 @@ func DataDir() string {
 	if err != nil || base == "" {
 		base = "."
 	}
-	dir := filepath.Join(base, "CluPanel", "desktop")
-	legacy := filepath.Join(base, "HanyuxinPanel", "desktop")
-	if _, err := os.Stat(dir); err != nil {
-		if _, err2 := os.Stat(legacy); err2 == nil {
-			_ = os.MkdirAll(filepath.Dir(dir), 0o700)
-			if err3 := os.Rename(legacy, dir); err3 == nil {
-				_ = os.RemoveAll(filepath.Dir(legacy)) // 搬空后清掉旧壳目录
-			}
-		}
-	}
-	return dir
+	return filepath.Join(base, "CluPanel", "desktop")
 }
 
 // ProfileDir WebView2 用户数据目录（登录会话持久化）。
@@ -421,19 +410,11 @@ func (sv *Server) BindCredentials() (string, error) {
 
 // ---- 地址解析与拼接 ----
 
-// normalizeQRProto 兼容旧版品牌协议：hanyuxin:// 与 clupanel:// 等价处理。
-func normalizeQRProto(text string) string {
-	if strings.HasPrefix(text, "hanyuxin://") {
-		return "clupanel://" + strings.TrimPrefix(text, "hanyuxin://")
-	}
-	return text
-}
-
 // ParseBindText 解析绑定/登录二维码内容或完整面板地址。
 // 支持：clupanel://bind（提取 key）、clupanel://login（key 一次性忽略）、
-// https://host:port/s/<code>、https://host:port；旧版 hanyuxin:// 码同样识别。
+// https://host:port/s/<code>、https://host:port。
 func ParseBindText(text string) (host, entrance, key string) {
-	text = normalizeQRProto(strings.TrimSpace(text))
+	text = strings.TrimSpace(text)
 	if text == "" {
 		return "", "", ""
 	}
@@ -456,7 +437,7 @@ func ParseBindText(text string) (host, entrance, key string) {
 
 // BindName 解析二维码 name 参数。
 func BindName(text string) string {
-	text = normalizeQRProto(strings.TrimSpace(text))
+	text = strings.TrimSpace(text)
 	if !strings.HasPrefix(text, "clupanel://") {
 		return ""
 	}

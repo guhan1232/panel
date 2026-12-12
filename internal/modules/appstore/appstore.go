@@ -16,7 +16,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -1525,7 +1524,7 @@ func (m *Module) Start() error {
 	if err := m.db.AutoMigrate(&AppInst{}); err != nil {
 		return err
 	}
-	go migrateLegacyUnits() // 更名迁移：旧品牌 hanyuxin-app-* 单元 rename（不阻塞启动）
+
 	m.EnsureDefaultSource() // 默认脚本仓库（jiaoben 分支）清单 + 后台自动刷新
 	// 后台预取版本缓存（nginx pool 海外拉取较慢；启动预热让安装对话框秒开）
 	go func() {
@@ -1812,38 +1811,6 @@ func (m *Module) composeFile(name string) string {
 
 func (m *Module) unitName(name string) string { return "clupanel-app-" + name }
 
-// migrateLegacyUnits 更名迁移：把旧品牌 hanyuxin-app-*.service 单元文件 rename 为
-// clupanel-app-*.service（仅文件名变更，不影响运行中进程，应用下次 restart 走新名）。
-// 幂等：无旧前缀单元时零操作；目标已存在（已迁移）时删除旧文件；rename 发生才 daemon-reload。
-func migrateLegacyUnits() {
-	const unitDir = "/etc/systemd/system"
-	matches, err := filepath.Glob(filepath.Join(unitDir, "hanyuxin-app-*.service"))
-	if err != nil || len(matches) == 0 {
-		return
-	}
-	changed := false
-	for _, old := range matches {
-		base := filepath.Base(old)
-		neu := filepath.Join(unitDir, "clupanel-app-"+strings.TrimPrefix(base, "hanyuxin-app-"))
-		if _, err := os.Stat(neu); err == nil {
-			_ = os.Remove(old) // 已迁移过：清掉残留旧文件
-			changed = true
-			continue
-		}
-		if err := os.Rename(old, neu); err != nil {
-			slog.Warn("旧品牌应用单元迁移失败", "unit", old, "err", err)
-			continue
-		}
-		changed = true
-	}
-	if changed {
-		if out, e := exec.Command("systemctl", "daemon-reload").CombinedOutput(); e != nil {
-			slog.Warn("单元迁移后 daemon-reload 失败", "err", e, "out", strings.TrimSpace(string(out)))
-		} else {
-			slog.Info("已将旧品牌 hanyuxin-app-* 单元迁移为 clupanel-app-*")
-		}
-	}
-}
 
 func composeArgs(file string, args ...string) []string {
 	return append([]string{"compose", "-f", file}, args...)

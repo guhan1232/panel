@@ -255,11 +255,9 @@ func (m *Module) sshInstall(c *gin.Context) {
 	}
 
 	// 4. Agent 二进制：本机同目录优先（stdin 流上传），否则目标机 curl 下载
-	// legacyStop：更名迁移——旧品牌 hanyuxin-agent 的服务/进程一并停止
-	legacyStop := "systemctl stop clupanel-agent 2>/dev/null; systemctl stop hanyuxin-agent 2>/dev/null; pkill -f " + agentInstallBin + " 2>/dev/null; pkill -f /opt/hanyuxin-agent/hanyuxin-agent 2>/dev/null; true"
 	if local := localAgentBinary(arch); local != "" {
 		// 覆盖运行中的二进制会 ETXTBSY（Text file busy），先停旧服务
-		_, _, _ = sshRun(client, 30*time.Second, legacyStop)
+		_, _, _ = sshRun(client, 30*time.Second, "systemctl stop clupanel-agent 2>/dev/null; pkill -f "+agentInstallBin+" 2>/dev/null; true")
 		slog.Info("SSH 接入：上传本机 agent", "local", local, "host", req.Host, "remote", agentInstallBin)
 		if err := sshUpload(client, 10*time.Minute, local, agentInstallBin); err != nil {
 			core.Err(c, 500, "上传 Agent 失败: "+err.Error())
@@ -267,7 +265,7 @@ func (m *Module) sshInstall(c *gin.Context) {
 		}
 	} else {
 		// 覆盖运行中的二进制会 ETXTBSY，先停旧服务
-		_, _, _ = sshRun(client, 30*time.Second, legacyStop)
+		_, _, _ = sshRun(client, 30*time.Second, "systemctl stop clupanel-agent 2>/dev/null; pkill -f "+agentInstallBin+" 2>/dev/null; true")
 		dlURL := agentURLDefault(arch)
 		if req.AgentURL != "" {
 			dlURL = req.AgentURL
@@ -311,8 +309,7 @@ func (m *Module) sshInstall(c *gin.Context) {
 		hasSystemd = true
 	}
 	if hasSystemd {
-		// 更名迁移：旧品牌 hanyuxin-agent 单元先停用并删除，防开机自启拉起双 Agent
-		_, _, _ = sshRun(client, 15*time.Second, "systemctl disable --now hanyuxin-agent 2>/dev/null; rm -f /etc/systemd/system/hanyuxin-agent.service")
+
 		// unit 内容含 token/地址，base64 传输避免 shell 转义问题
 		unit := "[Unit]\nDescription=clupanel panel agent\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart=" + launch + "\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n"
 		b64 := base64.StdEncoding.EncodeToString([]byte(unit))

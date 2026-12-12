@@ -49,30 +49,6 @@ die() { echo -e "\033[31m安装失败: \033[0m$*" >&2; exit 1; }
 [[ "$(uname -s)" == "Linux" ]] || die "面板仅支持 Linux"
 [[ $EUID -eq 0 ]] || die "请使用 root 运行"
 
-# ---- 0. 旧品牌安装自动迁移（hanyuxin -> clupanel）----
-# 检测旧安装目录 /opt/hanyuxin：停旧服务 → 数据整体搬迁到新目录 → 旧二进制改名 →
-# 清理旧 systemd/journald 配置 → 旧目录改名保留为 .migrated-<时间戳> 兜底回滚。
-# 迁移后继续走常规安装/升级流程（新目录已有旧版二进制，--upgrade 语义不受影响）。
-OLD_DIR=/opt/hanyuxin
-OLD_SERVICE=hanyuxin
-MIGRATED=0
-if [[ -d "$OLD_DIR" && ! -f "$INSTALL_DIR/config.yaml" ]]; then
-  log "检测到旧版安装 $OLD_DIR，自动迁移到 $INSTALL_DIR"
-  systemctl stop "$OLD_SERVICE" 2>/dev/null || true
-  mkdir -p "$INSTALL_DIR"
-  cp -a "$OLD_DIR/." "$INSTALL_DIR/" || die "迁移旧数据失败（$OLD_DIR -> $INSTALL_DIR）"
-  if [[ -f "$INSTALL_DIR/hanyuxin" ]]; then
-    mv -f "$INSTALL_DIR/hanyuxin" "$INSTALL_DIR/clupanel"
-    chmod +x "$INSTALL_DIR/clupanel"
-  fi
-  systemctl disable --now "$OLD_SERVICE" 2>/dev/null || true
-  rm -f "/etc/systemd/system/${OLD_SERVICE}.service"
-  rm -f "/etc/systemd/journald.conf.d/90-${OLD_SERVICE}.conf"
-  systemctl daemon-reload 2>/dev/null || true
-  mv "$OLD_DIR" "${OLD_DIR}.migrated-$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
-  MIGRATED=1
-  log "迁移完成，旧目录保留为 ${OLD_DIR}.migrated-*（确认运行正常后可手动删除）"
-fi
 
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -85,9 +61,8 @@ esac
 # python3/openssl 仅 --ca-cert/--ca-key 自定义 CA 模式需要，进入该分支时再检查
 command -v curl >/dev/null || die "需要 curl"
 
-# 升级语义：已安装且未显式 --upgrade 时提示用 --upgrade（--force 覆盖此检查；
-# 刚完成旧品牌迁移时跳过提示，让一次脚本调用完成迁移+安装新版）
-if [[ "$MIGRATED" == "0" && -x "$INSTALL_DIR/clupanel" && "$UPGRADE" == "0" && "$FORCE" == "0" && -z "$BIN_ARG" ]]; then
+# 升级语义：已安装且未显式 --upgrade 时提示用 --upgrade（--force 覆盖此检查）
+if [[ -x "$INSTALL_DIR/clupanel" && "$UPGRADE" == "0" && "$FORCE" == "0" && -z "$BIN_ARG" ]]; then
   echo -e "\033[33m检测到已安装 $INSTALL_DIR/clupanel。\033[0m"
   echo "  升级版本请使用: bash $0 --upgrade"
   echo "  强制重装请使用: bash $0 --force"
