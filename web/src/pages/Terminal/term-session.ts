@@ -32,6 +32,8 @@ export class TermTab {
   private destroyed = false
   private container: HTMLElement | null = null
   private ro: ResizeObserver | null = null
+  // NET-OPT P0-6/B1：PTY 输出改二进制帧，流式解码器跨帧拼接多字节字符
+  private decoder = new TextDecoder()
   onStatus: (id: number, status: string) => void = () => {}
   onIdle: (message: string) => void = () => {}
 
@@ -97,6 +99,7 @@ export class TermTab {
     }
     const socket = new WebSocket(url)
     this.ws = socket
+    socket.binaryType = 'arraybuffer'
     socket.onopen = () => {
       if (this.destroyed || this.ws !== socket) return
       if (this.mode === 'ssh' && !this.hostId && cred) socket.send(JSON.stringify(cred))
@@ -104,7 +107,12 @@ export class TermTab {
     }
     socket.onmessage = (event) => {
       if (this.destroyed || this.ws !== socket) return
-      if (typeof event.data === 'string' && event.data.startsWith('{"type":')) {
+      if (typeof event.data !== 'string') {
+        // NET-OPT P0-6/B1：PTY 原始字节（二进制帧）——流式解码跨帧拼接 UTF-8 多字节字符
+        this.term.write(this.decoder.decode(event.data, { stream: true }))
+        return
+      }
+      if (event.data.startsWith('{"type":')) {
         try {
           const message = JSON.parse(event.data) as TabMsg
           if (message.type === 'connected') { this.term.writeln('\x1b[32m[已连接 ' + (message.data || '') + ']\x1b[0m'); return }

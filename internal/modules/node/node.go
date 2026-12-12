@@ -3,11 +3,13 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -122,6 +124,7 @@ type pendingExec struct {
 type pendingFileCall struct {
 	ch     chan fileResult
 	nodeID uint
+	chunks []byte // NET-OPT P0-5：分片读取的原始字节累积（仅在 HandleAgent 读循环内访问）
 }
 
 type termBridge struct {
@@ -130,14 +133,17 @@ type termBridge struct {
 	nodeID uint
 }
 
-// writeOutput 串行写终端输出并带写期限（NET-OPT A4，与 term 包 wsWriter 同一做法）：
+// writeOutput 串行写终端输出并带写期限（NET-OPT P0-6/A4，与 term 包 wsWriter 同一做法）：
+// 输出统一走二进制帧——PTY 原始字节按文本帧发时多字节 UTF-8 字符可能被帧边界切断，
+// 每帧单独看都是非法 UTF-8（表现为中文乱码，部分浏览器直接断开）。浏览器端用
+// TextDecoder 流式解码跨帧拼接。
 // 浏览器卡住时无期限写会阻塞 agent 读循环，把该节点的指标入库、命令结果全部堵死；
 // 写失败即关闭浏览器连接，让桥的收尾流程退出。
-func (b *termBridge) writeOutput(payload string) {
+func (b *termBridge) writeOutput(payload []byte) {
 	b.wmu.Lock()
 	defer b.wmu.Unlock()
 	_ = b.ws.SetWriteDeadline(time.Now().Add(agentWriteTimeout))
-	if err := b.ws.WriteMessage(websocket.TextMessage, []byte(payload)); err != nil {
+	if err := b.ws.WriteMessage(websocket.BinaryMessage, payload); err != nil {
 		_ = b.ws.Close()
 	}
 }
@@ -345,10 +351,21 @@ func (m *Module) HandleAgent(c *gin.Context) {
 
 	for {
 		ws.SetReadDeadline(time.Now().Add(readIdleTimeout))
-		var msg agentMsg
-		if err := ws.ReadJSON(&msg); err != nil {
+		mt, data, err := ws.ReadMessage()
+		if err != nil {
 			slog.Info("节点断开", "name", name, "err", err)
 			return
+		}
+		// NET-OPT B4：新版 agent 的终端输出为二进制帧（termID\npayload），
+		// 去掉 base64+JSON 双重封装；旧版 agent 仍走下面的 JSON 文本帧路径
+		if mt == websocket.BinaryMessage {
+			m.routeTermFrame(node.ID, data)
+			continue
+		}
+		var msg agentMsg
+		if err := json.Unmarshal(data, &msg); err != nil {
+			slog.Warn("节点消息解析失败", "name", name, "err", err)
+			continue
 		}
 		switch msg.Type {
 		case "metric":
@@ -370,12 +387,28 @@ func (m *Module) HandleAgent(c *gin.Context) {
 				pc.ch <- execResult{Output: msg.Output, Exit: msg.Exit, Err: msg.Err}
 			}
 			m.hub.mu.Unlock()
+		case "file_chunk":
+			// NET-OPT P0-5（A6/F2）：文件分片读取。旧版 agent 不发此类型；
+			// 分片按 1MB 原始字节（base64 后约 1.37MB）低于面板 4MB 单帧上限，
+			// 超大文件不再触发整条连接被读上限关闭。
+			m.hub.mu.Lock()
+			if pf, ok := m.hub.pendingFile[msg.ID]; ok && pf.nodeID == node.ID {
+				if raw, derr := base64.StdEncoding.DecodeString(msg.Data); derr == nil {
+					pf.chunks = append(pf.chunks, raw...)
+				}
+			}
+			m.hub.mu.Unlock()
 		case "file_result":
 			m.hub.mu.Lock()
 			// DATA-05：仅发起节点本连接的响应被接受
 			if pf, ok := m.hub.pendingFile[msg.ID]; ok && pf.nodeID == node.ID {
 				delete(m.hub.pendingFile, msg.ID)
-				pf.ch <- fileResult{Err: msg.Err, Data: msg.Data, DataB64: msg.DataB64, Entries: msg.Entries}
+				// 分片读取（新版 agent）：终帧不带 Data，把累积的原始字节编码回 base64
+				dataOut := msg.Data
+				if dataOut == "" && len(pf.chunks) > 0 {
+					dataOut = base64.StdEncoding.EncodeToString(pf.chunks)
+				}
+				pf.ch <- fileResult{Err: msg.Err, Data: dataOut, DataB64: msg.DataB64, Entries: msg.Entries}
 			}
 			m.hub.mu.Unlock()
 		case "term_out":
@@ -384,15 +417,29 @@ func (m *Module) HandleAgent(c *gin.Context) {
 			m.hub.mu.Unlock()
 			// DATA-05：终端输出仅回给发起节点绑定的桥
 			if b != nil && b.nodeID == node.ID {
-				payload := msg.Output
+				payload := []byte(msg.Output)
 				if msg.DataB64 {
 					if dec, err := base64.StdEncoding.DecodeString(msg.Output); err == nil {
-						payload = string(dec)
+						payload = dec
 					}
 				}
 				b.writeOutput(payload)
 			}
 		}
+	}
+}
+
+// routeTermFrame 新版 agent 终端输出二进制帧：termID\npayload（NET-OPT B4）。
+func (m *Module) routeTermFrame(nodeID uint, data []byte) {
+	idx := bytes.IndexByte(data, '\n')
+	if idx <= 0 {
+		return
+	}
+	m.hub.mu.Lock()
+	b := m.hub.terms[string(data[:idx])]
+	m.hub.mu.Unlock()
+	if b != nil && b.nodeID == nodeID {
+		b.writeOutput(data[idx+1:])
 	}
 }
 
@@ -790,6 +837,8 @@ func (m *Module) HandleNodeTerm(c *gin.Context) {
 	}
 	defer ws.Close()
 	ws.SetReadLimit(64 << 10) // 终端单帧输入上限
+	cols := uint16(parseIntDefault(c.Query("cols"), 120))
+	rows := uint16(parseIntDefault(c.Query("rows"), 32))
 	rec := term.NewLineRecorder(c.GetString("user"), m.db)
 	termID := fmt.Sprintf("t%d", m.hub.termSeq.Add(1))
 	// NET-OPT A5：先注册终端桥再下发 term_open——agent 首批输出可能先于注册到达，
@@ -797,7 +846,8 @@ func (m *Module) HandleNodeTerm(c *gin.Context) {
 	m.hub.mu.Lock()
 	m.hub.terms[termID] = &termBridge{ws: ws, nodeID: ac.nodeID}
 	m.hub.mu.Unlock()
-	if err := ac.send(map[string]any{"type": "term_open", "id": termID}); err != nil {
+	// NET-OPT B3：term_open 携带初始窗口尺寸，agent 以 PTY 启动 shell
+	if err := ac.send(map[string]any{"type": "term_open", "id": termID, "cols": cols, "rows": rows}); err != nil {
 		m.hub.mu.Lock()
 		delete(m.hub.terms, termID)
 		m.hub.mu.Unlock()
@@ -817,7 +867,25 @@ func (m *Module) HandleNodeTerm(c *gin.Context) {
 			if err != nil {
 				return
 			}
-			_ = mt
+			// 前端 JSON 帧：input（含留痕）/ resize（窗口尺寸转发给 agent PTY）；
+			// 其他内容按旧协议裸字符串输入兜底
+			var fm struct {
+				Type string `json:"type"`
+				Data string `json:"data"`
+				Cols uint16 `json:"cols"`
+				Rows uint16 `json:"rows"`
+			}
+			if mt == websocket.TextMessage && bytes.HasPrefix(msg, []byte(`{"type":"`)) &&
+				json.Unmarshal(msg, &fm) == nil && (fm.Type == "input" || fm.Type == "resize") {
+				switch fm.Type {
+				case "input":
+					_ = ac.send(map[string]any{"type": "term_in", "id": termID, "data": base64.StdEncoding.EncodeToString([]byte(fm.Data))})
+					rec.Feed(fm.Data)
+				case "resize":
+					_ = ac.send(map[string]any{"type": "term_resize", "id": termID, "cols": fm.Cols, "rows": fm.Rows})
+				}
+				continue
+			}
 			data := base64.StdEncoding.EncodeToString(msg)
 			_ = ac.send(map[string]any{"type": "term_in", "id": termID, "data": data})
 			rec.Feed(string(msg))
@@ -827,4 +895,11 @@ func (m *Module) HandleNodeTerm(c *gin.Context) {
 	case <-done:
 	case <-time.After(6 * time.Hour):
 	}
+}
+
+func parseIntDefault(s string, def int) int {
+	if n, err := strconv.Atoi(s); err == nil && n > 0 && n < 500 {
+		return n
+	}
+	return def
 }

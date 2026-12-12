@@ -17,7 +17,6 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -34,6 +33,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/platform"
 )
 
 type fileEntry struct {
@@ -80,6 +80,8 @@ type msgIn struct {
 	Path       string `json:"path,omitempty"`
 	Data       string `json:"data,omitempty"` // file write 的 base64 内容 / term_in 输入
 	Force      bool   `json:"force,omitempty"`
+	Cols       uint16 `json:"cols,omitempty"` // term_open/term_resize 窗口尺寸（NET-OPT B3）
+	Rows       uint16 `json:"rows,omitempty"`
 }
 
 type conn struct {
@@ -101,6 +103,13 @@ const (
 // NET-OPT A9：exec/file 并发上限，超出的在 channel 上排队（面板侧各有超时兜底）。
 var taskSlots = make(chan struct{}, 8)
 
+// NET-OPT P0-5：文件分片参数。片大小不超过 1MB 原始字节，保证 base64 编码后
+// 仍低于面板 4MB 单帧读上限。
+const (
+	fileChunkSize = 1 << 20
+	maxFileRead   = 8 << 20
+)
+
 // execCancels 运行中脚本执行任务的取消函数注册表（execID → cancel）。
 // RUN-11 取消协议：面板下发 exec_cancel 时终止对应远端脚本进程——
 // 取消成功必须表示副作用停止，不靠面板侧放弃等待来伪造。
@@ -111,6 +120,18 @@ func (c *conn) send(v any) error {
 	defer c.mu.Unlock()
 	_ = c.ws.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 	if err := c.ws.WriteJSON(v); err != nil {
+		_ = c.ws.Close()
+		return err
+	}
+	return nil
+}
+
+// sendBinary 二进制帧发送（NET-OPT B4）：终端输出不再走 JSON+base64 文本帧。
+func (c *conn) sendBinary(p []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.ws.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+	if err := c.ws.WriteMessage(websocket.BinaryMessage, p); err != nil {
 		_ = c.ws.Close()
 		return err
 	}
@@ -279,6 +300,8 @@ func run(server, token, nodeName, hostname, caPin string, quit <-chan os.Signal)
 			handleTermOpen(c, in)
 		case "term_in":
 			handleTermIn(in)
+		case "term_resize":
+			handleTermResize(in)
 		case "term_close":
 			handleTermClose(in)
 		}
@@ -397,7 +420,11 @@ func handleFile(c *conn, in msgIn) {
 		}
 		res.Entries = out
 	case "read":
-		// 先 Stat 判大小再读：超限文件不再整体读入内存
+		// NET-OPT P0-5（A6/F2）：分片流式读取——1MB 一片（base64 后约 1.37MB，
+		// 低于面板 4MB 单帧读上限），先发 file_chunk 若干再发不带 Data 的
+		// file_result 终帧。旧版 agent 的"整文件单帧"超过 4MB 时会被面板
+		// SetReadLimit 直接关闭整条连接。老面板会忽略 file_chunk（未知类型），
+		// 升级顺序：先面板后 agent。
 		fi, err := os.Stat(in.Path)
 		if err != nil {
 			res.Err = err.Error()
@@ -407,17 +434,33 @@ func handleFile(c *conn, in msgIn) {
 			res.Err = "不能读取目录"
 			break
 		}
-		if fi.Size() > 8<<20 {
+		if fi.Size() > maxFileRead {
 			res.Err = "文件超过 8MB，请用其他方式传输"
 			break
 		}
-		data, err := os.ReadFile(in.Path)
+		f, err := os.Open(in.Path)
 		if err != nil {
 			res.Err = err.Error()
 			break
 		}
-		res.Data = base64.StdEncoding.EncodeToString(data)
-		res.DataB64 = true
+		buf := make([]byte, fileChunkSize)
+		for {
+			n, rerr := f.Read(buf)
+			if n > 0 {
+				if serr := c.send(msgOut{Type: "file_chunk", ID: in.ID, Data: base64.StdEncoding.EncodeToString(buf[:n])}); serr != nil {
+					_ = f.Close()
+					return // 连接已断，终帧无从送达，面板侧断开清理会失败该调用
+				}
+			}
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				res.Err = rerr.Error()
+				break
+			}
+		}
+		_ = f.Close()
 	case "write":
 		data, err := base64.StdEncoding.DecodeString(in.Data)
 		if err != nil {
@@ -464,12 +507,12 @@ func deleteDenied(p string) bool {
 	return false
 }
 
-// ---- 节点终端：bash 子进程流式转发 ----
+// ---- 节点终端：PTY 子进程流式转发 ----
 
+// agentTerm NET-OPT B3：终端以 PTY 启动（有 TTY、可传窗口大小），
+// 替代此前 StdinPipe/StdoutPipe 的无 TTY 方式。
 type agentTerm struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	c     *conn
+	t *platform.Terminal
 }
 
 var terms = struct {
@@ -478,47 +521,31 @@ var terms = struct {
 }{m: map[string]*agentTerm{}}
 
 func handleTermOpen(c *conn, in msgIn) {
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		if _, err := os.Stat("/bin/bash"); err == nil {
-			shell = "/bin/bash"
-		} else {
-			shell = "/bin/sh"
-		}
-	}
-	cmd := exec.Command(shell, "-i")
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	stdin, err := cmd.StdinPipe()
+	t, err := platform.StartAgentTerminal(in.Cols, in.Rows)
 	if err != nil {
 		_ = c.send(msgOut{Type: "term_out", ID: in.ID, Output: "打开终端失败: " + err.Error()})
 		return
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = c.send(msgOut{Type: "term_out", ID: in.ID, Output: "打开终端失败: " + err.Error()})
-		return
-	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		_ = c.send(msgOut{Type: "term_out", ID: in.ID, Output: "启动 shell 失败: " + err.Error()})
-		return
-	}
-	t := &agentTerm{cmd: cmd, stdin: stdin, c: c}
 	terms.mu.Lock()
-	terms.m[in.ID] = t
+	terms.m[in.ID] = &agentTerm{t: t}
 	terms.mu.Unlock()
-	slog.Info("节点终端会话开启", "id", in.ID)
+	slog.Info("节点终端会话开启", "id", in.ID, "cols", in.Cols, "rows", in.Rows)
+	// NET-OPT B4：输出走二进制帧（termID\npayload），去掉 base64+JSON 双重封装
+	// （体积省约三分之一，面板也不用再解码）；读缓冲 64KB 自然合并突发输出。
 	go func() {
-		buf := make([]byte, 4096)
+		prefix := []byte(in.ID + "\n")
+		buf := make([]byte, 64<<10)
 		for {
-			nr, err := stdout.Read(buf)
+			nr, rerr := t.Read(buf)
 			if nr > 0 {
-				chunk := base64.StdEncoding.EncodeToString(buf[:nr])
-				if err := c.send(msgOut{Type: "term_out", ID: in.ID, Output: chunk, DataB64: true}); err != nil {
+				frame := make([]byte, 0, len(prefix)+nr)
+				frame = append(frame, prefix...)
+				frame = append(frame, buf[:nr]...)
+				if serr := c.sendBinary(frame); serr != nil {
 					break
 				}
 			}
-			if err != nil {
+			if rerr != nil {
 				_ = c.send(msgOut{Type: "term_out", ID: in.ID, Output: "\r\n[会话已结束]"})
 				break
 			}
@@ -526,7 +553,7 @@ func handleTermOpen(c *conn, in msgIn) {
 		terms.mu.Lock()
 		delete(terms.m, in.ID)
 		terms.mu.Unlock()
-		_ = cmd.Wait()
+		t.Close()
 	}()
 }
 
@@ -539,7 +566,17 @@ func handleTermIn(in msgIn) {
 	}
 	data, err := base64.StdEncoding.DecodeString(in.Data)
 	if err == nil {
-		_, _ = t.stdin.Write(data)
+		_, _ = t.t.Write(data)
+	}
+}
+
+// handleTermResize NET-OPT B3：窗口尺寸变化同步到 PTY。
+func handleTermResize(in msgIn) {
+	terms.mu.Lock()
+	t := terms.m[in.ID]
+	terms.mu.Unlock()
+	if t != nil {
+		_ = t.t.Resize(in.Cols, in.Rows)
 	}
 }
 
@@ -548,7 +585,7 @@ func handleTermClose(in msgIn) {
 	t := terms.m[in.ID]
 	terms.mu.Unlock()
 	if t != nil {
-		_ = t.cmd.Process.Kill()
+		t.t.Close()
 	}
 }
 
@@ -557,7 +594,7 @@ func cleanupTerms() {
 	terms.mu.Lock()
 	defer terms.mu.Unlock()
 	for id, t := range terms.m {
-		_ = t.cmd.Process.Kill()
+		t.t.Close()
 		delete(terms.m, id)
 		slog.Info("节点终端会话随连接断开已结束", "id", id)
 	}

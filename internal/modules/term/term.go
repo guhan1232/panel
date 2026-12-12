@@ -67,6 +67,63 @@ func (w *wsWriter) writeMessage(mt int, data []byte) error {
 	return err
 }
 
+// writePTYOutput PTY 原始字节以二进制帧发送（NET-OPT P0-6/B1）：按文本帧发时
+// 8KB 读取可能把一个多字节 UTF-8 字符切成两帧，每帧单独看都是非法 UTF-8
+// （输出非 UTF-8 内容时同理），表现为中文乱码、部分浏览器直接断开。
+// 前端以 TextDecoder 流式解码跨帧拼接。
+func (w *wsWriter) writePTYOutput(data []byte) error {
+	return w.writeMessage(websocket.BinaryMessage, data)
+}
+
+// idleMonitor 终端会话空闲监控（NET-OPT B2）：最后一次输入超过 10 分钟发 idle 提醒帧
+// （前端弹窗确认），提醒后仍未活动超过 15 分钟服务端主动断开——关掉的标签页若未
+// 触发关闭帧，PTY 与 goroutine 不再无限期留存。SSH 终端原有此机制，本机/容器终端
+// 现统一接入（行为与 SSH 一致）。
+type idleMonitor struct {
+	mu     sync.Mutex
+	last   time.Time
+	warned bool
+}
+
+func (im *idleMonitor) touch() {
+	im.mu.Lock()
+	im.last = time.Now()
+	im.warned = false
+	im.mu.Unlock()
+}
+
+func startIdleMonitor(w *wsWriter, done <-chan struct{}) *idleMonitor {
+	const idleWarn = 10 * time.Minute
+	const idleDrop = 15 * time.Minute
+	im := &idleMonitor{last: time.Now()}
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				im.mu.Lock()
+				idle := time.Since(im.last)
+				wasWarned := im.warned
+				im.mu.Unlock()
+				if idle > idleWarn && !wasWarned {
+					_ = w.writeJSON(wsMsg{Type: "idle", Data: fmt.Sprintf("已空闲 %s，确认继续使用？超过 %s 将自动断开", "10 分钟", "15 分钟")})
+					im.mu.Lock()
+					im.warned = true
+					im.mu.Unlock()
+				} else if idle > idleDrop {
+					_ = w.writeJSON(wsMsg{Type: "exit", Data: "会话空闲超时，已自动断开"})
+					_ = w.ws.Close()
+					return
+				}
+			}
+		}
+	}()
+	return im
+}
+
 type wsMsg struct {
 	Type string `json:"type"` // input | resize | cred | idle | connected | exit
 	Data string `json:"data"`
@@ -168,38 +225,9 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 	_ = w.writeJSON(wsMsg{Type: "connected", Data: hostName})
 
 	// 空闲监控：最后一次 input 时间；提醒后仍未活动则断开
-	const idleWarn = 10 * time.Minute
-	const idleDrop = 15 * time.Minute
-	var mu sync.Mutex
-	lastInput := time.Now()
-	warned := false
 	done := make(chan struct{})
 	defer close(done)
-	go func() {
-		t := time.NewTicker(time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-t.C:
-				mu.Lock()
-				idle := time.Since(lastInput)
-				wasWarned := warned
-				mu.Unlock()
-				if idle > idleWarn && !wasWarned {
-					_ = w.writeJSON(wsMsg{Type: "idle", Data: fmt.Sprintf("已空闲 %s，确认继续使用？超过 %s 将自动断开", "10 分钟", "15 分钟")})
-					mu.Lock()
-					warned = true
-					mu.Unlock()
-				} else if idle > idleDrop {
-					_ = w.writeJSON(wsMsg{Type: "exit", Data: "会话空闲超时，已自动断开"})
-					_ = ws.Close()
-					return
-				}
-			}
-		}
-	}()
+	im := startIdleMonitor(w, done)
 
 	var wg sync.WaitGroup
 	// ssh pty → ws
@@ -210,7 +238,7 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 		for {
 			n, err := cli.Read(buf)
 			if n > 0 {
-				if werr := w.writeMessage(websocket.TextMessage, buf[:n]); werr != nil {
+				if werr := w.writePTYOutput(buf[:n]); werr != nil {
 					return
 				}
 			}
@@ -229,10 +257,7 @@ func handleSSH(c *gin.Context, db *gorm.DB) {
 		}
 		switch m.Type {
 		case "input":
-			mu.Lock()
-			lastInput = time.Now()
-			warned = false
-			mu.Unlock()
+			im.touch()
 			if _, werr := cli.Write([]byte(m.Data)); werr != nil {
 				slog.Debug("SSH 终端写入失败", "err", werr)
 			}
@@ -340,6 +365,11 @@ func handle(c *gin.Context, db *gorm.DB) {
 	defer term.Close()
 	slog.Info("终端会话建立", "user", c.GetString("user"), "ip", c.ClientIP())
 
+	// NET-OPT B2：本机终端同样接入空闲监控（与 SSH 一致，10 分钟提醒 / 15 分钟断开）
+	done := make(chan struct{})
+	defer close(done)
+	im := startIdleMonitor(w, done)
+
 	var wg sync.WaitGroup
 	// pty → ws
 	wg.Add(1)
@@ -349,7 +379,7 @@ func handle(c *gin.Context, db *gorm.DB) {
 		for {
 			n, err := term.Read(buf)
 			if n > 0 {
-				if werr := w.writeMessage(websocket.TextMessage, buf[:n]); werr != nil {
+				if werr := w.writePTYOutput(buf[:n]); werr != nil {
 					return
 				}
 			}
@@ -368,6 +398,7 @@ func handle(c *gin.Context, db *gorm.DB) {
 		}
 		switch m.Type {
 		case "input":
+			im.touch()
 			if _, err := term.Write([]byte(m.Data)); err != nil {
 				slog.Debug("终端写入失败", "err", err)
 			}
@@ -433,6 +464,11 @@ func handleDockerExec(c *gin.Context, db *gorm.DB) {
 	rec := &lineRecorder{user: user, db: db}
 	slog.Info("容器终端会话建立", "user", user, "container", name, "ip", c.ClientIP())
 
+	// NET-OPT B2：容器终端同样接入空闲监控（与 SSH 一致，10 分钟提醒 / 15 分钟断开）
+	done := make(chan struct{})
+	defer close(done)
+	im := startIdleMonitor(w, done)
+
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -441,7 +477,7 @@ func handleDockerExec(c *gin.Context, db *gorm.DB) {
 		for {
 			n, rerr := term.Read(buf)
 			if n > 0 {
-				if werr := w.writeMessage(websocket.TextMessage, buf[:n]); werr != nil {
+				if werr := w.writePTYOutput(buf[:n]); werr != nil {
 					return
 				}
 			}
@@ -458,6 +494,7 @@ func handleDockerExec(c *gin.Context, db *gorm.DB) {
 		}
 		switch m.Type {
 		case "input":
+			im.touch()
 			if _, err := term.Write([]byte(m.Data)); err != nil {
 				slog.Debug("容器终端写入失败", "err", err)
 			}

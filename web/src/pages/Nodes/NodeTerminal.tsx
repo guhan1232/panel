@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react'
 import { codeBg } from '../../utils'
 import type { NodeTarget } from './useNodesModel'
 
+// NET-OPT P0-6/B3/B4：节点终端——PTY 输出二进制帧（TextDecoder 流式解码跨帧拼接
+// 多字节字符）、输入 JSON 帧化、窗口尺寸随 ResizeObserver 同步到 agent PTY。
 export function NodeTerminal({ node }: { node: NodeTarget }) {
   const container = useRef<HTMLDivElement>(null)
 
@@ -22,12 +24,24 @@ export function NodeTerminal({ node }: { node: NodeTarget }) {
       terminal.loadAddon(fitAddon)
       terminal.open(container.current)
       fitAddon.fit()
-      terminal.onData((data) => { if (socket?.readyState === WebSocket.OPEN) socket.send(data) })
+      const decoder = new TextDecoder()
+      const sendRaw = (data: string) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', data })) }
+      const sendResize = () => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'resize', cols: terminal!.cols, rows: terminal!.rows })) }
+      terminal.onData(sendRaw)
       const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-      socket = new WebSocket(`${protocol}://${location.host}/api/ws/nodeterm/${node.id}`)
-      socket.onmessage = (event: MessageEvent) => terminal?.write(event.data)
+      socket = new WebSocket(`${protocol}://${location.host}/api/ws/nodeterm/${node.id}?cols=${terminal.cols || 120}&rows=${terminal.rows || 32}`)
+      socket.binaryType = 'arraybuffer'
+      socket.onmessage = (event: MessageEvent) => {
+        if (!terminal) return
+        if (typeof event.data !== 'string') {
+          terminal.write(decoder.decode(event.data, { stream: true }))
+          return
+        }
+        terminal.write(event.data)
+      }
+      socket.onopen = () => sendResize()
       terminal.writeln('\x1b[36m云枢面板 · 节点终端\x1b[0m  连接中...')
-      observer = new ResizeObserver(() => fitAddon?.fit())
+      observer = new ResizeObserver(() => { fitAddon?.fit(); sendResize() })
       observer.observe(container.current)
     })()
 
