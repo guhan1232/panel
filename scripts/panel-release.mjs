@@ -26,8 +26,8 @@ export const LOCK_REF = 'refs/heads/ci-panel-release-lock';
 const MAIN_REF = 'refs/heads/main';
 const MANIFEST = 'release/upgrade-manifest.json';
 const identity = {
-  GIT_AUTHOR_NAME: 'clupanel', GIT_AUTHOR_EMAIL: 'git@hanyuxin.cn',
-  GIT_COMMITTER_NAME: 'clupanel', GIT_COMMITTER_EMAIL: 'git@hanyuxin.cn',
+  GIT_AUTHOR_NAME: 'clupanel', GIT_AUTHOR_EMAIL: 'git@clupanel.cn',
+  GIT_COMMITTER_NAME: 'clupanel', GIT_COMMITTER_EMAIL: 'git@clupanel.cn',
 };
 
 export function command(program, args, { cwd, env = {}, input, inherit = false } = {}) {

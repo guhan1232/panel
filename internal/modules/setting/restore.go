@@ -235,7 +235,7 @@ func (m *Module) launchRestore(dir string, items []string) error {
 		run = execx.Run
 	}
 	service := ""
-	for _, candidate := range []string{"clupanel", "digong"} {
+	for _, candidate := range []string{"clupanel"} {
 		if _, code, err := run("setting:restore", 10*time.Second, "systemctl", "is-active", "--quiet", candidate); err == nil && code == 0 {
 			service = candidate
 			break

@@ -24,7 +24,7 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// 测试证书：SAN = [example.com, *.hanyuxin.cn, 1.2.3.4]（一张证书覆盖精确/泛域名/IP 匹配场景）
+// 测试证书：SAN = [example.org, *.example.com, 1.2.3.4]（一张证书覆盖精确/泛域名/IP 匹配场景）
 func genTestCertPEM(t *testing.T, sans []string) ([]byte, []byte) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -129,7 +129,7 @@ type applyCertResp struct {
 // 按域名匹配命中：SAN 精确相等 / 泛域名单层覆盖 / IP 相等均部署成功；
 // 不匹配（异域/多级子域/裸域/站点泛域名）显式拒绝，杜绝浏览器告警的假 HTTPS。
 func TestApplyCertDomainMatching(t *testing.T) {
-	certPEM, keyPEM := genTestCertPEM(t, []string{"example.com", "*.hanyuxin.cn", "1.2.3.4"})
+	certPEM, keyPEM := genTestCertPEM(t, []string{"example.org", "*.example.com", "1.2.3.4"})
 
 	cases := []struct {
 		name    string
@@ -137,13 +137,13 @@ func TestApplyCertDomainMatching(t *testing.T) {
 		want    int // 期望 body.code（0=成功）
 		msgPart string
 	}{
-		{name: "精确相等", domains: "example.com", want: 0},
-		{name: "多域名任一命中", domains: "old.cn minecraft.hanyuxin.cn", want: 0},
-		{name: "泛域名单层覆盖", domains: "www.hanyuxin.cn", want: 0},
+		{name: "精确相等", domains: "example.org", want: 0},
+		{name: "多域名任一命中", domains: "old.cn mc.example.com", want: 0},
+		{name: "泛域名单层覆盖", domains: "www.example.com", want: 0},
 		{name: "IP SAN 相等", domains: "1.2.3.4", want: 0},
 		{name: "异域拒绝", domains: "other.com", want: 400, msgPart: "不覆盖"},
-		{name: "多级子域拒绝", domains: "a.b.hanyuxin.cn", want: 400, msgPart: "不覆盖"},
-		{name: "裸域不被泛域名覆盖", domains: "hanyuxin.cn", want: 400, msgPart: "不覆盖"},
+		{name: "多级子域拒绝", domains: "a.b.example.com", want: 400, msgPart: "不覆盖"},
+		{name: "裸域不被泛域名覆盖", domains: "example.com", want: 400, msgPart: "不覆盖"},
 		{name: "站点泛域名不相等拒绝", domains: "*.example.cn", want: 400, msgPart: "不覆盖"},
 	}
 
@@ -183,7 +183,7 @@ func TestApplyCertDomainMatching(t *testing.T) {
 }
 
 func TestApplyCertGuardsAndForceHTTPS(t *testing.T) {
-	certPEM, keyPEM := genTestCertPEM(t, []string{"example.com", "*.hanyuxin.cn"})
+	certPEM, keyPEM := genTestCertPEM(t, []string{"example.com", "*.example.com"})
 
 	t.Run("证书不存在 404", func(t *testing.T) {
 		f := newApplyCertFixture(t, "example.com")

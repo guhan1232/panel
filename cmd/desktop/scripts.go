@@ -197,7 +197,7 @@ func importProbeScript() string {
 	return `(function(){
 		function L(m){ try{ fetch('/__autotest?m=' + encodeURIComponent(String(m))); }catch(e){} }
 		window.__probeResult = function(r){ L('probe result: ' + JSON.stringify(r)); };
-		var S = "clupanel://bind?v=1&host=https%3A%2F%2Fpanel.hanyuxin.cn&entrance=0cc665838&key=abc&name=%E5%AF%92%E8%AF%AD%E9%A6%A8";
+		var S = "clupanel://bind?v=1&host=https%3A%2F%2Fpanel.example.com&entrance=0cc665838&key=abc&name=%E4%BA%91%E6%9E%A2%E9%9D%A2%E6%9D%BF";
 		setTimeout(function(){
 			if (typeof srvImport === 'function') {
 				srvImport(S).then(function(r){ L('import resolve: ' + JSON.stringify(r)); },

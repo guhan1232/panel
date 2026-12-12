@@ -449,7 +449,7 @@ func (m *Module) writePanelCertAndRestart(certPEM, keyPEM []byte, panelDir, mode
 	}
 	go func() {
 		time.Sleep(800 * time.Millisecond)
-		if _, _, err := execx.RunShell("setting:tls", 30*time.Second, "systemctl restart clupanel || systemctl restart digong 2>/dev/null"); err != nil {
+		if _, _, err := execx.RunShell("setting:tls", 30*time.Second, "systemctl restart clupanel"); err != nil {
 			slog.Warn("systemctl 重启不可用，改用 exec 自重启")
 			exe, _ := os.Executable()
 			if exePath, _ := filepath.Abs(exe); exePath != "" {
@@ -1168,7 +1168,7 @@ func (m *Module) runUpgrade(req upgradeApplyReq) {
 
 	// 异步重启（systemd 环境由守护进程拉起；否则 exec 自身）
 	time.Sleep(800 * time.Millisecond)
-	if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart clupanel || systemctl restart digong 2>/dev/null"); err != nil {
+	if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart clupanel"); err != nil {
 		slog.Warn("systemctl 重启不可用，改用 exec 自重启")
 		_ = syscall.Exec(exePath, os.Args, os.Environ())
 	}

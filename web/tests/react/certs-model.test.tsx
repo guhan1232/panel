@@ -122,19 +122,19 @@ describe('部署弹窗目标网站列表（按域名匹配命中）', () => {
       // /sites 实际返回 [{site, conf_exists}] 包装结构；此前直接当站点数组用，
       // name/domains/id 全为 undefined——下拉显示 "undefined (undefined)" 且 site_id 传 NaN
       if (url === '/sites') return [
-        { site: { id: 7, name: 'mc 站', domains: 'minecraft.hanyuxin.cn' }, conf_exists: true },
+        { site: { id: 7, name: 'mc 站', domains: 'mc.example.com' }, conf_exists: true },
         { site: { id: 9, name: '别的站', domains: 'other.com' }, conf_exists: true }
       ]
       return defaultGet(url)
     })
     const { result } = renderHook(() => useCertsModel())
     await flush()
-    // 证书 domains SAN 全集含 *.hanyuxin.cn：覆盖单层子域 minecraft.hanyuxin.cn，
+    // 证书 domains SAN 全集含 *.example.com：覆盖单层子域 mc.example.com，
     // 不覆盖 other.com（异域）——只列匹配站点并默认选中（按域名匹配命中）
     await act(async () => {
-      await result.current.openDeploy({ domain: 'hanyuxin.cn', domains: ['hanyuxin.cn', '*.hanyuxin.cn'], days_left: 89, source: 'acme' })
+      await result.current.openDeploy({ domain: 'example.com', domains: ['example.com', '*.example.com'], days_left: 89, source: 'acme' })
     })
-    expect(result.current.options.sites).toEqual([{ value: '7', label: 'mc 站（minecraft.hanyuxin.cn）' }])
+    expect(result.current.options.sites).toEqual([{ value: '7', label: 'mc 站（mc.example.com）' }])
     expect(result.current.deploySite).toBe('7')
   })
 
@@ -146,7 +146,7 @@ describe('部署弹窗目标网站列表（按域名匹配命中）', () => {
     const { result } = renderHook(() => useCertsModel())
     await flush()
     await act(async () => {
-      await result.current.openDeploy({ domain: 'hanyuxin.cn', domains: ['hanyuxin.cn'], days_left: 89, source: 'acme' })
+      await result.current.openDeploy({ domain: 'example.com', domains: ['example.com'], days_left: 89, source: 'acme' })
     })
     expect(result.current.options.sites).toEqual([])
     expect(result.current.deploySite).toBe('')
@@ -154,17 +154,17 @@ describe('部署弹窗目标网站列表（按域名匹配命中）', () => {
 
   it('doDeploy 携带 force_https 与证书域名', async () => {
     apiMock.get.mockImplementation((url: string) => {
-      if (url === '/sites') return [{ site: { id: 7, name: 'mc 站', domains: 'minecraft.hanyuxin.cn' }, conf_exists: true }]
+      if (url === '/sites') return [{ site: { id: 7, name: 'mc 站', domains: 'mc.example.com' }, conf_exists: true }]
       return defaultGet(url)
     })
     const { result } = renderHook(() => useCertsModel())
     await flush()
     await act(async () => {
-      await result.current.openDeploy({ domain: 'hanyuxin.cn', domains: ['hanyuxin.cn', '*.hanyuxin.cn'], days_left: 89, source: 'acme' })
+      await result.current.openDeploy({ domain: 'example.com', domains: ['example.com', '*.example.com'], days_left: 89, source: 'acme' })
     })
     await act(async () => { await result.current.doDeploy() })
     const call = apiMock.post.mock.calls.filter(([url]) => url === '/sites/apply-cert')[0]
-    expect(call[1]).toEqual({ site_id: 7, cert_domain: 'hanyuxin.cn', force_https: true })
+    expect(call[1]).toEqual({ site_id: 7, cert_domain: 'example.com', force_https: true })
     expect(feedbackMock.toast.success).toHaveBeenCalled()
   })
 })

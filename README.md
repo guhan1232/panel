@@ -2,7 +2,7 @@
 
 > 单二进制的 Linux 服务器管理面板。Go + React 19，一条命令安装，默认 HTTPS，常驻内存约 44 MB。
 > 覆盖建站、域名解析、CDN、数据库、软件商店、Docker、Minecraft 开服、终端、证书、防火墙、漏洞扫描与多节点运维，并提供 Android APP 与 Windows 桌面客户端。
-> 品牌更名：CluPanel（云枢面板，原寒语馨面板 / Hanyuxin Panel）。已安装旧品牌版本的服务器执行一键安装/升级脚本会**自动迁移**到 `/opt/clupanel`（服务 `clupanel`），数据与站点配置无损；旧目录保留为 `/opt/hanyuxin.migrated-*` 备用回滚。
+
 
 ![Version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcnb.cool%2Fhanyuxin%2Fpanel%2F-%2Fgit%2Fraw%2Fmain%2Frelease%2Fupgrade-manifest.json&query=%24.version&label=version&color=blue)
 ![Go](https://img.shields.io/badge/Go-1.26-00ADD8)

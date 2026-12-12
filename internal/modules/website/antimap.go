@@ -16,8 +16,8 @@ import (
 )
 
 // 站点反测绘与蜜罐：一套统一的 Nginx 规则（404 响应长度归一 + 慢速陷阱 +
-// canary 令牌 + 扫描器 UA 拦截 + 蜜罐自动封禁），2026-12-11 已在生产实测
-//（dy.minecraft.hanyuxin.cn），此处原样内置为面板功能。资产构成：
+// canary 令牌 + 扫描器 UA 拦截 + 蜜罐自动封禁），2026-12-11 已在生产实测，
+// 此处原样内置为面板功能。资产构成：
 //
 //   - http 层 /etc/nginx/conf.d/aa-antimap-http.conf：map/limit_conn_zone/
 //     log_format，全站共享；aa- 前缀保证字典序先于 clupanel_* 站点 conf

@@ -54,7 +54,7 @@ func domainCovered(host string, sans []string) bool {
 			return true
 		}
 		if strings.HasPrefix(san, "*.") && !strings.HasPrefix(host, "*.") {
-			suffix := san[1:] // ".hanyuxin.cn"
+			suffix := san[1:] // ".example.com"
 			rest := strings.TrimSuffix(host, suffix)
 			if len(rest) < len(host) && rest != "" && !strings.Contains(rest, ".") {
 				return true

@@ -22,7 +22,7 @@ export default function IntegrationsTab({ model }: { model: SettingModel }) {
           </>}
         >
           <FormField label="面板对外地址">
-            <Input value={model.appForm.public_url} placeholder="留空按反代头/请求头自动推导，如 https://panel.hanyuxin.cn" onChange={(value) => model.updateAppForm({ public_url: value })} />
+            <Input value={model.appForm.public_url} placeholder="留空按反代头/请求头自动推导，如 https://panel.example.com" onChange={(value) => model.updateAppForm({ public_url: value })} />
           </FormField>
           <FormField label="APK 下载地址">
             <Input value={model.appForm.apk_url} placeholder="https://…/clupanel-panel.apk" onChange={(value) => model.updateAppForm({ apk_url: value })} />
