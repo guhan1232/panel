@@ -210,8 +210,8 @@ func (m *Module) agentGuide(c *gin.Context) {
 // buildAgentGuide 组装自配置指令 Markdown。
 func buildAgentGuide(token, url string, tlsRequired bool, certPEM string) string {
 	var b strings.Builder
-	b.WriteString("# 寒语馨面板 MCP · AI Agent 自配置指令\n\n")
-	b.WriteString("> 你是 AI Agent。你的任务：根据下方 mcp_info，为**自身**配置好寒语馨面板的 MCP 连接并验证可用。\n")
+	b.WriteString("# 云枢面板 MCP · AI Agent 自配置指令\n\n")
+	b.WriteString("> 你是 AI Agent。你的任务：根据下方 mcp_info，为**自身**配置好云枢面板的 MCP 连接并验证可用。\n")
 	b.WriteString("> 你只做：读取信息 → 处理证书（如需）→ 把凭证写入自身配置 → 验证可用。\n\n")
 	b.WriteString("---\n\n## 输入：mcp_info\n\n| 字段 | 值 |\n|---|---|\n")
 	b.WriteString("| api_token | `" + token + "`（Bearer 凭证，按配置的权限模式生效，仅限本人使用） |\n")
@@ -222,19 +222,19 @@ func buildAgentGuide(token, url string, tlsRequired bool, certPEM string) string
 	}
 	b.WriteString("| tls_required | " + tlsVal + " |\n")
 	if tlsRequired {
-		b.WriteString("\ntls_cert（证书链 PEM 全文，**原样**保存为 hanyuxin_panel.crt——含叶子+中间+根，勿只取第一张）：\n\n```text\n" + certPEM + "\n```\n")
+		b.WriteString("\ntls_cert（证书链 PEM 全文，**原样**保存为 clupanel_panel.crt——含叶子+中间+根，勿只取第一张）：\n\n```text\n" + certPEM + "\n```\n")
 	}
 	b.WriteString("\n---\n\n## 第一步：确认自身身份（配置方式索引）\n\n")
 	b.WriteString("| Agent | 配置方式 |\n|---|---|\n")
-	b.WriteString("| Claude Code | 推荐 CLI：`claude mcp add --transport http hanyuxin-panel " + url + " --header \"Authorization: Bearer " + token + "\"`；或写项目 .mcp.json |\n")
-	b.WriteString("| Codex | ~/.codex/config.toml → [mcp_servers.hanyuxin-panel]：type=\"http\"、url、headers={Authorization=\"Bearer <token>\"} |\n")
-	b.WriteString("| Cursor | ~/.cursor/mcp.json（或项目 .cursor/mcp.json）→ mcpServers.hanyuxin-panel：{ url, headers } |\n")
+	b.WriteString("| Claude Code | 推荐 CLI：`claude mcp add --transport http clupanel-panel " + url + " --header \"Authorization: Bearer " + token + "\"`；或写项目 .mcp.json |\n")
+	b.WriteString("| Codex | ~/.codex/config.toml → [mcp_servers.clupanel-panel]：type=\"http\"、url、headers={Authorization=\"Bearer <token>\"} |\n")
+	b.WriteString("| Cursor | ~/.cursor/mcp.json（或项目 .cursor/mcp.json）→ mcpServers.clupanel-panel：{ url, headers } |\n")
 	b.WriteString("| Trae | 须在客户端 UI 添加（官方禁 AI 直写配置文件） |\n")
 	b.WriteString("| 其余 Agent | 查阅自身官方最新文档：写入 url + Authorization Bearer 头即可，**不要猜测**路径与格式 |\n")
 	if tlsRequired {
-		b.WriteString("\n## 第二步：证书处理\n\n将上方 tls_cert 原样保存为 hanyuxin_panel.crt（完整证书链），然后按下表选择信任方式（平铺无优先级，按客户端支持选择）：\n\n")
+		b.WriteString("\n## 第二步：证书处理\n\n将上方 tls_cert 原样保存为 clupanel_panel.crt（完整证书链），然后按下表选择信任方式（平铺无优先级，按客户端支持选择）：\n\n")
 		b.WriteString("| 方式 | 做法 | 适用 |\n|---|---|---|\n")
-		b.WriteString("| A 系统信任库 | Windows 管理员 PowerShell：Import-Certificate -FilePath hanyuxin_panel.crt -CertStoreLocation Cert:\\LocalMachine\\Root；Debian/Ubuntu：cp 到 /usr/local/share/ca-certificates/ 并 update-ca-certificates；macOS：security add-trusted-cert | 走系统信任链的客户端 |\n")
+		b.WriteString("| A 系统信任库 | Windows 管理员 PowerShell：Import-Certificate -FilePath clupanel_panel.crt -CertStoreLocation Cert:\\LocalMachine\\Root；Debian/Ubuntu：cp 到 /usr/local/share/ca-certificates/ 并 update-ca-certificates；macOS：security add-trusted-cert | 走系统信任链的客户端 |\n")
 		b.WriteString("| B 系统环境变量 | setx NODE_EXTRA_CA_CERTS <crt 绝对路径>（用户级，新进程生效） | Node 系客户端（实测可靠，免管理员） |\n")
 		b.WriteString("| C 配置内 env | MCP 配置的 env 中加 NODE_EXTRA_CA_CERTS 指向 crt | 支持 env 的 stdio 类客户端（http 类型通常无 env 字段） |\n")
 		b.WriteString("| D 跟随系统库 | env 中加 NODE_OPTIONS=--use-system-ca（Node ≥22） | 配合方式 A 使用 |\n")
@@ -450,7 +450,7 @@ func (m *Module) dispatch(permRec *auth.APITokenRec, isToken bool, authHdr, cook
 		return rpcResp{JSONRPC: jsonRPCVersion, ID: req.ID, Result: gin.H{
 			"protocolVersion": ver,
 			"capabilities":    gin.H{"tools": gin.H{}},
-			"serverInfo":      gin.H{"name": "hanyuxin-panel", "version": core.Version},
+			"serverInfo":      gin.H{"name": "clupanel-panel", "version": core.Version},
 		}}, false
 	case "notifications/initialized", "":
 		return rpcResp{}, true

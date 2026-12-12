@@ -531,7 +531,7 @@ var DNS_PROVIDERS = []dnsSpec{
 	}},
 	{ID: "acmedns", Name: "ACME-DNS（CNAME 委托中转）", Fields: []dnsFieldSpec{
 		{Key: "api_base", Label: "API 地址", Env: "ACME_DNS_API_BASE", Required: true, Placeholder: "https://auth.example.acme-dns.io"},
-		{Key: "storage_path", Label: "凭据存储文件路径", Env: "ACME_DNS_STORAGE_PATH", Required: true, Placeholder: "/opt/hanyuxin/data/acme-dns.json"},
+		{Key: "storage_path", Label: "凭据存储文件路径", Env: "ACME_DNS_STORAGE_PATH", Required: true, Placeholder: "/opt/clupanel/data/acme-dns.json"},
 	}},
 }
 

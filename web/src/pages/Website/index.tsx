@@ -111,7 +111,7 @@ export default function WebsitePage() {
 
       <Dialog open={model.logDlg} title={`${model.logSite} · ${model.logType === 'access' ? '访问日志' : '错误日志'}`} width={900} showFooter={false} onOpenChange={model.setLogDlg}>
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <span className="truncate font-mono text-xs text-muted" title={`/var/log/nginx/hanyuxin_${model.logSite}.${model.logType}.log`}>hanyuxin_{model.logSite}.{model.logType}.log</span>
+          <span className="truncate font-mono text-xs text-muted" title={`/var/log/nginx/clupanel_${model.logSite}.${model.logType}.log`}>clupanel_{model.logSite}.{model.logType}.log</span>
           <div className="ml-auto flex gap-2">
             <Button size="sm" icon={RefreshCw} loading={model.logLoading} onClick={model.refreshLog}>刷新</Button>
             <Button size="sm" icon={Download} onClick={model.downloadLog}>下载日志</Button>

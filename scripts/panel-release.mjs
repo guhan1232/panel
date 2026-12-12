@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 //      git push origin --delete refs/heads/ci-panel-release-lock 释放锁；
 //      资产不完整则删除 tag 重推 CI 重发（不得保留半成品 Release）。
 //   3. 回滚目标评估：本仓库策略为「只保留最新一个正式 Release + 本地
-//      hanyuxin.bak-* 备份兜底回滚」，与 install.sh 升级备份链共同满足回滚需求；
+//      clupanel.bak-* 备份兜底回滚」，与 install.sh 升级备份链共同满足回滚需求；
 //      如需多版本保留须产品决策，不擅自改 cleanup 策略。
 //   完成信号：manifest 回写之后还有 latest 指针、旧 Release cleanup 与锁释放
 //   三个阶段，「二进制及清单可用」≠「发布全部完成」。
@@ -26,8 +26,8 @@ export const LOCK_REF = 'refs/heads/ci-panel-release-lock';
 const MAIN_REF = 'refs/heads/main';
 const MANIFEST = 'release/upgrade-manifest.json';
 const identity = {
-  GIT_AUTHOR_NAME: 'hanyuxin', GIT_AUTHOR_EMAIL: 'git@hanyuxin.cn',
-  GIT_COMMITTER_NAME: 'hanyuxin', GIT_COMMITTER_EMAIL: 'git@hanyuxin.cn',
+  GIT_AUTHOR_NAME: 'clupanel', GIT_AUTHOR_EMAIL: 'git@hanyuxin.cn',
+  GIT_COMMITTER_NAME: 'clupanel', GIT_COMMITTER_EMAIL: 'git@hanyuxin.cn',
 };
 
 export function command(program, args, { cwd, env = {}, input, inherit = false } = {}) {
@@ -289,7 +289,7 @@ export async function publish({ repo, api, version, commit, manifest, bytes, fil
   if (manifest.version !== version || JSON.stringify(JSON.parse(bytes)) !== JSON.stringify(manifest)) throw new Error('candidate manifest mismatch');
   // Validate the manifest AND local binaries before acquiring a remote lock.
   for (const arch of ['amd64', 'arm64']) {
-    const file = files.find(f => f.name === `hanyuxin-linux-${arch}`);
+    const file = files.find(f => f.name === `clupanel-linux-${arch}`);
     if (!file || manifest.arch?.[arch]?.sha256 !== file.sha256 || manifest.arch?.[arch]?.url !== api.download(tag, file.name) || manifest.arch?.[arch]?.encoding !== '') throw new Error('candidate attachment mismatch');
   }
   const manifestFile = files.find(f => f.name === 'upgrade-manifest.json');
@@ -315,7 +315,7 @@ export async function publish({ repo, api, version, commit, manifest, bytes, fil
     let release = state.releases.find(r => r.tag_name === tag);
     if (!release) {
       release = await mutate(() => api.call('POST', '', {
-        tag_name: tag, target_commitish: commit, name: `hanyuxin-panel ${version}`,
+        tag_name: tag, target_commitish: commit, name: `clupanel ${version}`,
         body: manifest.notes, draft: false, prerelease: false, make_latest: 'false',
       }));
     }
@@ -377,10 +377,10 @@ async function main() {
   const commit = await repo.git(['rev-parse', 'HEAD']);
   await repo.checkTag(tag, commit);
   await mkdir(join(root, 'dist'), { recursive: true });
-  const manifest = { version, notes: `hanyuxin-panel ${version} (CNB cloud build)`, arch: {} };
+  const manifest = { version, notes: `clupanel ${version} (CNB cloud build)`, arch: {} };
   const files = [];
   for (const arch of ['amd64', 'arm64']) {
-    const name = `hanyuxin-linux-${arch}`, path = join(root, 'dist', name);
+    const name = `clupanel-linux-${arch}`, path = join(root, 'dist', name);
     await command('go', ['build', '-ldflags', `-s -w -X cnb.cool/hanyuxin/panel/internal/core.Version=${version}`, '-o', path, './cmd/server'], {
       cwd: root, env: { GOOS: 'linux', GOARCH: arch, CGO_ENABLED: '0' }, inherit: true,
     });

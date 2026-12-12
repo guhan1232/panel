@@ -20,7 +20,7 @@ import (
 //（dy.minecraft.hanyuxin.cn），此处原样内置为面板功能。资产构成：
 //
 //   - http 层 /etc/nginx/conf.d/aa-antimap-http.conf：map/limit_conn_zone/
-//     log_format，全站共享；aa- 前缀保证字典序先于 hanyuxin_* 站点 conf
+//     log_format，全站共享；aa- 前缀保证字典序先于 clupanel_* 站点 conf
 //     加载（log_format 在配置解析期查找，晚加载报 unknown log format）
 //   - server 片段 /etc/nginx/snippets/antimap-server.conf：站点 conf 内
 //     include（面板部署由 genConf 按 Site.Antimap 输出 include 行）

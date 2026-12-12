@@ -1,5 +1,5 @@
 // Package traffic 网站访问流量统计。
-// 数据源：面板托管的 Nginx 站点访问日志（/var/log/nginx/hanyuxin_<site>.access.log，
+// 数据源：面板托管的 Nginx 站点访问日志（/var/log/nginx/clupanel_<site>.access.log，
 // 默认 combined 格式），每分钟增量解析；按「站点×天」与「站点×IP」聚合落库；
 // IP 归属地复用 internal/ipinfo（在线 API，自带缓存），后台限量补全。
 // 入口：系统设置 → 网站流量（默认开启，Setting key: traffic_enabled）。

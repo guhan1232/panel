@@ -113,7 +113,7 @@ if [ "${PANEL_SMOKE_ALLOW_WRITES:-0}" = 1 ]; then
   QR_KEY=$(jq -er '.data.key // empty' "$WORK/response.json") || QR_KEY=""
   QR_TEXT=$(jq -er '.data.qr_text // empty' "$WORK/response.json") || QR_TEXT=""
   [[ "$QR_KEY" =~ ^[a-f0-9]{32}$ ]]; mark '二维码 key 格式' "$?"
-  [[ "$QR_TEXT" == hanyuxin://login* && "$QR_TEXT" == *"entrance=$PANEL_ENTRANCE"* && "$QR_TEXT" == *"key=$QR_KEY"* ]]; mark '二维码参数完整' "$?"
+  [[ "$QR_TEXT" == clupanel://login* && "$QR_TEXT" == *"entrance=$PANEL_ENTRANCE"* && "$QR_TEXT" == *"key=$QR_KEY"* ]]; mark '二维码参数完整' "$?"
   if [ -n "$QR_KEY" ]; then
     request GET "$BASE/auth/qr/state?key=$QR_KEY" -b "$ENTRANCE" && jq -e '.data.state == "pending"' "$WORK/response.json" >/dev/null
     mark '扫码初始 pending' "$?"

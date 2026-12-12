@@ -14,11 +14,11 @@ export default function AppearanceTab({ model }: { model: SettingModel }) {
       />
 
       <div className="grid items-start gap-4 lg:grid-cols-2">
-        <Panel title="面板名称" description="自定义侧栏左上角与登录页显示的名称（1-40 字）；留空恢复默认「寒语馨面板」" icon={Settings}
+        <Panel title="面板名称" description="自定义侧栏左上角与登录页显示的名称（1-40 字）；留空恢复默认「云枢面板」" icon={Settings}
           footer={<Button type="primary" loading={model.savingPanelName} disabled={!model.isAdmin} onClick={() => void model.savePanelName()}>保存名称</Button>}
         >
           <FormField label="面板名称">
-            <Input value={model.panelName} placeholder="寒语馨面板" maxLength={40} disabled={!model.isAdmin} onChange={model.setPanelName} />
+            <Input value={model.panelName} placeholder="云枢面板" maxLength={40} disabled={!model.isAdmin} onChange={model.setPanelName} />
           </FormField>
           {!model.isAdmin ? <Alert tone="neutral">仅管理员可修改面板名称。</Alert> : null}
         </Panel>

@@ -105,7 +105,7 @@ export function MainLayout() {
     }).catch(() => { /* 保持全部显示 */ })
     return () => { cancelled = true }
   }, [])
-  const brandName = brand.name || '寒语馨面板'
+  const brandName = brand.name || '云枢面板'
   const groups = useMemo(() => filterNav(allNavGroups(auth.role), hiddenNav), [auth.role, hiddenNav])
   const mobileItems = useMemo(() => mobileNavItems(auth.role, hiddenNav), [auth.role, hiddenNav])
   const meta = metaForPath(location.pathname)

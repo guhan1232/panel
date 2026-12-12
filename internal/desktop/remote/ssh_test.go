@@ -150,7 +150,7 @@ func TestSFTPE2E(t *testing.T) {
 	}
 
 	// upload + download
-	content := []byte("寒语馨面板 SSH/SFTP 测试内容 12345")
+	content := []byte("云枢面板 SSH/SFTP 测试内容 12345")
 	if err := fs.Upload(root+"/sub/hello.txt", strings.NewReader(string(content)), int64(len(content))); err != nil {
 		t.Fatalf("upload: %v", err)
 	}

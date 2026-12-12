@@ -1,12 +1,12 @@
 [Unit]
-Description=寒语馨面板 (Hanyuxin Panel) Linux Web Panel
+Description=云枢面板 (CluPanel) Linux Web Panel
 Documentation=https://cnb.cool/hanyuxin/panel
 After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/hanyuxin
-ExecStart=/opt/hanyuxin/hanyuxin -c /opt/hanyuxin/config.yaml
+WorkingDirectory=/opt/clupanel
+ExecStart=/opt/clupanel/clupanel -c /opt/clupanel/config.yaml
 Restart=on-failure
 # REL-07：与 install.sh 生成的单元保持一致（GC/内存环境单一事实对齐）
 Environment=GOGC=50

@@ -119,7 +119,7 @@ export default function CertsPage() {
         onOpenChange={model.setDownDlg}
         onOk={() => void model.doDownload()}
       >
-        <Alert tone="neutral">后端自动转换格式：Tomcat 用 PFX/JKS，IIS 用 PFX，Apache 打包 crt+key，Nginx/其他打包含 pem+crt+key，CER 用于 Windows 信任库，ZIP 打包整体迁移；根证书可单独下载用于客户端信任。Tomcat/JKS/PFX 密码留空使用默认密码 hanyuxin。</Alert>
+        <Alert tone="neutral">后端自动转换格式：Tomcat 用 PFX/JKS，IIS 用 PFX，Apache 打包 crt+key，Nginx/其他打包含 pem+crt+key，CER 用于 Windows 信任库，ZIP 打包整体迁移；根证书可单独下载用于客户端信任。Tomcat/JKS/PFX 密码留空使用默认密码 clupanel。</Alert>
         <FormField label="导出格式">
           <SelectField
             value={model.downFormat}
@@ -140,7 +140,7 @@ export default function CertsPage() {
           />
         </FormField>
         {['pfx', 'iis', 'jks'].includes(model.downFormat) ? (
-          <FormField label="导出密码" help="导入 Tomcat/IIS 时需要输入此密码；留空使用默认密码 hanyuxin。">
+          <FormField label="导出密码" help="导入 Tomcat/IIS 时需要输入此密码；留空使用默认密码 clupanel。">
             <PasswordInput value={model.downPass} onChange={model.setDownPass} autoComplete="new-password" placeholder="留空则使用默认密码" />
           </FormField>
         ) : null}

@@ -59,7 +59,7 @@ func TestSiteLogDownload(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
-	if cd := w.Header().Get("Content-Disposition"); !strings.Contains(cd, "hanyuxin_test-site.access.log") {
+	if cd := w.Header().Get("Content-Disposition"); !strings.Contains(cd, "clupanel_test-site.access.log") {
 		t.Fatalf("content-disposition = %q", cd)
 	}
 	if w.Body.String() != content {

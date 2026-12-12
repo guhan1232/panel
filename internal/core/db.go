@@ -32,7 +32,7 @@ const (
 	KAppSources     = "appstore_sources_v2" // 软件商店多仓库源（JSON 数组，含每源清单缓存）
 	KGithubAccel    = "appstore_github_accel" // GitHub 加速前缀（ghproxy 风格，空=不启用回退内置加速源）
 	KUpgradeURL     = "upgrade_manifest_url" // 面板在线自升级清单地址（JSON）
-	KPanelName      = "panel_name"           // 自定义面板名称（空 = 默认「寒语馨面板」）
+	KPanelName      = "panel_name"           // 自定义面板名称（空 = 默认「云枢面板」）
 	KSessionPolicy  = "session_auto_kick"    // 在线会话自动踢出策略（JSON：不登录/不在线超时分钟，0=不启用）
 
 	KCdnKey = "cdn_hscdn_key" // 恒枢云 SCDN API 密钥（AES-GCM 加密后的 hex，空 = 未配置 CDN）

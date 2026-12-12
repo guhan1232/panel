@@ -74,9 +74,9 @@ func rtSafePurgeDir(dir string) bool {
 	if !allowed {
 		return false
 	}
-	// N8：面板自身整棵树不可清除（旧逻辑只拒两个精确值，/opt/hanyuxin/data/certs-managed
+	// N8：面板自身整棵树不可清除（旧逻辑只拒两个精确值，/opt/clupanel/data/certs-managed
 	// 等子目录都能通过并在"卸载并清理"时被 RemoveAll）。
-	if abs == "/opt/hanyuxin" || strings.HasPrefix(abs, "/opt/hanyuxin/") {
+	if abs == "/opt/clupanel" || strings.HasPrefix(abs, "/opt/clupanel/") {
 		return false
 	}
 	// 容器运行时存储根同样不可整目录清除
@@ -108,7 +108,7 @@ func (m *Module) tunnelUninstall(c *gin.Context) {
 	case "system":
 		unit := inst.Service
 		// N7：双重校验（白名单字符 + .service 后缀，拒绝路径分隔符）
-		if !unitNameRe.MatchString(unit) || strings.HasPrefix(unit, "hanyuxin") {
+		if !unitNameRe.MatchString(unit) || strings.HasPrefix(unit, "clupanel") {
 			core.Err(c, 400, "非法服务单元: "+unit)
 			return
 		}

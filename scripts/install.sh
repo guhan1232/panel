@@ -1,5 +1,5 @@
 #!/bin/bash
-# 寒语馨面板一键安装/升级脚本（仓库直连，安装即 HTTPS）
+# 云枢面板一键安装/升级脚本（仓库直连，安装即 HTTPS）
 #
 # 用法：
 #   1) 全新安装（自动下载最新二进制，默认内置中间 CA 签发 HTTPS 证书）：
@@ -9,7 +9,7 @@
 #   3) 升级已安装面板（自动备份旧二进制，保留全部配置与数据）：
 #      bash install.sh --upgrade
 #   4) 本地二进制（老用法保留）：
-#      bash install.sh --bin /path/hanyuxin
+#      bash install.sh --bin /path/clupanel
 #
 # 可选参数：
 #   --listen :27958   监听地址（默认 :27958；已有配置则尊重现状）
@@ -21,8 +21,8 @@
 set -euo pipefail
 
 REPO="https://cnb.cool/hanyuxin/panel"
-INSTALL_DIR=/opt/hanyuxin
-SERVICE=hanyuxin
+INSTALL_DIR=/opt/clupanel
+SERVICE=clupanel
 BIN_ARG="" ; CA_CERT_ARG="" ; CA_KEY_ARG="" ; LISTEN_ARG=""
 UPGRADE=0 ; NO_FIREWALL=0 ; FORCE=0
 
@@ -49,10 +49,35 @@ die() { echo -e "\033[31m安装失败: \033[0m$*" >&2; exit 1; }
 [[ "$(uname -s)" == "Linux" ]] || die "面板仅支持 Linux"
 [[ $EUID -eq 0 ]] || die "请使用 root 运行"
 
+# ---- 0. 旧品牌安装自动迁移（hanyuxin -> clupanel）----
+# 检测旧安装目录 /opt/hanyuxin：停旧服务 → 数据整体搬迁到新目录 → 旧二进制改名 →
+# 清理旧 systemd/journald 配置 → 旧目录改名保留为 .migrated-<时间戳> 兜底回滚。
+# 迁移后继续走常规安装/升级流程（新目录已有旧版二进制，--upgrade 语义不受影响）。
+OLD_DIR=/opt/hanyuxin
+OLD_SERVICE=hanyuxin
+MIGRATED=0
+if [[ -d "$OLD_DIR" && ! -f "$INSTALL_DIR/config.yaml" ]]; then
+  log "检测到旧版安装 $OLD_DIR，自动迁移到 $INSTALL_DIR"
+  systemctl stop "$OLD_SERVICE" 2>/dev/null || true
+  mkdir -p "$INSTALL_DIR"
+  cp -a "$OLD_DIR/." "$INSTALL_DIR/" || die "迁移旧数据失败（$OLD_DIR -> $INSTALL_DIR）"
+  if [[ -f "$INSTALL_DIR/hanyuxin" ]]; then
+    mv -f "$INSTALL_DIR/hanyuxin" "$INSTALL_DIR/clupanel"
+    chmod +x "$INSTALL_DIR/clupanel"
+  fi
+  systemctl disable --now "$OLD_SERVICE" 2>/dev/null || true
+  rm -f "/etc/systemd/system/${OLD_SERVICE}.service"
+  rm -f "/etc/systemd/journald.conf.d/90-${OLD_SERVICE}.conf"
+  systemctl daemon-reload 2>/dev/null || true
+  mv "$OLD_DIR" "${OLD_DIR}.migrated-$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+  MIGRATED=1
+  log "迁移完成，旧目录保留为 ${OLD_DIR}.migrated-*（确认运行正常后可手动删除）"
+fi
+
 ARCH="$(uname -m)"
 case "$ARCH" in
-  x86_64) ARTIFACT="hanyuxin-linux-amd64" ;;
-  aarch64) ARTIFACT="hanyuxin-linux-arm64" ;;
+  x86_64) ARTIFACT="clupanel-linux-amd64" ;;
+  aarch64) ARTIFACT="clupanel-linux-arm64" ;;
   *) die "暂不支持架构: $ARCH" ;;
 esac
 
@@ -60,9 +85,10 @@ esac
 # python3/openssl 仅 --ca-cert/--ca-key 自定义 CA 模式需要，进入该分支时再检查
 command -v curl >/dev/null || die "需要 curl"
 
-# 升级语义：已安装且未显式 --upgrade 时提示用 --upgrade（--force 覆盖此检查）
-if [[ -x "$INSTALL_DIR/hanyuxin" && "$UPGRADE" == "0" && "$FORCE" == "0" && -z "$BIN_ARG" ]]; then
-  echo -e "\033[33m检测到已安装 $INSTALL_DIR/hanyuxin。\033[0m"
+# 升级语义：已安装且未显式 --upgrade 时提示用 --upgrade（--force 覆盖此检查；
+# 刚完成旧品牌迁移时跳过提示，让一次脚本调用完成迁移+安装新版）
+if [[ "$MIGRATED" == "0" && -x "$INSTALL_DIR/clupanel" && "$UPGRADE" == "0" && "$FORCE" == "0" && -z "$BIN_ARG" ]]; then
+  echo -e "\033[33m检测到已安装 $INSTALL_DIR/clupanel。\033[0m"
   echo "  升级版本请使用: bash $0 --upgrade"
   echo "  强制重装请使用: bash $0 --force"
   exit 1
@@ -72,7 +98,7 @@ fi
 mkdir -p "$INSTALL_DIR"
 if [[ -n "$BIN_ARG" ]]; then
   log "使用本地二进制: $BIN_ARG"
-  cp -f "$BIN_ARG" "$INSTALL_DIR/hanyuxin.tmp"
+  cp -f "$BIN_ARG" "$INSTALL_DIR/clupanel.tmp"
 else
   log "从仓库获取面板二进制（$ARTIFACT）..."
   # N1：清单改读 CI 维护的 release/upgrade-manifest.json（走 /-/git/raw/；/-/raw/ 直链会被
@@ -102,27 +128,27 @@ except Exception: print("")' 2>/dev/null || true)"
   fi
   [[ -n "$BIN_URL" ]] || die "无法获取版本清单或缺少 $ARCH_KEY 下载地址（$MANIFEST_URL）"
   [[ -n "$BIN_SHA" ]] || die "版本清单未提供 sha256，拒绝安装未经校验的二进制"
-  curl -fL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 600 -o "$INSTALL_DIR/hanyuxin.tmp" "$BIN_URL" || die "二进制下载失败: $BIN_URL"
+  curl -fL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 600 -o "$INSTALL_DIR/clupanel.tmp" "$BIN_URL" || die "二进制下载失败: $BIN_URL"
   # 校验是 ELF 而非 HTML 错误页
-  head -c 4 "$INSTALL_DIR/hanyuxin.tmp" | grep -q "ELF" || die "下载内容不是有效的 ELF 二进制（检查 Release 是否已上传）"
+  head -c 4 "$INSTALL_DIR/clupanel.tmp" | grep -q "ELF" || die "下载内容不是有效的 ELF 二进制（检查 Release 是否已上传）"
   # E4：SHA256 校验强制——清单必有哈希（缺失已在上方 die），系统缺 sha256sum 则中止
   if command -v sha256sum >/dev/null 2>&1; then
-    echo "$BIN_SHA  $INSTALL_DIR/hanyuxin.tmp" | sha256sum -c - >/dev/null 2>&1 || die "SHA256 校验失败（下载不完整或被篡改）"
+    echo "$BIN_SHA  $INSTALL_DIR/clupanel.tmp" | sha256sum -c - >/dev/null 2>&1 || die "SHA256 校验失败（下载不完整或被篡改）"
     ok "SHA256 校验通过"
   else
     die "系统缺少 sha256sum，无法完成完整性校验"
   fi
   # REL-03：升级模式统一备份旧二进制（下载与 --bin 两条路径同等恢复能力；失败可一键回滚）
-  if [[ "$UPGRADE" == "1" && -f "$INSTALL_DIR/hanyuxin" ]]; then
-    BAK="$INSTALL_DIR/hanyuxin.bak-$(date +%Y%m%d%H%M%S)"
-    cp -f "$INSTALL_DIR/hanyuxin" "$BAK"
-    log "已备份旧版本 -> $BAK（回滚: cp $BAK $INSTALL_DIR/hanyuxin && systemctl restart $SERVICE）"
+  if [[ "$UPGRADE" == "1" && -f "$INSTALL_DIR/clupanel" ]]; then
+    BAK="$INSTALL_DIR/clupanel.bak-$(date +%Y%m%d%H%M%S)"
+    cp -f "$INSTALL_DIR/clupanel" "$BAK"
+    log "已备份旧版本 -> $BAK（回滚: cp $BAK $INSTALL_DIR/clupanel && systemctl restart $SERVICE）"
   fi
 fi
 # 原子替换（--bin 与下载两条路径统一在此生效；此前 mv 误在 else 内导致 --bin 模式从未真正安装）
-chmod +x "$INSTALL_DIR/hanyuxin.tmp"
-mv -f "$INSTALL_DIR/hanyuxin.tmp" "$INSTALL_DIR/hanyuxin"
-chmod +x "$INSTALL_DIR/hanyuxin"
+chmod +x "$INSTALL_DIR/clupanel.tmp"
+mv -f "$INSTALL_DIR/clupanel.tmp" "$INSTALL_DIR/clupanel"
+chmod +x "$INSTALL_DIR/clupanel"
 
 # ---- 2. 生成基础配置（首装才生成；已有配置尊重现状） ----
 CONFIG_EXISTED=0
@@ -257,9 +283,9 @@ fi
 # ---- 4.5 系统轻量化（幂等；仅小内存机生效；失败不阻断安装）----
 # journald 日志上限（REL-01 说明：这是影响整机日志策略的全局副作用，不限低内存分支；
 # 功能不变，删除本文件并重启 journald 即恢复默认）
-if [ ! -f /etc/systemd/journald.conf.d/90-hanyuxin.conf ]; then
+if [ ! -f /etc/systemd/journald.conf.d/90-clupanel.conf ]; then
   mkdir -p /etc/systemd/journald.conf.d 2>/dev/null || true
-  printf "[Journal]\nSystemMaxUse=30M\nRuntimeMaxUse=15M\n" > /etc/systemd/journald.conf.d/90-hanyuxin.conf 2>/dev/null \
+  printf "[Journal]\nSystemMaxUse=30M\nRuntimeMaxUse=15M\n" > /etc/systemd/journald.conf.d/90-clupanel.conf 2>/dev/null \
     && systemctl restart systemd-journald 2>/dev/null || true
 fi
 # swap：≤4GB 内存且尚无 swap 时创建 2G（OOM 兜底，防面板/数据库把小机挤崩）
@@ -286,13 +312,13 @@ fi
 # ---- 5. systemd 服务 ----
 cat > "/etc/systemd/system/${SERVICE}.service" <<EOF
 [Unit]
-Description=寒语馨面板 (Hanyuxin Panel) Linux Web Panel
+Description=云枢面板 (CluPanel) Linux Web Panel
 After=network.target
 
 [Service]
 Type=simple
 WorkingDirectory=$INSTALL_DIR
-ExecStart=$INSTALL_DIR/hanyuxin -c $INSTALL_DIR/config.yaml
+ExecStart=$INSTALL_DIR/clupanel -c $INSTALL_DIR/config.yaml
 Restart=on-failure
 Environment=GOGC=50
 Environment=GOMEMLIMIT=64MiB
@@ -344,7 +370,7 @@ URL="$SCHEME://$IP:${PORT}/s/${ENTRANCE:-<见 config.yaml>}"
 
 echo ""
 echo "=============================================="
-echo " 寒语馨面板${UPGRADE:+升级}完成"
+echo " 云枢面板${UPGRADE:+升级}完成"
 echo " 访问地址: $URL"
 if [[ "$SCHEME" == "https" ]]; then
   case "$CERT_MODE" in
@@ -364,7 +390,7 @@ if [[ "$SCHEME" == "https" ]]; then
   esac
 fi
 if [[ "$UPGRADE" == "1" ]]; then
-  echo " 升级模式: 配置与数据未变动；异常回滚: cp $INSTALL_DIR/hanyuxin.bak-* $INSTALL_DIR/hanyuxin"
+  echo " 升级模式: 配置与数据未变动；异常回滚: cp $INSTALL_DIR/clupanel.bak-* $INSTALL_DIR/clupanel"
 else
   echo " 初始账号: cat $INSTALL_DIR/data/initial_admin.txt（改密后自动删除）"
 fi

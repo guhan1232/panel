@@ -735,7 +735,7 @@ func exportRules(c *gin.Context) {
 		rows[i].Applied = ""
 	}
 	data, _ := json.MarshalIndent(rows, "", "  ")
-	c.Header("Content-Disposition", "attachment; filename=hanyuxin-firewall-rules.json")
+	c.Header("Content-Disposition", "attachment; filename=clupanel-firewall-rules.json")
 	c.Data(200, "application/json", data)
 }
 

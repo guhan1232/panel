@@ -25,7 +25,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/core"
 )
 
-const zipReadme = `寒语馨面板 SSL 证书导出
+const zipReadme = `云枢面板 SSL 证书导出
 ========================
 
 fullchain.pem  完整证书链（Nginx / Caddy / HAProxy 使用）
@@ -91,7 +91,7 @@ func (m *Module) download(c *gin.Context) {
 	// exportPass 导出口令（pfx/jks 共用）：未指定用默认口令，导入端会提示输入
 	exportPass := req.Password
 	if exportPass == "" {
-		exportPass = "hanyuxin"
+		exportPass = "clupanel"
 	}
 	switch strings.ToLower(strings.TrimSpace(req.Format)) {
 	case "pem": // 完整证书链（Nginx/Caddy/HAProxy）

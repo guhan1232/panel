@@ -3,8 +3,8 @@
 // Package store —— Windows 桌面客户端的本地数据层。
 //
 // 面板（服务器）接入配置持久化 + Windows DPAPI 凭据加密 + 地址/二维码解析。
-// 存储位置：%AppData%\HanyuxinPanel\desktop\servers.json（可被
-// HXY_DESKTOP_PROFILE 环境变量覆盖，供 E2E 冒烟测试隔离）。
+// 存储位置：%AppData%\CluPanel\desktop\servers.json（可被
+// CLU_DESKTOP_PROFILE 环境变量覆盖，供 E2E 冒烟测试隔离）。
 package store
 
 import (
@@ -92,16 +92,27 @@ type Store struct {
 	Servers []*Server `json:"servers"`
 }
 
-// DataDir 数据目录（%AppData%\HanyuxinPanel\desktop；测试可覆盖）。
+// DataDir 数据目录（%AppData%\CluPanel\desktop；测试可覆盖）。
+// 首次运行发现旧版目录（%AppData%\HanyuxinPanel\desktop）时整体搬迁，老用户服务器列表无损。
 func DataDir() string {
-	if p := os.Getenv("HXY_DESKTOP_PROFILE"); p != "" {
+	if p := os.Getenv("CLU_DESKTOP_PROFILE"); p != "" {
 		return p
 	}
 	base, err := os.UserConfigDir()
 	if err != nil || base == "" {
 		base = "."
 	}
-	return filepath.Join(base, "HanyuxinPanel", "desktop")
+	dir := filepath.Join(base, "CluPanel", "desktop")
+	legacy := filepath.Join(base, "HanyuxinPanel", "desktop")
+	if _, err := os.Stat(dir); err != nil {
+		if _, err2 := os.Stat(legacy); err2 == nil {
+			_ = os.MkdirAll(filepath.Dir(dir), 0o700)
+			if err3 := os.Rename(legacy, dir); err3 == nil {
+				_ = os.RemoveAll(filepath.Dir(legacy)) // 搬空后清掉旧壳目录
+			}
+		}
+	}
+	return dir
 }
 
 // ProfileDir WebView2 用户数据目录（登录会话持久化）。
@@ -410,18 +421,26 @@ func (sv *Server) BindCredentials() (string, error) {
 
 // ---- 地址解析与拼接 ----
 
+// normalizeQRProto 兼容旧版品牌协议：hanyuxin:// 与 clupanel:// 等价处理。
+func normalizeQRProto(text string) string {
+	if strings.HasPrefix(text, "hanyuxin://") {
+		return "clupanel://" + strings.TrimPrefix(text, "hanyuxin://")
+	}
+	return text
+}
+
 // ParseBindText 解析绑定/登录二维码内容或完整面板地址。
-// 支持：hanyuxin://bind（提取 key）、hanyuxin://login（key 一次性忽略）、
-// https://host:port/s/<code>、https://host:port。
+// 支持：clupanel://bind（提取 key）、clupanel://login（key 一次性忽略）、
+// https://host:port/s/<code>、https://host:port；旧版 hanyuxin:// 码同样识别。
 func ParseBindText(text string) (host, entrance, key string) {
-	text = strings.TrimSpace(text)
+	text = normalizeQRProto(strings.TrimSpace(text))
 	if text == "" {
 		return "", "", ""
 	}
-	if strings.HasPrefix(text, "hanyuxin://") {
+	if strings.HasPrefix(text, "clupanel://") {
 		if u, err := url.Parse(text); err == nil {
 			q := u.Query()
-			if strings.HasPrefix(strings.TrimPrefix(text, "hanyuxin://"), "bind") {
+			if strings.HasPrefix(strings.TrimPrefix(text, "clupanel://"), "bind") {
 				key = strings.TrimSpace(q.Get("key"))
 			}
 			return strings.TrimRight(q.Get("host"), "/"), strings.TrimSpace(q.Get("entrance")), key
@@ -437,8 +456,8 @@ func ParseBindText(text string) (host, entrance, key string) {
 
 // BindName 解析二维码 name 参数。
 func BindName(text string) string {
-	text = strings.TrimSpace(text)
-	if !strings.HasPrefix(text, "hanyuxin://") {
+	text = normalizeQRProto(strings.TrimSpace(text))
+	if !strings.HasPrefix(text, "clupanel://") {
 		return ""
 	}
 	if u, err := url.Parse(text); err == nil {
@@ -449,7 +468,7 @@ func BindName(text string) string {
 
 // NormalizePanelInput 归一化面板地址与安全入口（兼容直接粘贴完整地址）。
 func NormalizePanelInput(host, entrance string) (string, string) {
-	if strings.HasPrefix(host, "hanyuxin://") {
+	if strings.HasPrefix(host, "clupanel://") {
 		h, e, _ := ParseBindText(host)
 		if e != "" {
 			if entrance == "" {

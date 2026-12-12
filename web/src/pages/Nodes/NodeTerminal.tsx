@@ -26,7 +26,7 @@ export function NodeTerminal({ node }: { node: NodeTarget }) {
       const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
       socket = new WebSocket(`${protocol}://${location.host}/api/ws/nodeterm/${node.id}`)
       socket.onmessage = (event: MessageEvent) => terminal?.write(event.data)
-      terminal.writeln('\x1b[36m寒语馨面板 · 节点终端\x1b[0m  连接中...')
+      terminal.writeln('\x1b[36m云枢面板 · 节点终端\x1b[0m  连接中...')
       observer = new ResizeObserver(() => fitAddon?.fit())
       observer.observe(container.current)
     })()

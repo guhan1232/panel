@@ -173,7 +173,7 @@ func TestReplaceSelfSigned(t *testing.T) {
 // 无 openssl 环境（老系统 OpenSSL<3.5 / Windows 桌面版）下，面板首启 Ensure 必须兜底自签保证可用。
 func TestEnsureFallsBackToSelfSignedWithoutOpenSSL(t *testing.T) {
 	old := opensslBin
-	opensslBin = "hanyuxin-missing-openssl-for-test"
+	opensslBin = "clupanel-missing-openssl-for-test"
 	t.Cleanup(func() { opensslBin = old })
 	dir := t.TempDir()
 	certPath, keyPath, err := EnsureForce(dir)
@@ -225,7 +225,7 @@ func TestEnsureFallsBackToSelfSignedWithoutOpenSSL(t *testing.T) {
 // （曾因裸错误返回致 serve() os.Exit(1)，服务器陷入崩溃重启循环）。
 func TestEnsureKeepsExistingCertWhenMigrationFails(t *testing.T) {
 	old := opensslBin
-	opensslBin = "hanyuxin-missing-openssl-for-test"
+	opensslBin = "clupanel-missing-openssl-for-test"
 	t.Cleanup(func() { opensslBin = old })
 	dir := t.TempDir()
 	oldCert, oldKey := issueTestSelfSigned(t)

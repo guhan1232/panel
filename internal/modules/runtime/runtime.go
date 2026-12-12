@@ -87,7 +87,7 @@ type langDef struct {
 var langs = map[string]*langDef{}
 var langOrder = []string{"nodejs", "golang", "python", "openjdk", "php"}
 
-var httpUA = "hanyuxin-panel/" + core.Version
+var httpUA = "clupanel-panel/" + core.Version
 
 func httpGet(url string, timeout time.Duration, limit int64) ([]byte, error) {
 	client := &http.Client{Timeout: timeout}
@@ -1669,7 +1669,7 @@ func applyFPMLightweight(unit string) {
 		if e != nil || !strings.Contains(string(b), "pm = dynamic") {
 			continue // 已是 ondemand/static 或读不到：不动
 		}
-		if e := os.WriteFile(pf+".hanyuxin-bak", b, 0644); e != nil {
+		if e := os.WriteFile(pf+".clupanel-bak", b, 0644); e != nil {
 			continue
 		}
 		s := strings.Replace(string(b), "pm = dynamic", "pm = ondemand", 1)
@@ -1686,10 +1686,10 @@ func applyFPMLightweight(unit string) {
 	}
 	if _, _, e := execx.Run("runtime", 60*time.Second, "systemctl", "restart", unit); e != nil {
 		for _, pf := range pools {
-			if b, e2 := os.ReadFile(pf + ".hanyuxin-bak"); e2 == nil {
+			if b, e2 := os.ReadFile(pf + ".clupanel-bak"); e2 == nil {
 				_ = os.WriteFile(pf, b, 0644)
 			}
-			_ = os.Remove(pf + ".hanyuxin-bak")
+			_ = os.Remove(pf + ".clupanel-bak")
 		}
 		_, _, _ = execx.Run("runtime", 60*time.Second, "systemctl", "restart", unit)
 		slog.Warn("PHP-FPM 轻量化重启失败，已回滚 www.conf", "err", e)

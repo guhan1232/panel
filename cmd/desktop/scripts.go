@@ -45,17 +45,17 @@ var bindShimScript = `(function(){
 
 // homePillScript 悬浮返回按钮：壳页面自身隐藏，面板页常驻左下角。
 var homePillScript = `(function(){
-  if (window.__hxyHomeInit) return; window.__hxyHomeInit = 1;
+  if (window.__cluHomeInit) return; window.__cluHomeInit = 1;
   var MGR = %q;
   function ensure(){
     if (!document.body) return;
-    var old = document.getElementById('__hxy_pill');
+    var old = document.getElementById('__clu_pill');
     if (location.origin === MGR) { if (old) old.remove(); return; }
     if (old) return;
     var b = document.createElement('div');
-    b.id = '__hxy_pill';
+    b.id = '__clu_pill';
     b.textContent = '⌂ 服务器管理';
-    b.title = '返回寒语馨面板客户端服务器列表';
+    b.title = '返回云枢面板客户端服务器列表';
     b.style.cssText = 'position:fixed;left:14px;bottom:16px;z-index:2147483000;padding:5px 14px;'
       + 'border-radius:999px;background:rgba(15,23,42,.78);color:#fff;cursor:pointer;'
       + 'font:12px/24px -apple-system,system-ui,Segoe UI,Microsoft YaHei,sans-serif;'
@@ -83,14 +83,14 @@ func autoBindScript(origin, key string) string {
 const autoBindTmpl = `(function(){
   if (location.origin !== %s) return;
   var MYKEY = %s;
-  var VER = window.__hxyCredVersion || 0; /* DATA-13：注册时的凭据版本快照 */
-  window.__hxyBindKeys = window.__hxyBindKeys || [];
-  window.__hxyBindKeys.push(MYKEY);
-  if (window.__hxyBindStarted) return;
-  window.__hxyBindStarted = 1;
+  var VER = window.__cluCredVersion || 0; /* DATA-13：注册时的凭据版本快照 */
+  window.__cluBindKeys = window.__cluBindKeys || [];
+  window.__cluBindKeys.push(MYKEY);
+  if (window.__cluBindStarted) return;
+  window.__cluBindStarted = 1;
   setTimeout(function(){
-    if (window.__hxyBindKeys[window.__hxyBindKeys.length - 1] !== MYKEY) return;
-    if (window.__hxyCredVersion !== VER) return; /* 已被新凭据注入取代：旧脚本放弃，不再用旧 key 登录 */
+    if (window.__cluBindKeys[window.__cluBindKeys.length - 1] !== MYKEY) return;
+    if (window.__cluCredVersion !== VER) return; /* 已被新凭据注入取代：旧脚本放弃，不再用旧 key 登录 */
     var KEY = MYKEY;
     var STATE = 'hxyBindState';
     function st(){ try { return JSON.parse(sessionStorage.getItem(STATE) || '{"n":0,"t":0}'); } catch(e){ return {n:0,t:0}; } }
@@ -119,7 +119,7 @@ const autoBindTmpl = `(function(){
           headers: {'Content-Type': 'application/json'},
           credentials: 'include',
           body: JSON.stringify({
-            bind_key: KEY, device_name: 'Windows 客户端', device_model: 'hanyuxin-desktop',
+            bind_key: KEY, device_name: 'Windows 客户端', device_model: 'clupanel-desktop',
             set_cookie: true  // 面板端 Set-Cookie：可覆盖残留的旧 HttpOnly 会话 Cookie
           })
         }).then(function(r){ return r.json(); }).then(function(d2){
@@ -144,8 +144,8 @@ func autoFillScript(origin, user, pass string) string {
 
 const autoFillTmpl = `(function(){
   if (location.origin !== %s) return;
-  var VER = window.__hxyCredVersion || 0; /* DATA-13：注册时凭据版本快照 */
-  if (window.__hxyAutofill) return; window.__hxyAutofill = 1;
+  var VER = window.__cluCredVersion || 0; /* DATA-13：注册时凭据版本快照 */
+  if (window.__cluAutofill) return; window.__cluAutofill = 1;
   var USER = %s, PASS = %s, tries = 0;
   function fill(el, v){
     var d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
@@ -154,7 +154,7 @@ const autoFillTmpl = `(function(){
     el.dispatchEvent(new Event('change', {bubbles: true}));
   }
   var t = setInterval(function(){
-    if (window.__hxyCredVersion !== VER) { clearInterval(t); return; } /* 已被新凭据注入取代 */
+    if (window.__cluCredVersion !== VER) { clearInterval(t); return; } /* 已被新凭据注入取代 */
     tries++;
     var ui = document.querySelector('input[autocomplete="username"]');
     var pi = document.querySelector('input[autocomplete="current-password"]');
@@ -197,7 +197,7 @@ func importProbeScript() string {
 	return `(function(){
 		function L(m){ try{ fetch('/__autotest?m=' + encodeURIComponent(String(m))); }catch(e){} }
 		window.__probeResult = function(r){ L('probe result: ' + JSON.stringify(r)); };
-		var S = "hanyuxin://bind?v=1&host=https%3A%2F%2Fpanel.hanyuxin.cn&entrance=0cc665838&key=abc&name=%E5%AF%92%E8%AF%AD%E9%A6%A8";
+		var S = "clupanel://bind?v=1&host=https%3A%2F%2Fpanel.hanyuxin.cn&entrance=0cc665838&key=abc&name=%E5%AF%92%E8%AF%AD%E9%A6%A8";
 		setTimeout(function(){
 			if (typeof srvImport === 'function') {
 				srvImport(S).then(function(r){ L('import resolve: ' + JSON.stringify(r)); },

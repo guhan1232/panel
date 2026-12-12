@@ -95,7 +95,7 @@ func (m *Module) collectAll() {
 }
 
 func (m *Module) collectSite(site string) (int, error) {
-	return m.collectPath(site, fmt.Sprintf("/var/log/nginx/hanyuxin_%s.access.log", site))
+	return m.collectPath(site, fmt.Sprintf("/var/log/nginx/clupanel_%s.access.log", site))
 }
 
 // collectPath 固定已打开的文件和大小快照。只消费以换行结束的行；末尾半行
@@ -519,7 +519,7 @@ func (m *Module) cleanOnce() {
 		time.Sleep(20 * time.Millisecond)
 	}
 	// 日访客去重记录与日汇总一同保留，迟到日志不能因清理而重复增加 UV。
-	if err := m.db.Where("path NOT IN (SELECT '/var/log/nginx/hanyuxin_' || name || '.access.log' FROM sites)").
+	if err := m.db.Where("path NOT IN (SELECT '/var/log/nginx/clupanel_' || name || '.access.log' FROM sites)").
 		Delete(&TrafficOffset{}).Error; err != nil {
 		slog.Debug("traffic: 回收解析进度失败", "err", err)
 	}

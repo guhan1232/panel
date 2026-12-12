@@ -233,7 +233,7 @@ export function useWebsiteModel() {
     return {
       name: form.name, type: form.type, sub_type: form.type === 'proxy' ? form.sub_type : '', domains: form.domains, root: form.root,
       php_socket: form.php_socket, upstream: form.upstream, locations: JSON.stringify(locations),
-      ssl_cert: certDomain ? `/opt/hanyuxin/data/certs-managed/${certDomain}/fullchain.pem` : '', ssl_key: certDomain ? `/opt/hanyuxin/data/certs-managed/${certDomain}/privkey.pem` : '',
+      ssl_cert: certDomain ? `/opt/clupanel/data/certs-managed/${certDomain}/fullchain.pem` : '', ssl_key: certDomain ? `/opt/clupanel/data/certs-managed/${certDomain}/privkey.pem` : '',
       force_https: form.force_https, dns_account_id: form.access_mode === 'none' ? 0 : form.dns_account_id || 0, access_mode: form.access_mode
     }
   }

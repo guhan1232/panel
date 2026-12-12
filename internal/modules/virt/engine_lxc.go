@@ -276,7 +276,7 @@ func appendLxcConfig(name string, lines ...string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = f.WriteString("\n# hanyuxin panel managed\n" + strings.Join(lines, "\n") + "\n")
+	_, err = f.WriteString("\n# clupanel panel managed\n" + strings.Join(lines, "\n") + "\n")
 	return err
 }
 

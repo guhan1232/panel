@@ -1,5 +1,5 @@
 // 应用源（多仓库）：软件商店从多个 git 仓库清单源获取软件安装脚本与源码声明。
-// 内置默认源（寒语馨脚本仓库，jiaoben 分支）+ 用户自建仓库源（任意 http(s) 清单 URL，可启停/刷新/删除）。
+// 内置默认源（云枢脚本仓库，jiaoben 分支）+ 用户自建仓库源（任意 http(s) 清单 URL，可启停/刷新/删除）。
 // 每源独立缓存清单（内嵌在源记录里），合并进模板列表并按源顺序去重。
 // 清单格式与脚本编写规范见脚本仓库 jiaoben 分支 docs/DEVELOPMENT.md。
 package appstore
@@ -135,11 +135,11 @@ func remoteToTemplate(def remoteApp) *Template {
 	return t
 }
 
-// DefaultAppSource 寒语馨脚本仓库（默认内置源，jiaoben 分支根清单）。
+// DefaultAppSource 云枢脚本仓库（默认内置源，jiaoben 分支根清单）。
 // CNB raw 直链对非默认分支同样可用（2026-11-21 实测），脚本仓库 push 即生效，无需合并 main。
 const DefaultAppSource = "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json"
 
-const DefaultSourceName = "寒语馨脚本仓库"
+const DefaultSourceName = "云枢脚本仓库"
 
 // AppSource 仓库源记录：URL 指向清单 JSON（裸数组或 {"apps":[...]}），缓存内嵌。
 type AppSource struct {
@@ -454,7 +454,7 @@ func candidateCatalogURLs(u string) []string {
 	cands := []string{
 		u + "/-/git/raw/main/catalog.json",         // CNB 默认分支
 		u + "/-/git/raw/main/jiaoben/catalog.json", // CNB 仓库约定子目录（旧）
-		u + "/-/git/raw/jiaoben/catalog.json",      // CNB jiaoben 分支约定（寒语馨脚本仓库形态）
+		u + "/-/git/raw/jiaoben/catalog.json",      // CNB jiaoben 分支约定（云枢脚本仓库形态）
 		u + "/-/raw/main/catalog.json",             // GitLab / Gitea
 		u + "/-/raw/master/catalog.json",
 		u + "/raw/main/catalog.json", // GitHub blob raw 形态

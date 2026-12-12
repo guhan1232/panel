@@ -1,5 +1,5 @@
 // Package website 网站管理：基于 Nginx 的静态站/PHP 站/反向代理。
-// 配置生成到 /etc/nginx/conf.d/hanyuxin_<name>.conf，写入前 nginx -t 校验，失败自动回滚。
+// 配置生成到 /etc/nginx/conf.d/clupanel_<name>.conf，写入前 nginx -t 校验，失败自动回滚。
 package website
 
 import (
@@ -166,8 +166,8 @@ func validIPField(f string) bool {
 
 func genConf(s *Site) string {
 	domains := strings.Join(splitDomains(s.Domains), " ")
-	logAcc := fmt.Sprintf("/var/log/nginx/hanyuxin_%s.access.log", s.Name)
-	logErr := fmt.Sprintf("/var/log/nginx/hanyuxin_%s.error.log", s.Name)
+	logAcc := fmt.Sprintf("/var/log/nginx/clupanel_%s.access.log", s.Name)
+	logErr := fmt.Sprintf("/var/log/nginx/clupanel_%s.error.log", s.Name)
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 
@@ -180,7 +180,7 @@ func genConf(s *Site) string {
 	} else {
 		w("server {\n    listen 80;\n    server_name %s;\n", domains)
 	}
-	w("    access_log %s hanyuxin;\n    error_log %s;\n", logAcc, logErr)
+	w("    access_log %s clupanel;\n    error_log %s;\n", logAcc, logErr)
 	if s.Antimap {
 		// 反测绘与蜜罐：站点 conf 内唯一与片段的连接点，genConf 按 DB 状态输出；
 		// 片段内自带 404 归一版 error_page，下方 static/php 分支不再重复输出原行
@@ -247,33 +247,84 @@ func genConf(s *Site) string {
 
 func confPath(name string, enabled bool) string {
 	if enabled {
-		return filepath.Join(confDir, "hanyuxin_"+name+".conf")
+		return filepath.Join(confDir, "clupanel_"+name+".conf")
 	}
-	return filepath.Join(confDir, "hanyuxin_"+name+".conf.off")
+	return filepath.Join(confDir, "clupanel_"+name+".conf.off")
 }
 
 // ---- 日志格式（真实访客 IP）----
 
-// logFormatFile hanyuxin 日志格式定义文件（log_format 只能定义在 http 块；
+// logFormatFile clupanel 日志格式定义文件（log_format 只能定义在 http 块；
 // conf.d/*.conf 由 nginx.conf 的 http 块 include，天然满足上下文要求）。
-// 文件名用中划线，避开站点 conf 的 hanyuxin_<name>.conf 命名空间。
-const logFormatFile = "hanyuxin-logformat.conf"
+// 文件名用中划线，避开站点 conf 的 clupanel_<name>.conf 命名空间。
+const logFormatFile = "clupanel-logformat.conf"
+
+// logFormatLegacyFile 旧品牌日志格式定义文件名（迁移时删除，由新文件替代）。
+const logFormatLegacyFile = "hanyuxin-logformat.conf"
 
 // logFormatContent combined 基础上追加 xff 字段：CDN 回源时 $remote_addr 是
 // CDN 节点 IP，X-Forwarded-For 的最左侧非内网 IP 才是真实访客。
-const logFormatContent = `# 寒语馨面板：站点访问日志格式（combined + X-Forwarded-For，识别 CDN 接入的真实访客 IP）
-log_format hanyuxin '$remote_addr - $remote_user [$time_local] '
+const logFormatContent = `# 云枢面板：站点访问日志格式（combined + X-Forwarded-For，识别 CDN 接入的真实访客 IP）
+log_format clupanel '$remote_addr - $remote_user [$time_local] '
                     '"$request" $status $body_bytes_sent '
                     '"$http_referer" "$http_user_agent" '
                     'xff="$http_x_forwarded_for"';
 `
 
-// accLogPlainRe 匹配「未指定格式名」的站点 access_log 行（已带 hanyuxin 的不匹配）。
-var accLogPlainRe = regexp.MustCompile(`(?m)^(\s*)access_log\s+(/var/log/nginx/hanyuxin_[^\s;]+\.access\.log)\s*;`)
+// accLogPlainRe 匹配「未指定格式名」的站点 access_log 行（已带 clupanel 的不匹配）。
+var accLogPlainRe = regexp.MustCompile(`(?m)^(\s*)access_log\s+(/var/log/nginx/clupanel_[^\s;]+\.access\.log)\s*;`)
 
-// EnsureLogFormat 确保 Nginx 站点日志使用带 X-Forwarded-For 的 hanyuxin 格式（幂等，可重复调用）：
-//  1. 写入/校准 conf.d/hanyuxin-logformat.conf；
-//  2. 存量站点 conf（含 .conf.off）的 access_log 追加 hanyuxin 格式名；
+// migrateLegacyNginxNames 更名迁移：旧品牌 hanyuxin_ 前缀的站点 conf（含 .conf.off）
+// 一律 rename 为 clupanel_ 前缀，同时把 conf 内容里的旧安装路径 /opt/hanyuxin 与旧
+// 日志格式名 hanyuxin 替换为新名；旧日志格式定义文件直接删除（EnsureLogFormat 会重写）。
+// 存量站点零改动接续工作；幂等：无旧前缀文件时零操作。
+func migrateLegacyNginxNames(confDir string) {
+	entries, err := os.ReadDir(confDir)
+	if err != nil {
+		return
+	}
+	renamed := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, "hanyuxin") {
+			continue
+		}
+		full := filepath.Join(confDir, name)
+		if name == logFormatLegacyFile {
+			if err := os.Remove(full); err == nil {
+				renamed++
+			}
+			continue
+		}
+		if !strings.HasPrefix(name, "hanyuxin_") ||
+			(!strings.HasSuffix(name, ".conf") && !strings.HasSuffix(name, ".conf.off")) {
+			continue
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		text := strings.ReplaceAll(string(data), "/opt/hanyuxin", "/opt/clupanel")
+		text = strings.ReplaceAll(text, "log_format hanyuxin", "log_format clupanel")
+		text = strings.ReplaceAll(text, " hanyuxin;", " clupanel;")
+		if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+			slog.Warn("旧品牌站点 conf 内容迁移失败", "file", full, "err", err)
+			continue
+		}
+		if err := os.Rename(full, filepath.Join(confDir, strings.Replace(name, "hanyuxin_", "clupanel_", 1))); err != nil {
+			slog.Warn("旧品牌站点 conf 迁移失败", "file", full, "err", err)
+			continue
+		}
+		renamed++
+	}
+	if renamed > 0 {
+		slog.Info("已将旧品牌 hanyuxin_ 前缀 nginx 配置迁移为 clupanel_ 前缀", "files", renamed)
+	}
+}
+
+// EnsureLogFormat 确保 Nginx 站点日志使用带 X-Forwarded-For 的 clupanel 格式（幂等，可重复调用）：
+//  1. 写入/校准 conf.d/clupanel-logformat.conf；
+//  2. 存量站点 conf（含 .conf.off）的 access_log 追加 clupanel 格式名；
 //  3. 有变更时 nginx -t 校验，失败整体回滚，成功后 reload。
 //
 // 未安装 nginx 时静默跳过；reload 失败不回滚配置（下次启动自动生效）。
@@ -284,6 +335,7 @@ func (m *Module) EnsureLogFormat() error {
 	if _, err := os.Stat(r.dir); err != nil {
 		return nil // 未安装 nginx
 	}
+	migrateLegacyNginxNames(r.dir)
 	type edit struct {
 		path    string
 		orig    []byte
@@ -302,12 +354,12 @@ func (m *Module) EnsureLogFormat() error {
 		changed = true
 	}
 
-	// 2) 存量站点 conf 升级（conf.d 内全部 hanyuxin_ 前缀文件，不依赖站点表）
+	// 2) 存量站点 conf 升级（conf.d 内全部 clupanel_ 前缀文件，不依赖站点表）
 	entries, err := os.ReadDir(r.dir)
 	if err == nil {
 		for _, e := range entries {
 			name := e.Name()
-			if e.IsDir() || !strings.HasPrefix(name, "hanyuxin_") ||
+			if e.IsDir() || !strings.HasPrefix(name, "clupanel_") ||
 				(!strings.HasSuffix(name, ".conf") && !strings.HasSuffix(name, ".conf.off")) {
 				continue
 			}
@@ -319,7 +371,7 @@ func (m *Module) EnsureLogFormat() error {
 			edits = append(edits, edit{path: full, orig: data})
 			// ${1} 不能写成 $1access_log：Go 模板把 "$1access_log" 整体当变量名
 			// 解析失败替换为空串，access_log 关键字丢失 → nginx unknown directive
-			newText := accLogPlainRe.ReplaceAllString(string(data), "${1}access_log $2 hanyuxin;")
+			newText := accLogPlainRe.ReplaceAllString(string(data), "${1}access_log $2 clupanel;")
 			if err := r.write(full, []byte(newText), 0o644); err != nil {
 				slog.Warn("日志格式升级失败", "file", full, "err", err)
 			}
@@ -353,7 +405,7 @@ func (m *Module) EnsureLogFormat() error {
 			slog.Warn("日志格式升级后 reload 失败（重启 nginx 后生效）", "err", err)
 		}
 	}
-	slog.Info("nginx 站点日志已升级为 hanyuxin 格式（记录 X-Forwarded-For 真实访客 IP）")
+	slog.Info("nginx 站点日志已升级为 clupanel 格式（记录 X-Forwarded-For 真实访客 IP）")
 	return nil
 }
 
@@ -409,7 +461,7 @@ func (m *Module) nginxInstall(c *gin.Context) {
 	}
 	core.OK(c, nil)
 	// 面板可能先于 nginx 启动，启动时的日志格式升级会静默跳过；装完立即补齐，
-	// 否则首个站点 conf 引用 hanyuxin 格式时 nginx -t 会 unknown log format
+	// 否则首个站点 conf 引用 clupanel 格式时 nginx -t 会 unknown log format
 	if err := m.EnsureLogFormat(); err != nil {
 		slog.Warn("nginx 安装后日志格式初始化失败", "err", err)
 	}
@@ -669,10 +721,10 @@ func (m *Module) panelProxyToggle(c *gin.Context) {
 // nginxLogDir Nginx 站点日志目录（测试注入临时目录；包级变量仅测试改写，运行期只读）。
 var nginxLogDir = "/var/log/nginx"
 
-// siteLogFilePath 站点日志文件路径（hanyuxin_<name>.<access|error>.log）。
+// siteLogFilePath 站点日志文件路径（clupanel_<name>.<access|error>.log）。
 // 站点名经 validate 的 nameRe 白名单校验（小写字母/数字/点/短横线），无路径穿越风险。
 func siteLogFilePath(name, kind string) string {
-	return filepath.Join(nginxLogDir, fmt.Sprintf("hanyuxin_%s.%s.log", name, kind))
+	return filepath.Join(nginxLogDir, fmt.Sprintf("clupanel_%s.%s.log", name, kind))
 }
 
 func (m *Module) siteLog(c *gin.Context) {
@@ -712,7 +764,7 @@ func (m *Module) siteLogDownload(c *gin.Context) {
 	if kind != "access" && kind != "error" {
 		kind = "access" // 与 siteLog 同口径：非法类型回退访问日志
 	}
-	name := fmt.Sprintf("hanyuxin_%s.%s.log", s.Name, kind)
+	name := fmt.Sprintf("clupanel_%s.%s.log", s.Name, kind)
 	path := siteLogFilePath(s.Name, kind)
 	if _, err := os.Stat(path); err != nil {
 		core.Err(c, 404, "日志文件不存在或不可读: "+path)

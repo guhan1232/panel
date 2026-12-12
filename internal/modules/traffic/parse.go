@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Nginx hanyuxin 日志格式（combined 追加 xff 字段）：
+// Nginx clupanel 日志格式（combined 追加 xff 字段）：
 //   $remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" xff="$http_x_forwarded_for"
 // 兼容旧 combined 行（无 xff 字段）。
 var combinedRe = regexp.MustCompile(`^(\S+) \S+ \S+ \[([^\]]+)\] "([^"]*)" (\d{3}) (\d+|-)(?: "([^"]*)" "([^"]*)")?(?: xff="([^"]*)")?`)

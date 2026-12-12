@@ -111,7 +111,7 @@ func issuePanelViaOpenSSL(cn string, ips []net.IP, dns []string, usage x509.ExtK
 	if err != nil {
 		return nil, nil, errors.New("签发证书需要 openssl（ML-DSA CA 需 OpenSSL 3.5+）")
 	}
-	dir, err := os.MkdirTemp("", "hanyuxin-pki-")
+	dir, err := os.MkdirTemp("", "clupanel-pki-")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -197,7 +197,7 @@ func ReplaceSelfSigned(certPath, keyPath string) (bool, error) {
 	if cert.PublicKeyAlgorithm != x509.UnknownPublicKeyAlgorithm && cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) != nil {
 		return false, nil
 	}
-	newCert, newKey, err := IssueFromBuiltinCA(BuiltinPanelCA, "hanyuxin-panel", cert.IPAddresses, cert.DNSNames, x509.ExtKeyUsageServerAuth)
+	newCert, newKey, err := IssueFromBuiltinCA(BuiltinPanelCA, "clupanel-panel", cert.IPAddresses, cert.DNSNames, x509.ExtKeyUsageServerAuth)
 	if err != nil {
 		return false, err
 	}

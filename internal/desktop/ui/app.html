@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>寒语馨面板 · Windows 客户端</title>
+<title>云枢面板 · Windows 客户端</title>
 <link rel="stylesheet" href="/assets/xterm.css">
 <style>
   :root{
@@ -118,8 +118,8 @@
 <body>
 <aside class="sidebar">
   <div class="brand">
-    <div class="logo">寒</div>
-    <h1>寒语馨面板<small>Windows 客户端 <span id="ver"></span></small></h1>
+    <div class="logo">云</div>
+    <h1>云枢面板<small>Windows 客户端 <span id="ver"></span></small></h1>
   </div>
   <nav>
     <button id="navServers" class="active" onclick="nav('servers')">🖥 服务器</button>
@@ -189,7 +189,7 @@
     <h3 id="dlgTitle">添加面板</h3>
     <div class="field" id="importField">
       <label id="importLabel">从二维码导入（可选）：粘贴 Web 端「绑定 APP」二维码内容，自动填地址与安全入口</label>
-      <textarea id="fImport" placeholder="hanyuxin://bind?v=1&host=...（支持绑定码 / 扫码登录码 / 完整面板地址）"></textarea>
+      <textarea id="fImport" placeholder="clupanel://bind?v=1&host=...（支持绑定码 / 扫码登录码 / 完整面板地址）"></textarea>
       <div class="probe" id="importErr"></div>
       <button class="ghost mini" style="margin-top:6px" onclick="doImport()">解析并填充</button>
     </div>

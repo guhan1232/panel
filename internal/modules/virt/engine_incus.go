@@ -107,7 +107,7 @@ profiles:
     eth0: {name: eth0, network: incusbr0, type: nic}
     root: {path: /, pool: default, type: disk}
 `
-		tmp := filepath.Join(os.TempDir(), "hanyuxin-incus-preseed.yaml")
+		tmp := filepath.Join(os.TempDir(), "clupanel-incus-preseed.yaml")
 		if werr := os.WriteFile(tmp, []byte(preseed), 0o600); werr == nil {
 			defer os.Remove(tmp)
 			// --preseed 从 stdin 读取（不经 shell 无法重定向，包一层 bash）

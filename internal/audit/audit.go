@@ -512,7 +512,7 @@ func (m *Module) exportCSV(c *gin.Context) {
 	u := c.Query("username")
 
 	c.Header("Content-Type", "text/csv; charset=utf-8")
-	c.Header("Content-Disposition", "attachment; filename=hanyuxin-audit.csv")
+	c.Header("Content-Disposition", "attachment; filename=clupanel-audit.csv")
 	// BOM 使 Excel 正确识别 UTF-8
 	_, _ = c.Writer.WriteString("\ufeff")
 	_, _ = c.Writer.WriteString("id,time,username,method,path,status,action\n")

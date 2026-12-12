@@ -16,17 +16,17 @@ for (const [name, target, symlink, removed] of [
   ['node', '/opt/external/node', false, false],
   ['node', '/opt/external/node', true, false],
   ['java', '/opt/java/jdk-21/bin/java', true, false],
-  ['node', '/opt/hanyuxin/data/runtimes/nodejs/22/node-22/bin/node', true, true],
-  ['java', '/opt/hanyuxin/data/runtimes/openjdk/21/jdk-21/bin/java', true, true],
-  ['node', '/opt/hanyuxin/data/apps/node-22/node', true, true],
-  ['npm', '/opt/hanyuxin/data/runtimes/nodejs/22/node-22/lib/node_modules/npm/bin/npm-cli.js', true, true],
-  ['node', '/opt/hanyuxin-backup/data/apps/node/node', true, false],
-  ['node', '/opt/hanyuxin/data/runtimes/openjdk/21/bin/java', true, false],
-  ['java', '/opt/hanyuxin/data/runtimes/openjdk/missing/bin/java', true, true],
+  ['node', '/opt/clupanel/data/runtimes/nodejs/22/node-22/bin/node', true, true],
+  ['java', '/opt/clupanel/data/runtimes/openjdk/21/jdk-21/bin/java', true, true],
+  ['node', '/opt/clupanel/data/apps/node-22/node', true, true],
+  ['npm', '/opt/clupanel/data/runtimes/nodejs/22/node-22/lib/node_modules/npm/bin/npm-cli.js', true, true],
+  ['node', '/opt/clupanel-backup/data/apps/node/node', true, false],
+  ['node', '/opt/clupanel/data/runtimes/openjdk/21/bin/java', true, false],
+  ['java', '/opt/clupanel/data/runtimes/openjdk/missing/bin/java', true, true],
 ]) {
   test(`uninstall ownership: ${name}, ${target}, symlink=${symlink}`, () => {
     const script = `${cleanupFunction}
-INSTALL_DIR=/opt/hanyuxin
+INSTALL_DIR=/opt/clupanel
 [() { if test "$1" = -L; then test "$IS_LINK" = 1; else test "$@"; fi; }
 realpath() { if test "$3" = "$INSTALL_DIR"; then printf '%s\\n' "$INSTALL_DIR"; else printf '%s\\n' "$TARGET"; fi; }
 rm() { printf 'REMOVED\\n'; }

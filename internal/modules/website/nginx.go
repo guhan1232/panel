@@ -90,7 +90,7 @@ func (m *Module) nginxConfigList(c *gin.Context) {
 				"dir":     dir,
 				"size":    info.Size(),
 				"time":    info.ModTime().Format("2006-01-02 15:04:05"),
-				"system":  strings.HasPrefix(e.Name(), "hanyuxin_"),
+				"system":  strings.HasPrefix(e.Name(), "clupanel_"),
 				"managed": m.managedConf(e.Name()),
 			})
 		}
@@ -98,9 +98,9 @@ func (m *Module) nginxConfigList(c *gin.Context) {
 	core.OK(c, items)
 }
 
-// managedConf 判断 conf 是否由面板站点生成（hanyuxin_<name>.conf）。
+// managedConf 判断 conf 是否由面板站点生成（clupanel_<name>.conf）。
 func (m *Module) managedConf(fileName string) bool {
-	if !strings.HasPrefix(fileName, "hanyuxin_") {
+	if !strings.HasPrefix(fileName, "clupanel_") {
 		return false
 	}
 	var cnt int64
@@ -276,7 +276,7 @@ func parseServers(content string) []parsedServer {
 }
 
 // nginxImportScan 扫描系统 nginx 配置（conf.d + sites-enabled），解析 server 块导入为面板站点。
-// 已导入（同名）跳过；面板自管 conf（hanyuxin_ 前缀）跳过；80 跳转段与 443 段合并为一个站点。
+// 已导入（同名）跳过；面板自管 conf（clupanel_ 前缀）跳过；80 跳转段与 443 段合并为一个站点。
 func (m *Module) nginxImportScan(c *gin.Context) {
 	nginxLifecycleMu.Lock()
 	defer nginxLifecycleMu.Unlock()
@@ -299,7 +299,7 @@ func (m *Module) nginxImportScan(c *gin.Context) {
 			continue
 		}
 		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") || strings.HasPrefix(e.Name(), "hanyuxin_") {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") || strings.HasPrefix(e.Name(), "clupanel_") {
 				continue
 			}
 			data, err := os.ReadFile(filepath.Join(dir, e.Name()))

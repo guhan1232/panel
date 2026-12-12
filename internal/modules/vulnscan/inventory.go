@@ -167,7 +167,7 @@ func (m *Module) collect() ([]component, *osInfo) {
 	m.collectAppsAndRuntimes(&comps)
 
 	// 面板自身
-	add("寒语馨面板", "panel", core.Version)
+	add("云枢面板", "panel", core.Version)
 	if info != nil {
 		comps = append(comps, component{Name: "操作系统", Kind: "service", Version: info.Pretty})
 	}

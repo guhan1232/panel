@@ -207,7 +207,7 @@ func TestParsePanelInfo(t *testing.T) {
 	out := []byte(`==> 步骤 1
 some normal output
 PANEL_INFO_URL=http://1.2.3.4:16723
-PANEL_INFO_USER=hanyuxin
+PANEL_INFO_USER=clupanel
 PANEL_INFO_PASS=abc123XYZ
   PANEL_INFO_URL=http://5.6.7.8:16723
 PANEL_INFO_NOTE=备注不收集
@@ -217,7 +217,7 @@ PANEL_INFO_USER=
 	if info["URL"] != "http://5.6.7.8:16723" {
 		t.Errorf("URL 后值覆盖: %q", info["URL"])
 	}
-	if info["USER"] != "hanyuxin" {
+	if info["USER"] != "clupanel" {
 		t.Errorf("USER 空值不覆盖: %q", info["USER"])
 	}
 	if info["PASS"] != "abc123XYZ" {

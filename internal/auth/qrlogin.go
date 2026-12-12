@@ -211,7 +211,7 @@ func (s *Service) qrV2Flag() int {
 }
 
 func (s *Service) qrText(c *gin.Context, key string) string {
-	return fmt.Sprintf("hanyuxin://login?v=1&host=%s&entrance=%s&key=%s&v2=%d",
+	return fmt.Sprintf("clupanel://login?v=1&host=%s&entrance=%s&key=%s&v2=%d",
 		url.QueryEscape(s.publicHost(c)), url.QueryEscape(s.cfg.Server.Entrance), key, s.qrV2Flag())
 }
 
@@ -222,7 +222,7 @@ func (s *Service) qrText(c *gin.Context, key string) string {
 // 与扫码登录码不同——绑定码不需要 Web 侧确认流程）。
 func (s *Service) appBindInfo(c *gin.Context) {
 	host := s.publicHost(c)
-	qr := fmt.Sprintf("hanyuxin://login?v=1&host=%s&entrance=%s&v2=%d",
+	qr := fmt.Sprintf("clupanel://login?v=1&host=%s&entrance=%s&v2=%d",
 		url.QueryEscape(host), url.QueryEscape(s.cfg.Server.Entrance), s.qrV2Flag())
 	core.OK(c, gin.H{
 		"host":     host,

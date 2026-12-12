@@ -43,7 +43,7 @@ export function useNodesModel() {
   const [tNode, setTNode] = useState<NodeTarget | null>(null)
 
   const onlineCount = nodes.filter((node) => node.online).length
-  const agentCmd = `./hanyuxin-agent -s ${wsAddress()} -t ${token || '<token>'} -name <节点名>`
+  const agentCmd = `./clupanel-agent -s ${wsAddress()} -t ${token || '<token>'} -name <节点名>`
 
   const load = async () => {
     setLoading(true)

@@ -1,6 +1,6 @@
-// hanyuxin-agent —— 寒语馨面板多节点 Agent：反连面板上报指标并执行下发的命令。
+// clupanel-agent —— 云枢面板多节点 Agent：反连面板上报指标并执行下发的命令。
 //
-// 用法: hanyuxin-agent -s ws://<面板IP>:<端口> -t <节点token> [-name <节点名>]
+// 用法: clupanel-agent -s ws://<面板IP>:<端口> -t <节点token> [-name <节点名>]
 package main
 
 import (
@@ -118,7 +118,7 @@ func main() {
 		}
 	}
 	if *server == "" || *token == "" {
-		fmt.Fprintln(os.Stderr, "用法: hanyuxin-agent -s ws://<面板IP>:<端口> -t <token> [-name <节点名>] [-ca-pin <指纹>]（或 -token-file <路径> 替代 -t）")
+		fmt.Fprintln(os.Stderr, "用法: clupanel-agent -s ws://<面板IP>:<端口> -t <token> [-name <节点名>] [-ca-pin <指纹>]（或 -token-file <路径> 替代 -t）")
 		os.Exit(1)
 	}
 	nodeName := *name
@@ -130,7 +130,7 @@ func main() {
 	hi, _ := host.Info()
 	hostname := hi.Hostname
 
-	slog.Info("hanyuxin-agent 启动", "version", core.Version, "server", *server, "name", nodeName)
+	slog.Info("clupanel-agent 启动", "version", core.Version, "server", *server, "name", nodeName)
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)

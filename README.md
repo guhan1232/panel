@@ -1,7 +1,8 @@
-# 寒语馨面板 · Hanyuxin Panel
+# 云枢面板 · CluPanel
 
 > 单二进制的 Linux 服务器管理面板。Go + React 19，一条命令安装，默认 HTTPS，常驻内存约 44 MB。
 > 覆盖建站、域名解析、CDN、数据库、软件商店、Docker、Minecraft 开服、终端、证书、防火墙、漏洞扫描与多节点运维，并提供 Android APP 与 Windows 桌面客户端。
+> 品牌更名：CluPanel（云枢面板，原寒语馨面板 / Hanyuxin Panel）。已安装旧品牌版本的服务器执行一键安装/升级脚本会**自动迁移**到 `/opt/clupanel`（服务 `clupanel`），数据与站点配置无损；旧目录保留为 `/opt/hanyuxin.migrated-*` 备用回滚。
 
 ![Version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcnb.cool%2Fhanyuxin%2Fpanel%2F-%2Fgit%2Fraw%2Fmain%2Frelease%2Fupgrade-manifest.json&query=%24.version&label=version&color=blue)
 ![Go](https://img.shields.io/badge/Go-1.26-00ADD8)
@@ -32,13 +33,13 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/install.sh | b
 1. 读取升级清单，按架构下载最新二进制并强制校验 SHA256；
 2. 生成配置（随机安全入口，默认监听 `:27958`）；
 3. 用内置中间 CA 签发面板证书并启用 HTTPS；
-4. 注册并启动 systemd 服务 `hanyuxin`；
+4. 注册并启动 systemd 服务 `clupanel`；
 5. 在 ufw / firewalld 中放行面板端口。
 
 ```bash
 # 命令行升级：自动备份旧二进制，配置与数据不变
 curl -fsSL https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/install.sh | bash -s -- --upgrade
-# 卸载：默认保留数据；连同 /opt/hanyuxin 下全部数据一起删除则加 --purge-data
+# 卸载：默认保留数据；连同 /opt/clupanel 下全部数据一起删除则加 --purge-data
 curl -fsSL https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/uninstall.sh | bash
 ```
 
@@ -46,13 +47,13 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/uninstall.sh |
 
 | 位置 | 说明 |
 |---|---|
-| `/opt/hanyuxin/hanyuxin` | 面板二进制；升级前的旧版本备份为 `hanyuxin.bak-<时间戳>` |
-| `/opt/hanyuxin/config.yaml` | 配置：监听地址、安全入口、TLS |
-| `/opt/hanyuxin/data/` | 数据库、应用数据、密钥与备份；初始管理员凭据在 `initial_admin.txt`，改密后自动删除 |
-| `/opt/hanyuxin/certs/` | 面板证书与 CA |
-| `/opt/hanyuxin/logs/` | 运行日志 |
+| `/opt/clupanel/clupanel` | 面板二进制；升级前的旧版本备份为 `clupanel.bak-<时间戳>` |
+| `/opt/clupanel/config.yaml` | 配置：监听地址、安全入口、TLS |
+| `/opt/clupanel/data/` | 数据库、应用数据、密钥与备份；初始管理员凭据在 `initial_admin.txt`，改密后自动删除 |
+| `/opt/clupanel/certs/` | 面板证书与 CA |
+| `/opt/clupanel/logs/` | 运行日志 |
 
-服务管理：`systemctl {status|restart|stop} hanyuxin`。回滚升级：`cp /opt/hanyuxin/hanyuxin.bak-<时间戳> /opt/hanyuxin/hanyuxin && systemctl restart hanyuxin`。
+服务管理：`systemctl {status|restart|stop} clupanel`。回滚升级：`cp /opt/clupanel/clupanel.bak-<时间戳> /opt/clupanel/clupanel && systemctl restart clupanel`。
 
 ### 系统要求
 
@@ -68,7 +69,7 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/uninstall.sh |
 | `--force` | 忽略「已安装」检查，强制重装 |
 | `--listen :端口` | 首次安装时指定监听地址，默认 `:27958` |
 | `--ca-cert ca.crt --ca-key ca.key` | 使用自有中间 CA 签发面板证书，有效期跟随该 CA |
-| `--bin /path/hanyuxin` | 使用本地二进制安装 |
+| `--bin /path/clupanel` | 使用本地二进制安装 |
 | `--no-firewall` | 不自动放行防火墙端口 |
 
 通过管道执行时参数写在 `bash -s --` 之后，例如 `curl -fsSL <install.sh 地址> | bash -s -- --listen :8080`。已安装的面板也可以在「系统设置 → 面板版本」中在线升级。
@@ -160,7 +161,7 @@ Go + WebView2 的单文件原生工具，约 9 MB。
 - 扫码或粘贴地址添加服务器，凭据以 Windows DPAPI 加密保存
 - 本地服务只绑定 `127.0.0.1` 随机端口
 
-构建：`make desktop`，产物为 `bin/hanyuxin-desktop.exe`。桌面客户端不随 Release 分发，需在 Windows 上自行构建。
+构建：`make desktop`，产物为 `bin/clupanel-desktop.exe`。桌面客户端不随 Release 分发，需在 Windows 上自行构建。
 
 ### Android APP
 
@@ -172,7 +173,7 @@ Go + WebView2 的单文件原生工具，约 9 MB。
 - 生物识别锁、令牌加密存储、面板证书指纹锁定
 - 应用内免登录更新，更新包经 SHA256 校验
 
-下载：[Releases](https://cnb.cool/hanyuxin/panel/-/releases) 中 `app-release` 标签下的 `hanyuxin-panel-<版本>.apk`。源码位于 `azapp` 分支，构建要求见该分支的 README。
+下载：[Releases](https://cnb.cool/hanyuxin/panel/-/releases) 中 `app-release` 标签下的 `clupanel-panel-<版本>.apk`。源码位于 `azapp` 分支，构建要求见该分支的 README。
 
 ## 安全设计
 
@@ -192,7 +193,7 @@ Go + WebView2 的单文件原生工具，约 9 MB。
 
 ```bash
 make build-web       # 前端：npm install + vite build → web/dist
-make build           # 本机构建 bin/hanyuxin(.exe)
+make build           # 本机构建 bin/clupanel(.exe)
 make linux           # Linux amd64
 make linux-arm64     # Linux arm64
 make agent           # 多节点 Agent（amd64）
@@ -253,7 +254,7 @@ git push origin panel-vX.Y.Z
 
 | 路径 | 说明 |
 |---|---|
-| `cmd/server` | 面板主程序（`hanyuxin -c config.yaml`） |
+| `cmd/server` | 面板主程序（`clupanel -c config.yaml`） |
 | `cmd/agent` | 多节点 Agent |
 | `cmd/desktop`、`internal/desktop` | Windows 桌面客户端 |
 | `internal/modules` | 业务模块：网站、DNS、CDN、数据库、软件商店、MC 开服、证书、防火墙、漏洞扫描等 |

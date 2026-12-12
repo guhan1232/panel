@@ -316,7 +316,7 @@ func (m *Module) tlsApply(c *gin.Context) {
 
 	var err error
 	if req.Mode == "builtin" {
-		certPEM, keyPEM, err = selfcert.IssueFromBuiltinCA(selfcert.BuiltinPanelCA, "hanyuxin-panel", ips, hostnames, x509.ExtKeyUsageServerAuth)
+		certPEM, keyPEM, err = selfcert.IssueFromBuiltinCA(selfcert.BuiltinPanelCA, "clupanel-panel", ips, hostnames, x509.ExtKeyUsageServerAuth)
 		if err != nil {
 			core.Err(c, 500, err.Error())
 			return
@@ -449,7 +449,7 @@ func (m *Module) writePanelCertAndRestart(certPEM, keyPEM []byte, panelDir, mode
 	}
 	go func() {
 		time.Sleep(800 * time.Millisecond)
-		if _, _, err := execx.RunShell("setting:tls", 30*time.Second, "systemctl restart hanyuxin || systemctl restart digong 2>/dev/null"); err != nil {
+		if _, _, err := execx.RunShell("setting:tls", 30*time.Second, "systemctl restart clupanel 2>/dev/null || systemctl restart hanyuxin 2>/dev/null || systemctl restart digong 2>/dev/null"); err != nil {
 			slog.Warn("systemctl 重启不可用，改用 exec 自重启")
 			exe, _ := os.Executable()
 			if exePath, _ := filepath.Abs(exe); exePath != "" {
@@ -570,25 +570,25 @@ func (m *Module) changePassword(c *gin.Context) {
 
 // panelBackup 面板数据一键备份：SQLite VACUUM INTO 快照 + config.yaml + certs-managed 打包下载。
 func (m *Module) panelBackup(c *gin.Context) {
-	tmpDir, err := os.MkdirTemp("", "hanyuxin-backup-*")
+	tmpDir, err := os.MkdirTemp("", "clupanel-backup-*")
 	if err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
 	defer os.RemoveAll(tmpDir)
-	out := filepath.Join(tmpDir, "hanyuxin-panel-backup.zip")
+	out := filepath.Join(tmpDir, "clupanel-panel-backup.zip")
 	if err := m.packPanelData(c.Request.Context(), []string{"db", "config", "certs"}, out); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	name := "hanyuxin-panel-backup-" + time.Now().Format("20060102-150405") + ".zip"
+	name := "clupanel-backup-" + time.Now().Format("20060102-150405") + ".zip"
 	c.FileAttachment(out, name)
 }
 
 // packPanelData 统一打包面板数据到暂存目录再压缩（条目名干净：panel.db/config.yaml/certs-managed/…）。
 // items: db | config | certs 子集；out 为输出 zip 绝对路径。
 func (m *Module) packPanelData(ctx context.Context, items []string, out string) error {
-	stage, err := os.MkdirTemp("", "hanyuxin-pack-*")
+	stage, err := os.MkdirTemp("", "clupanel-pack-*")
 	if err != nil {
 		return err
 	}
@@ -1051,7 +1051,7 @@ func (m *Module) upgradeProgress(c *gin.Context) {
 // runUpgrade 执行自升级任务（upgradeApply 受理后异步运行）：
 // 多地址下载（gzip 自动解压）→ SHA256 校验 → 备份 → 原子替换 → 重启，全程更新进度。
 func (m *Module) runUpgrade(req upgradeApplyReq) {
-	tmp, err := os.CreateTemp("", "hanyuxin-upgrade-*")
+	tmp, err := os.CreateTemp("", "clupanel-upgrade-*")
 	if err != nil {
 		m.upProgress.fail(err.Error())
 		return
@@ -1168,7 +1168,7 @@ func (m *Module) runUpgrade(req upgradeApplyReq) {
 
 	// 异步重启（systemd 环境由守护进程拉起；否则 exec 自身）
 	time.Sleep(800 * time.Millisecond)
-	if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart hanyuxin || systemctl restart digong 2>/dev/null"); err != nil {
+	if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart clupanel 2>/dev/null || systemctl restart hanyuxin 2>/dev/null || systemctl restart digong 2>/dev/null"); err != nil {
 		slog.Warn("systemctl 重启不可用，改用 exec 自重启")
 		_ = syscall.Exec(exePath, os.Args, os.Environ())
 	}
@@ -1190,8 +1190,8 @@ func (m *Module) ScheduleResidualCleanup() {
 // CleanupUpgradeResiduals 清理在线升级产生的旧文件，释放磁盘空间：
 //   - <exe>.bak             面板内在线自升级备份的旧二进制（单份约 100MB，固定名覆盖式）
 //   - <exe>.new             替换中断残留的半成品
-//   - <exeDir>/hanyuxin.bak-<时间戳>  install.sh 升级模式的备份（每次升级累积一份）
-//   - 系统临时目录内陈旧的 hanyuxin-upgrade-*  下载临时文件（进程被强杀时 defer 清理不生效）
+//   - <exeDir>/clupanel.bak-<时间戳>  install.sh 升级模式的备份（每次升级累积一份）
+//   - 系统临时目录内陈旧的 clupanel-upgrade-*  下载临时文件（进程被强杀时 defer 清理不生效）
 //
 // 全部幂等：文件不存在时静默跳过；单项失败仅记 warn，不影响面板运行。
 // DATA-04：升级任务进行中（.bak/.new 正被写入）时推迟清理并重新调度观察窗口，
@@ -1229,19 +1229,24 @@ func cleanupUpgradeResiduals(dir, exeBase, tmpDir string) {
 	// 面板内在线升级：旧二进制备份 + 替换半成品
 	drop(filepath.Join(dir, exeBase+".bak"))
 	drop(filepath.Join(dir, exeBase+".new"))
-	// install.sh 升级模式：带时间戳备份（匹配 hanyuxin.bak-<时间戳>，
-	// 与面板内升级的固定名 hanyuxin.bak 互不干扰，两处都清无副作用）
-	if matches, err := filepath.Glob(filepath.Join(dir, "hanyuxin.bak-*")); err == nil {
-		for _, p := range matches {
-			drop(p)
+	// install.sh 升级模式：带时间戳备份（匹配 clupanel.bak-<时间戳>，
+	// 与面板内升级的固定名 clupanel.bak 互不干扰，两处都清无副作用）。
+	// 更名迁移兼容：旧品牌 hanyuxin.bak-* / hanyuxin-upgrade-* 残留一并清理
+	for _, pattern := range []string{"clupanel.bak-*", "hanyuxin.bak-*"} {
+		if matches, err := filepath.Glob(filepath.Join(dir, pattern)); err == nil {
+			for _, p := range matches {
+				drop(p)
+			}
 		}
 	}
 	// 系统临时目录：下载临时文件（当前版本 defer 已清；强杀残留按 mtime
 	// 超 24h 才清——下载超时上限 10 分钟，阈值留足裕量绝不误删进行中任务）
-	if matches, err := filepath.Glob(filepath.Join(tmpDir, "hanyuxin-upgrade-*")); err == nil {
-		for _, p := range matches {
-			if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) > 24*time.Hour {
-				drop(p)
+	for _, pattern := range []string{"clupanel-upgrade-*", "hanyuxin-upgrade-*"} {
+		if matches, err := filepath.Glob(filepath.Join(tmpDir, pattern)); err == nil {
+			for _, p := range matches {
+				if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) > 24*time.Hour {
+					drop(p)
+				}
 			}
 		}
 	}
@@ -1347,7 +1352,7 @@ func (m *Module) changeUsername(c *gin.Context) {
 
 // ---- 自定义面板名称 ----
 
-// panelName 读取当前面板名（settings 表；空值由前端回退默认「寒语馨面板」）。
+// panelName 读取当前面板名（settings 表；空值由前端回退默认「云枢面板」）。
 func (m *Module) panelName() string {
 	return strings.TrimSpace(core.GetSetting(m.db, core.KPanelName))
 }

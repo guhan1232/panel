@@ -26,12 +26,12 @@ func TestParseCombined(t *testing.T) {
 	}
 }
 
-func TestParseHanyuxinFormat(t *testing.T) {
+func TestParseCluPanelFormat(t *testing.T) {
 	// CDN 回源：remote_addr 为 CDN 节点，xff 最左侧公网 IP 才是真实访客
 	line := `104.16.1.1 - - [01/Dec/2026:12:00:00 +0800] "GET /a HTTP/1.1" 200 512 "https://ref.example" "Mozilla/5.0" xff="23.22.33.44, 10.0.0.1"`
 	ll, ok := parseCombined(line)
 	if !ok {
-		t.Fatal("hanyuxin 格式行应解析成功")
+		t.Fatal("clupanel 格式行应解析成功")
 	}
 	if ll.ip != "23.22.33.44" {
 		t.Fatalf("应取 XFF 首个公网 IP: %q", ll.ip)

@@ -744,7 +744,7 @@ func totpGenerate() (string, error) {
 // dummyHash 固定 bcrypt 哈希：用户不存在时也执行一次等价比较，
 // 使两种失败路径的响应时间一致，防用户名枚举。
 var dummyHash = func() string {
-	h, _ := bcrypt.GenerateFromPassword([]byte("hanyuxin-dummy-password-9f3a"), bcrypt.DefaultCost)
+	h, _ := bcrypt.GenerateFromPassword([]byte("clupanel-dummy-password-9f3a"), bcrypt.DefaultCost)
 	return string(h)
 }()
 
@@ -772,7 +772,7 @@ func (s *Service) twoFASetup(c *gin.Context) {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	url := fmt.Sprintf("otpauth://totp/hanyuxin:%s?secret=%s&issuer=hanyuxin", u.Username, secret)
+	url := fmt.Sprintf("otpauth://totp/clupanel:%s?secret=%s&issuer=clupanel", u.Username, secret)
 	core.OK(c, gin.H{"secret": secret, "url": url})
 }
 

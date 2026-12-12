@@ -53,7 +53,7 @@ export default function NodesPage() {
         <Button size="sm" icon={RefreshCw} onClick={() => void model.load()}>刷新</Button>
       </div>}>
         <Input aria-label="Agent 接入命令" readOnly value={model.agentCmd} onChange={() => {}} className="font-mono" />
-        <Alert tone="neutral">在目标服务器下载对应架构的 hanyuxin-agent 并运行（需面板防火墙放行面板端口）；接入后每 15 秒上报一次指标，断线自动重连。admin 可用「SSH 自动安装」免手动部署。</Alert>
+        <Alert tone="neutral">在目标服务器下载对应架构的 clupanel-agent 并运行（需面板防火墙放行面板端口）；接入后每 15 秒上报一次指标，断线自动重连。admin 可用「SSH 自动安装」免手动部署。</Alert>
       </Panel>
 
       <Panel title="节点列表" description={`共 ${model.nodes.length} 个节点 · ${model.onlineCount} 在线 · 在线状态依据最近心跳判定`} icon={Server} flush actions={<Button size="sm" icon={RefreshCw} onClick={() => void model.load()}>刷新</Button>}>

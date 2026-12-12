@@ -129,15 +129,19 @@ func TestUpgradeApplyValidation(t *testing.T) {
 // 真身保留；临时目录陈旧下载残留删、新近残留保留；幂等（重复执行不误删）。
 func TestCleanupUpgradeResiduals(t *testing.T) {
 	dir, tmp := t.TempDir(), t.TempDir()
-	exe := filepath.Join(dir, "hanyuxin")
-	residuals := []string{"hanyuxin.bak", "hanyuxin.new", "hanyuxin.bak-20260101120000", "hanyuxin.bak-20260202130000"}
-	for _, f := range append([]string{"hanyuxin"}, residuals...) {
+	exe := filepath.Join(dir, "clupanel")
+	// 更名迁移兼容：旧品牌 hanyuxin.bak-* / hanyuxin-upgrade-* 残留一并清理
+	residuals := []string{
+		"clupanel.bak", "clupanel.new", "clupanel.bak-20260101120000", "clupanel.bak-20260202130000",
+		"hanyuxin.bak-20260101000000", "hanyuxin.bak-20260202000000",
+	}
+	for _, f := range append([]string{"clupanel"}, residuals...) {
 		if err := os.WriteFile(filepath.Join(dir, f), []byte("binary"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	cleanupUpgradeResiduals(dir, "hanyuxin", tmp)
+	cleanupUpgradeResiduals(dir, "clupanel", tmp)
 
 	// 真身必须保留，残留全删
 	if _, err := os.Stat(exe); err != nil {
@@ -150,9 +154,10 @@ func TestCleanupUpgradeResiduals(t *testing.T) {
 	}
 
 	// 临时目录下载残留：mtime 超 24h 删，新近（进行中任务）保留
-	oldTmp := filepath.Join(tmp, "hanyuxin-upgrade-old")
-	newTmp := filepath.Join(tmp, "hanyuxin-upgrade-new")
-	for _, p := range []string{oldTmp, newTmp} {
+	oldTmp := filepath.Join(tmp, "clupanel-upgrade-old")
+	newTmp := filepath.Join(tmp, "clupanel-upgrade-new")
+	legacyTmp := filepath.Join(tmp, "hanyuxin-upgrade-old") // 旧品牌残留同样清理
+	for _, p := range []string{oldTmp, newTmp, legacyTmp} {
 		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -161,16 +166,22 @@ func TestCleanupUpgradeResiduals(t *testing.T) {
 	if err := os.Chtimes(oldTmp, stale, stale); err != nil {
 		t.Fatal(err)
 	}
-	cleanupUpgradeResiduals(dir, "hanyuxin", tmp)
+	if err := os.Chtimes(legacyTmp, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	cleanupUpgradeResiduals(dir, "clupanel", tmp)
 	if _, err := os.Stat(oldTmp); !os.IsNotExist(err) {
 		t.Fatal("陈旧下载临时文件应被清理")
+	}
+	if _, err := os.Stat(legacyTmp); !os.IsNotExist(err) {
+		t.Fatal("旧品牌下载临时文件应被清理")
 	}
 	if _, err := os.Stat(newTmp); err != nil {
 		t.Fatal("新近下载临时文件不应被清理（可能正在进行升级）")
 	}
 
 	// 幂等：重复执行不报错、不再误删真身
-	cleanupUpgradeResiduals(dir, "hanyuxin", tmp)
+	cleanupUpgradeResiduals(dir, "clupanel", tmp)
 	if _, err := os.Stat(exe); err != nil {
 		t.Fatalf("幂等重复清理误删真身: %v", err)
 	}

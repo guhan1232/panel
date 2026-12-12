@@ -179,7 +179,7 @@ export function useFirewallModel() {
     })), null, 2)], { type: 'application/json' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
-    a.download = 'hanyuxin-firewall-rules.json'
+    a.download = 'clupanel-firewall-rules.json'
     a.click()
     URL.revokeObjectURL(a.href)
   }

@@ -1201,11 +1201,11 @@ func (m *Module) applyMySQLLightweight(kind string) {
 			return
 		}
 	}
-	conf := fmt.Sprintf("# 寒语馨面板小内存机轻量化（自动写入；删除本文件并重启 %s 即恢复发行版默认）\n[mysqld]\ninnodb_buffer_pool_size = %s\nmax_connections = %s\ninnodb_log_buffer_size = 8M\ntable_open_cache = 200\nthread_cache_size = 8\n", unit, bufferPool, maxConn)
+	conf := fmt.Sprintf("# 云枢面板小内存机轻量化（自动写入；删除本文件并重启 %s 即恢复发行版默认）\n[mysqld]\ninnodb_buffer_pool_size = %s\nmax_connections = %s\ninnodb_log_buffer_size = 8M\ntable_open_cache = 200\nthread_cache_size = 8\n", unit, bufferPool, maxConn)
 	if total <= 2<<30 {
 		conf += "performance_schema = OFF\n"
 	}
-	path := filepath.Join(dir, "zz-hanyuxin-light.cnf")
+	path := filepath.Join(dir, "zz-clupanel-light.cnf")
 	if e := os.WriteFile(path, []byte(conf), 0644); e != nil {
 		slog.Warn("MySQL 轻量化配置写入失败（不影响使用）", "err", e)
 		return

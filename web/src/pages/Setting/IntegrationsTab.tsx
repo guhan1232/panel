@@ -25,7 +25,7 @@ export default function IntegrationsTab({ model }: { model: SettingModel }) {
             <Input value={model.appForm.public_url} placeholder="留空按反代头/请求头自动推导，如 https://panel.hanyuxin.cn" onChange={(value) => model.updateAppForm({ public_url: value })} />
           </FormField>
           <FormField label="APK 下载地址">
-            <Input value={model.appForm.apk_url} placeholder="https://…/hanyuxin-panel.apk" onChange={(value) => model.updateAppForm({ apk_url: value })} />
+            <Input value={model.appForm.apk_url} placeholder="https://…/clupanel-panel.apk" onChange={(value) => model.updateAppForm({ apk_url: value })} />
           </FormField>
           <FormField label="APP 最新版本">
             <Input value={model.appForm.latest_version} placeholder="如 1.0.0（APP 启动时比对提示更新）" onChange={(value) => model.updateAppForm({ latest_version: value })} />

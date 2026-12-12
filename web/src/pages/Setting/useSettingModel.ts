@@ -760,7 +760,7 @@ export function useSettingModel() {
       }
       const blob = await r.blob()
       const cd = r.headers.get('Content-Disposition') || ''
-      const name = decodeURIComponent(cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/)?.[1] || 'hanyuxin-panel-backup.zip')
+      const name = decodeURIComponent(cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/)?.[1] || 'clupanel-backup.zip')
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url

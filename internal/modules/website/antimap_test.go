@@ -55,7 +55,7 @@ func newAntimapFixture(t *testing.T, typ string) *siteFixture {
 	if err := db.First(&s, s.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	f := &siteFixture{m: m, old: s, active: filepath.Join(dir, "hanyuxin_"+s.Name+".conf")}
+	f := &siteFixture{m: m, old: s, active: filepath.Join(dir, "clupanel_"+s.Name+".conf")}
 	f.inactive = f.active + ".off"
 	if err := os.WriteFile(f.active, []byte(genConf(&s)), 0o600); err != nil {
 		t.Fatal(err)

@@ -33,7 +33,7 @@ export default function LoginPage() {
               <li className="flex items-center gap-2"><CheckCircle2 className="size-4" />全量写操作审计</li>
             </ul>
           </div>
-          <div className="font-mono text-xs text-muted">{model.brandName} / Hanyuxin Panel</div>
+          <div className="font-mono text-xs text-muted">{model.brandName} / CluPanel</div>
         </aside>
 
         <section className="flex items-center justify-center border-separator bg-surface p-6 sm:p-10 lg:border-l xl:p-14">
@@ -131,7 +131,7 @@ export default function LoginPage() {
                           ) : null}
                         </div>
                         <p className="text-center text-xs text-muted">
-                          {model.qrState === 'pending' ? '打开寒语馨面板 APP，使用「扫一扫」扫码登录' : model.qrState === 'scanned' ? '扫码成功，等待手机端确认登录…' : '正在生成二维码…'}
+                          {model.qrState === 'pending' ? '打开云枢面板 APP，使用「扫一扫」扫码登录' : model.qrState === 'scanned' ? '扫码成功，等待手机端确认登录…' : '正在生成二维码…'}
                         </p>
                       </>
                     ) : (

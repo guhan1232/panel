@@ -28,11 +28,11 @@ import (
 )
 
 const (
-	agentInstallDir = "/opt/hanyuxin-agent"
-	agentInstallBin = agentInstallDir + "/hanyuxin-agent"
-	agentUnitPath   = "/etc/systemd/system/hanyuxin-agent.service"
+	agentInstallDir = "/opt/clupanel-agent"
+	agentInstallBin = agentInstallDir + "/clupanel-agent"
+	agentUnitPath   = "/etc/systemd/system/clupanel-agent.service"
 	// 无本机 agent 二进制时的下载地址（与在线升级同一仓库 raw 模式）
-	agentURLTemplate = "https://cnb.cool/hanyuxin/panel/-/git/raw/main/release/hanyuxin-agent-linux-%s"
+	agentURLTemplate = "https://cnb.cool/hanyuxin/panel/-/git/raw/main/release/clupanel-agent-linux-%s"
 )
 
 type sshInstallReq struct {
@@ -111,7 +111,7 @@ func localAgentBinary(arch string) string {
 		return ""
 	}
 	dir := filepath.Dir(exe)
-	for _, name := range []string{"hanyuxin-agent-linux-" + arch, "hanyuxin-agent"} {
+	for _, name := range []string{"clupanel-agent-linux-" + arch, "clupanel-agent"} {
 		p := filepath.Join(dir, name)
 		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Size() > 1<<20 {
 			return p
@@ -255,9 +255,11 @@ func (m *Module) sshInstall(c *gin.Context) {
 	}
 
 	// 4. Agent 二进制：本机同目录优先（stdin 流上传），否则目标机 curl 下载
+	// legacyStop：更名迁移——旧品牌 hanyuxin-agent 的服务/进程一并停止
+	legacyStop := "systemctl stop clupanel-agent 2>/dev/null; systemctl stop hanyuxin-agent 2>/dev/null; pkill -f " + agentInstallBin + " 2>/dev/null; pkill -f /opt/hanyuxin-agent/hanyuxin-agent 2>/dev/null; true"
 	if local := localAgentBinary(arch); local != "" {
 		// 覆盖运行中的二进制会 ETXTBSY（Text file busy），先停旧服务
-		_, _, _ = sshRun(client, 30*time.Second, "systemctl stop hanyuxin-agent 2>/dev/null; pkill -f "+agentInstallBin+" 2>/dev/null; true")
+		_, _, _ = sshRun(client, 30*time.Second, legacyStop)
 		slog.Info("SSH 接入：上传本机 agent", "local", local, "host", req.Host, "remote", agentInstallBin)
 		if err := sshUpload(client, 10*time.Minute, local, agentInstallBin); err != nil {
 			core.Err(c, 500, "上传 Agent 失败: "+err.Error())
@@ -265,14 +267,14 @@ func (m *Module) sshInstall(c *gin.Context) {
 		}
 	} else {
 		// 覆盖运行中的二进制会 ETXTBSY，先停旧服务
-		_, _, _ = sshRun(client, 30*time.Second, "systemctl stop hanyuxin-agent 2>/dev/null; pkill -f "+agentInstallBin+" 2>/dev/null; true")
+		_, _, _ = sshRun(client, 30*time.Second, legacyStop)
 		dlURL := agentURLDefault(arch)
 		if req.AgentURL != "" {
 			dlURL = req.AgentURL
 		}
 		slog.Info("SSH 接入：目标机下载 agent", "url", dlURL, "host", req.Host)
 		if out, code, err := sshRun(client, 10*time.Minute, "curl -fsSL --retry 3 --connect-timeout 30 -m 600 -o "+agentInstallBin+" "+dlURL); err != nil || code != 0 {
-			core.Err(c, 500, fmt.Sprintf("下载 Agent 失败(exit %d)：面板同目录未找到 hanyuxin-agent，且目标机无法从 %s 下载\n%s", code, dlURL, strings.TrimSpace(out)))
+			core.Err(c, 500, fmt.Sprintf("下载 Agent 失败(exit %d)：面板同目录未找到 clupanel-agent，且目标机无法从 %s 下载\n%s", code, dlURL, strings.TrimSpace(out)))
 			return
 		}
 		// E5：面板预取同一 URL 计算 SHA256，对远端落盘文件校验（防篡改/损坏）；
@@ -309,17 +311,19 @@ func (m *Module) sshInstall(c *gin.Context) {
 		hasSystemd = true
 	}
 	if hasSystemd {
+		// 更名迁移：旧品牌 hanyuxin-agent 单元先停用并删除，防开机自启拉起双 Agent
+		_, _, _ = sshRun(client, 15*time.Second, "systemctl disable --now hanyuxin-agent 2>/dev/null; rm -f /etc/systemd/system/hanyuxin-agent.service")
 		// unit 内容含 token/地址，base64 传输避免 shell 转义问题
-		unit := "[Unit]\nDescription=hanyuxin panel agent\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart=" + launch + "\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n"
+		unit := "[Unit]\nDescription=clupanel panel agent\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart=" + launch + "\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n"
 		b64 := base64.StdEncoding.EncodeToString([]byte(unit))
 		if _, code, err := sshRun(client, 30*time.Second, "echo "+b64+" | base64 -d > "+agentUnitPath+" && chmod 600 "+agentUnitPath); err != nil || code != 0 {
 			core.Err(c, 500, "写入服务单元失败")
 			return
 		}
 		// 覆盖旧安装：先停旧服务再启用新单元
-		_, _, _ = sshRun(client, 30*time.Second, "systemctl stop hanyuxin-agent 2>/dev/null; systemctl daemon-reload && systemctl enable --now hanyuxin-agent")
-		if out, _, _ := sshRun(client, 15*time.Second, "systemctl is-active hanyuxin-agent"); strings.TrimSpace(out) != "active" {
-			jr, _, _ := sshRun(client, 15*time.Second, "journalctl -u hanyuxin-agent -n 5 --no-pager 2>/dev/null")
+		_, _, _ = sshRun(client, 30*time.Second, "systemctl stop clupanel-agent 2>/dev/null; systemctl daemon-reload && systemctl enable --now clupanel-agent")
+		if out, _, _ := sshRun(client, 15*time.Second, "systemctl is-active clupanel-agent"); strings.TrimSpace(out) != "active" {
+			jr, _, _ := sshRun(client, 15*time.Second, "journalctl -u clupanel-agent -n 5 --no-pager 2>/dev/null")
 			core.Err(c, 500, "Agent 服务未进入 active 状态\n"+strings.TrimSpace(jr))
 			return
 		}

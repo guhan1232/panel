@@ -953,7 +953,7 @@ func boolStr(b bool) string {
 
 // ---- HTTP 下载助手 ----
 
-var dlUA = "hanyuxin-panel/" + core.Version
+var dlUA = "clupanel-panel/" + core.Version
 
 func newDLClient() *http.Client { return &http.Client{} }
 

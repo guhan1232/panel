@@ -140,7 +140,7 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 		}
 	}
 	r := m.siteRuntime()
-	active := filepath.Join(r.dir, "hanyuxin_"+s.Name+".conf")
+	active := filepath.Join(r.dir, "clupanel_"+s.Name+".conf")
 	inactive := active + ".off"
 	format := filepath.Join(r.dir, logFormatFile)
 	var snapshots []configSnapshot

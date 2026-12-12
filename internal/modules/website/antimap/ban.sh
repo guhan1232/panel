@@ -1,5 +1,5 @@
 #!/bin/sh
-# 蜜罐日志 → 封禁名单 → nginx 重载（寒语馨面板反测绘规则，cron 每 10 分钟调用）
+# 蜜罐日志 → 封禁名单 → nginx 重载（云枢面板反测绘规则，cron 每 10 分钟调用）
 set -eu
 LOG=/var/log/nginx/antimap-honeypot.log
 MAP=/etc/nginx/conf.d/antimap-blacklisted.map

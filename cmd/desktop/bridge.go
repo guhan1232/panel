@@ -97,11 +97,11 @@ func (b *bridge) register() {
 
 	_ = b.bind("srvDelete", func(id string) bool { return b.st.Remove(id) })
 
-	// srvImport 解析「绑定 APP」/扫码登录二维码内容（hanyuxin://bind|login?...）或完整面板地址。
+	// srvImport 解析「绑定 APP」/扫码登录二维码内容（clupanel://bind|login?...）或完整面板地址。
 	_ = b.bind("srvImport", func(text string) map[string]interface{} {
 		host, entrance, key := store.ParseBindText(text)
 		if host == "" {
-			return map[string]interface{}{"ok": false, "msg": "无法识别：需要 hanyuxin:// 二维码内容或 http(s) 面板地址"}
+			return map[string]interface{}{"ok": false, "msg": "无法识别：需要 clupanel:// 二维码内容或 http(s) 面板地址"}
 		}
 		return map[string]interface{}{"ok": true, "host": host, "entrance": entrance,
 			"name": store.BindName(text), "key": key}
@@ -119,7 +119,7 @@ func (b *bridge) register() {
 	// 旧注入脚本（换 key/换服务器/清除记录后仍注册在 Init 列表）发现版本不匹配
 	// 即放弃，只允许当前仍授权的凭据参与；无凭据时零注入（保持契约）。
 	injected := false
-	bump := `(function(){ window.__hxyCredVersion = (window.__hxyCredVersion || 0) + 1; })();`
+	bump := `(function(){ window.__cluCredVersion = (window.__cluCredVersion || 0) + 1; })();`
 	if key, err := sv.BindCredentials(); err == nil && key != "" {
 		if !injected {
 			b.w.Init(bump)
@@ -138,7 +138,7 @@ func (b *bridge) register() {
 			}
 		}
 		b.st.TouchOpen(id)
-		b.w.SetTitle("寒语馨面板 · " + sv.Name)
+		b.w.SetTitle("云枢面板 · " + sv.Name)
 		b.w.Navigate(store.PanelURL(sv.Host, sv.Entrance))
 		return "ok"
 	})
@@ -156,7 +156,7 @@ func (b *bridge) register() {
 	})
 
 	_ = b.bind("appHome", func() string {
-		b.w.SetTitle("寒语馨面板")
+		b.w.SetTitle("云枢面板")
 		b.w.Navigate(b.mgrOrigin)
 		return "ok"
 	})

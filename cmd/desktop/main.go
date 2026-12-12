@@ -1,6 +1,6 @@
 //go:build windows
 
-// Package main —— 寒语馨面板 Windows 桌面客户端（hanyuxin-desktop）装配层。
+// Package main —— 云枢面板（CluPanel）Windows 桌面客户端（clupanel-desktop）装配层。
 //
 // 架构（v2 重构后）：
 //
@@ -70,7 +70,7 @@ func main() {
 		DataPath:  store.ProfileDir(dataDir),
 		AutoFocus: true,
 		WindowOptions: webview2.WindowOptions{
-			Title: "寒语馨面板", Width: 1280, Height: 840, Center: true,
+			Title: "云枢面板", Width: 1280, Height: 840, Center: true,
 		},
 	})
 	if w == nil {

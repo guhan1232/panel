@@ -257,8 +257,8 @@ export function useLoginModel() {
   }
 
   return {
-    brandName: brand.name || '寒语馨面板',
-    brandMark: (brand.name || '寒').slice(0, 1),
+    brandName: brand.name || '云枢面板',
+    brandMark: (brand.name || '云').slice(0, 1),
     hasBg: brand.hasBg,
     alertMsg,
     fieldErr,

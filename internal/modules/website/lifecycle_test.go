@@ -59,7 +59,7 @@ func newSiteFixture(t *testing.T, enabled bool) *siteFixture {
 	if err := db.First(&s, s.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	f := &siteFixture{m: m, old: s, active: filepath.Join(dir, "hanyuxin_"+s.Name+".conf")}
+	f := &siteFixture{m: m, old: s, active: filepath.Join(dir, "clupanel_"+s.Name+".conf")}
 	f.inactive = f.active + ".off"
 	path := f.inactive
 	if enabled {
@@ -510,7 +510,7 @@ func TestCreateFailureLeavesNoSiteOrConfig(t *testing.T) {
 	if err := f.m.db.Model(&Site{}).Where("name = ?", s.Name).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("count=%d %v", count, err)
 	}
-	if _, err := os.Stat(filepath.Join(f.m.runtime.dir, "hanyuxin_new-site.conf")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(f.m.runtime.dir, "clupanel_new-site.conf")); !os.IsNotExist(err) {
 		t.Fatal("new config leaked")
 	}
 	f.assertOld(t)
@@ -633,12 +633,12 @@ func newLogFormatModule(t *testing.T, confd string, run func(args ...string) err
 // directive，启动自愈永远失败回滚（v0.42.68~v0.42.79 实际故障）。
 func TestEnsureLogFormatUpgradesLegacyAccessLog(t *testing.T) {
 	confd := t.TempDir()
-	conf := filepath.Join(confd, "hanyuxin_panel-proxy.conf")
-	orig := "server {\n    listen 443 ssl;\n    access_log /var/log/nginx/hanyuxin_panel-proxy.access.log;\n}\n"
+	conf := filepath.Join(confd, "clupanel_panel-proxy.conf")
+	orig := "server {\n    listen 443 ssl;\n    access_log /var/log/nginx/clupanel_panel-proxy.access.log;\n}\n"
 	if err := os.WriteFile(conf, []byte(orig), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	upgraded := "server {\n    listen 443 ssl;\n    access_log /var/log/nginx/hanyuxin_panel-proxy.access.log hanyuxin;\n}\n"
+	upgraded := "server {\n    listen 443 ssl;\n    access_log /var/log/nginx/clupanel_panel-proxy.access.log clupanel;\n}\n"
 	var calls [][]string
 	m := newLogFormatModule(t, confd, func(args ...string) error {
 		calls = append(calls, args)
@@ -658,7 +658,7 @@ func TestEnsureLogFormatUpgradesLegacyAccessLog(t *testing.T) {
 	if err != nil || string(data) != upgraded {
 		t.Fatalf("conf not upgraded: %q %v", data, err)
 	}
-	if data, err := os.ReadFile(filepath.Join(confd, logFormatFile)); err != nil || !strings.Contains(string(data), "log_format hanyuxin") {
+	if data, err := os.ReadFile(filepath.Join(confd, logFormatFile)); err != nil || !strings.Contains(string(data), "log_format clupanel") {
 		t.Fatalf("log format file missing: %q %v", data, err)
 	}
 	if len(calls) != 2 || calls[0][0] != "-t" || calls[1][0] != "-s" {
@@ -676,12 +676,12 @@ func TestEnsureLogFormatUpgradesLegacyAccessLog(t *testing.T) {
 
 func TestEnsureLogFormatRollsBackWhenNginxTestFails(t *testing.T) {
 	confd := t.TempDir()
-	conf := filepath.Join(confd, "hanyuxin_legacy.conf")
-	orig := "server {\n    access_log /var/log/nginx/hanyuxin_legacy.access.log;\n}\n"
+	conf := filepath.Join(confd, "clupanel_legacy.conf")
+	orig := "server {\n    access_log /var/log/nginx/clupanel_legacy.access.log;\n}\n"
 	if err := os.WriteFile(conf, []byte(orig), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stale := "log_format hanyuxin 'outdated';\n"
+	stale := "log_format clupanel 'outdated';\n"
 	if err := os.WriteFile(filepath.Join(confd, logFormatFile), []byte(stale), 0o644); err != nil {
 		t.Fatal(err)
 	}

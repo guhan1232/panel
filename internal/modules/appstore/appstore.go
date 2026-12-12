@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -1032,7 +1033,7 @@ volumes:
 				if id, _ := osRelease(); id == "debian" {
 					distroPath = "debian"
 				}
-				deb := "/tmp/hanyuxin-nginx-" + ver + ".deb"
+				deb := "/tmp/clupanel-nginx-" + ver + ".deb"
 				// 下载候选：USTC 镜像优先，官方 nginx.org 回退（curl 逐候选，成功即停）
 				urls := nginxPoolBaseCandidates(distroPath, branch)
 				dl := "false"
@@ -1524,6 +1525,7 @@ func (m *Module) Start() error {
 	if err := m.db.AutoMigrate(&AppInst{}); err != nil {
 		return err
 	}
+	go migrateLegacyUnits() // 更名迁移：旧品牌 hanyuxin-app-* 单元 rename（不阻塞启动）
 	m.EnsureDefaultSource() // 默认脚本仓库（jiaoben 分支）清单 + 后台自动刷新
 	// 后台预取版本缓存（nginx pool 海外拉取较慢；启动预热让安装对话框秒开）
 	go func() {
@@ -1760,7 +1762,7 @@ func (m *Module) saveMirrors(c *gin.Context) {
 	// 备份原文件
 	if exists {
 		if old, rerr := os.ReadFile(daemonJSONPath); rerr == nil {
-			_ = os.WriteFile(daemonJSONPath+".hanyuxin.bak", old, 0o644)
+			_ = os.WriteFile(daemonJSONPath+".clupanel.bak", old, 0o644)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(daemonJSONPath), 0o755); err != nil {
@@ -1777,7 +1779,7 @@ func (m *Module) saveMirrors(c *gin.Context) {
 		if out, code, rerr := execx.Run("appstore", 120*time.Second, "systemctl", "restart", "docker"); rerr != nil {
 			// 回滚配置并再次重启，保持 Docker 可用
 			if exists {
-				if bak, berr := os.ReadFile(daemonJSONPath + ".hanyuxin.bak"); berr == nil {
+				if bak, berr := os.ReadFile(daemonJSONPath + ".clupanel.bak"); berr == nil {
 					_ = os.WriteFile(daemonJSONPath, bak, 0o644)
 					_, _, _ = execx.Run("appstore", 120*time.Second, "systemctl", "restart", "docker")
 				}
@@ -1808,7 +1810,40 @@ func (m *Module) composeFile(name string) string {
 	return filepath.Join(m.dir(name), "docker-compose.yml")
 }
 
-func (m *Module) unitName(name string) string { return "hanyuxin-app-" + name }
+func (m *Module) unitName(name string) string { return "clupanel-app-" + name }
+
+// migrateLegacyUnits 更名迁移：把旧品牌 hanyuxin-app-*.service 单元文件 rename 为
+// clupanel-app-*.service（仅文件名变更，不影响运行中进程，应用下次 restart 走新名）。
+// 幂等：无旧前缀单元时零操作；目标已存在（已迁移）时删除旧文件；rename 发生才 daemon-reload。
+func migrateLegacyUnits() {
+	const unitDir = "/etc/systemd/system"
+	matches, err := filepath.Glob(filepath.Join(unitDir, "hanyuxin-app-*.service"))
+	if err != nil || len(matches) == 0 {
+		return
+	}
+	changed := false
+	for _, old := range matches {
+		base := filepath.Base(old)
+		neu := filepath.Join(unitDir, "clupanel-app-"+strings.TrimPrefix(base, "hanyuxin-app-"))
+		if _, err := os.Stat(neu); err == nil {
+			_ = os.Remove(old) // 已迁移过：清掉残留旧文件
+			changed = true
+			continue
+		}
+		if err := os.Rename(old, neu); err != nil {
+			slog.Warn("旧品牌应用单元迁移失败", "unit", old, "err", err)
+			continue
+		}
+		changed = true
+	}
+	if changed {
+		if out, e := exec.Command("systemctl", "daemon-reload").CombinedOutput(); e != nil {
+			slog.Warn("单元迁移后 daemon-reload 失败", "err", e, "out", strings.TrimSpace(string(out)))
+		} else {
+			slog.Info("已将旧品牌 hanyuxin-app-* 单元迁移为 clupanel-app-*")
+		}
+	}
+}
 
 func composeArgs(file string, args ...string) []string {
 	return append([]string{"compose", "-f", file}, args...)
@@ -2067,10 +2102,10 @@ func aptMirrorInstallShell(msrc SoftwareSource, pkgs []string) string {
 		"comps=\"main universe restricted multiverse\"; [ \"$os\" = debian ] && comps=\"main contrib non-free non-free-firmware\"; " +
 		"if [ \"$os\" = debian ]; then m=\"" + msrc.AptDebian + "\"; [ -z \"$m\" ] && m=\"http://deb.debian.org/debian\"; sec=\"$m-security $cn-security\"; " +
 		"else m=\"" + msrc.AptUbuntu + "\"; [ -z \"$m\" ] && m=\"http://archive.ubuntu.com/ubuntu\"; sec=\"$m $cn-security\"; fi; " +
-		"{ echo \"deb $m $cn $comps\"; echo \"deb $m $cn-updates $comps\"; echo \"deb $sec $comps\"; } > /etc/apt/sources.list.d/hanyuxin-mirror.list; " +
-		"DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=sources.list.d/hanyuxin-mirror.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o DPkg::Lock::Timeout=600 update && " +
-		"DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=sources.list.d/hanyuxin-mirror.list -o Dir::Etc::sourceparts=- -o DPkg::Lock::Timeout=600 install -y " +
-		strings.Join(pkgs, " ") + "; rc=$?; rm -f /etc/apt/sources.list.d/hanyuxin-mirror.list; " +
+		"{ echo \"deb $m $cn $comps\"; echo \"deb $m $cn-updates $comps\"; echo \"deb $sec $comps\"; } > /etc/apt/sources.list.d/clupanel-mirror.list; " +
+		"DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=sources.list.d/clupanel-mirror.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o DPkg::Lock::Timeout=600 update && " +
+		"DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=sources.list.d/clupanel-mirror.list -o Dir::Etc::sourceparts=- -o DPkg::Lock::Timeout=600 install -y " +
+		strings.Join(pkgs, " ") + "; rc=$?; rm -f /etc/apt/sources.list.d/clupanel-mirror.list; " +
 		"systemctl start unattended-upgrades || true; exit $rc"
 }
 
@@ -2820,7 +2855,7 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 			rollbackBinary(binPath, stage, hadBin)
 			return "", err
 		}
-		tmpLink := link + ".hanyuxin-new"
+		tmpLink := link + ".clupanel-new"
 		_ = os.Remove(tmpLink)
 		if err := os.Symlink(binPath, tmpLink); err != nil {
 			rollbackBinary(binPath, stage, hadBin)
@@ -2910,7 +2945,7 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 
 func buildUnit(tpl *Template, name, dir, binary string, spec *NativeSpec, p map[string]string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[Unit]\nDescription=寒语馨面板应用:  %s (%s)\nAfter=network.target\n\n[Service]\nType=simple\n", tpl.Name, name)
+	fmt.Fprintf(&b, "[Unit]\nDescription=云枢面板应用:  %s (%s)\nAfter=network.target\n\n[Service]\nType=simple\n", tpl.Name, name)
 	fmt.Fprintf(&b, "WorkingDirectory=%s\n", dir)
 	fmt.Fprintf(&b, "ExecStart=%s", binary)
 	if spec.Args != nil {
@@ -3112,7 +3147,7 @@ func (m *Module) uninstall(c *gin.Context) {
 
 	// 面板依赖保护：卸载 nginx-pkg 会连带卸掉域名反代/网站托管所依赖的 Nginx
 	if r.Kind == "package" && r.AppKey == "nginx-pkg" && !req.Force {
-		if files, _ := filepath.Glob("/etc/nginx/conf.d/hanyuxin_*.conf"); len(files) > 0 {
+		if files, _ := filepath.Glob("/etc/nginx/conf.d/clupanel_*.conf"); len(files) > 0 {
 			core.Err(c, 400, "面板正在使用 Nginx（域名反代/网站托管，配置: "+strings.Join(baseNames(files), ", ")+"）。卸载将导致面板域名与网站无法访问；确认不受影响可携带 force=1 强制卸载")
 			return
 		}

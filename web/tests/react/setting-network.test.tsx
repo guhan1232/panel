@@ -8,7 +8,7 @@ afterEach(cleanup)
 
 // NetworkTab 只依赖 model 的字段（点击才触发副作用），直接构造假 model 渲染。
 const baseModel = {
-  tls: { tls: true, cert_path: '/data/certs/panel/panel.crt', cert_subject: 'hanyuxin-panel', cert_not_after: '2027-01-01', ca_source: 'builtin', has_ca: true },
+  tls: { tls: true, cert_path: '/data/certs/panel/panel.crt', cert_subject: 'clupanel-panel', cert_not_after: '2027-01-01', ca_source: 'builtin', has_ca: true },
   certList: [],
   acmeForm: { domain: '', email: '' },
   acmeIsIP: false,

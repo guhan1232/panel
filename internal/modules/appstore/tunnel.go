@@ -30,7 +30,7 @@ import (
 )
 
 // unitNameRe N7：systemd unit 名白名单——拒绝路径分隔符，杜绝
-// id=system:frpc/../../systemd/system/hanyuxin.service 之类的路径穿越
+// id=system:frpc/../../systemd/system/clupanel.service 之类的路径穿越
 // 删掉面板自身或任意 unit 文件。
 var unitNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@-]*\.service$`)
 
@@ -442,8 +442,9 @@ func (m *Module) scanSystemd() []tunnelInst {
 		if unit == "" || len(f) < 4 {
 			continue
 		}
-		// 面板自管单元已由 panel 来源收录
-		if strings.HasPrefix(unit, "hanyuxin-app-") || unit == "hanyuxin.service" {
+		// 面板自管单元已由 panel 来源收录（旧品牌 hanyuxin-app-* 迁移前同样跳过）
+		if strings.HasPrefix(unit, "clupanel-app-") || unit == "clupanel.service" ||
+			strings.HasPrefix(unit, "hanyuxin-app-") || unit == "hanyuxin.service" {
 			continue
 		}
 		tl := matchTunnelTool(unit)

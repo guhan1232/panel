@@ -137,7 +137,7 @@ async function apiFixture(t, releases = [], latest = null) {
 async function candidate(dir, api, version) {
   const manifest = { version, notes: 'offline fixture', arch: {} }, files = [];
   for (const arch of ['amd64', 'arm64']) {
-    const name = `hanyuxin-linux-${arch}`, path = join(dir, name), bytes = Buffer.from(`fake ${version} ${arch}`);
+    const name = `clupanel-linux-${arch}`, path = join(dir, name), bytes = Buffer.from(`fake ${version} ${arch}`);
     await writeFile(path, bytes);
     const sha256 = digest(bytes);
     files.push({ name, path, sha256, size: bytes.length });

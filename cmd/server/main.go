@@ -1,4 +1,4 @@
-// hanyuxin —— 寒语馨面板：Linux Web 管理面板（单二进制）。
+// clupanel —— 云枢面板（CluPanel）：Linux Web 管理面板（单二进制）。
 package main
 
 import (
@@ -60,7 +60,7 @@ func main() {
 		os.Exit(1)
 	}
 	core.Setup(cfg.LogDir, cfg.LogLevel)
-	slog.Info("寒语馨面板启动", "version", core.Version, "listen", cfg.Server.Listen)
+	slog.Info("云枢面板启动", "version", core.Version, "listen", cfg.Server.Listen)
 	scheme := "http"
 	if cfg.Server.TLS.Enabled {
 		scheme = "https"
@@ -219,7 +219,7 @@ func main() {
 		slog.Error("网站模块启动失败", "err", err)
 	}
 	websiteMod.Register(protected)
-	// 站点日志升级为 hanyuxin 格式（记录 X-Forwarded-For）：流量统计据此识别
+	// 站点日志升级为 clupanel 格式（记录 X-Forwarded-For）：流量统计据此识别
 	// CDN 接入站点的真实访客 IP（幂等；后台执行，不阻塞启动）
 	go func() {
 		if err := websiteMod.EnsureLogFormat(); err != nil {

@@ -56,14 +56,16 @@ const dictionaries: Record<string, Record<string, string>> = {
 }
 
 function storedLocale(): string {
-  return typeof localStorage === 'undefined' ? 'zh-CN' : localStorage.getItem('hanyuxin-locale') || 'zh-CN'
+  if (typeof localStorage === 'undefined') return 'zh-CN'
+  // 更名迁移：旧品牌 localStorage 键 hanyuxin-locale 作为回退
+  return localStorage.getItem('clupanel-locale') || localStorage.getItem('hanyuxin-locale') || 'zh-CN'
 }
 
 let locale = storedLocale()
 
 export function setLocale(next: string): void {
   locale = next
-  if (typeof localStorage !== 'undefined') localStorage.setItem('hanyuxin-locale', next)
+  if (typeof localStorage !== 'undefined') localStorage.setItem('clupanel-locale', next)
 }
 
 export function getLocale(): string {

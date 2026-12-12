@@ -2,7 +2,7 @@ import api from '../../api'
 import { createStore } from './create-store'
 import { safeGetItem, safeSetItem } from '../../utils/safe-storage'
 
-export const DEFAULT_PANEL_NAME = '寒语馨面板'
+export const DEFAULT_PANEL_NAME = '云枢面板'
 
 export interface BrandState {
   name: string

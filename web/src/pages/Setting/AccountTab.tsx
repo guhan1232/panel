@@ -100,7 +100,7 @@ export default function AccountTab({ model }: { model: SettingModel }) {
         {model.faSecret ? (
           <>
             <p className="text-xs leading-6 text-muted">
-              用寒语馨面板 APP「扫码绑定」扫描以下二维码（APP 即验证器，动态码在 APP 内查看）；也可手动录入密钥到其他验证器后输入动态码确认：
+              用云枢面板 APP「扫码绑定」扫描以下二维码（APP 即验证器，动态码在 APP 内查看）；也可手动录入密钥到其他验证器后输入动态码确认：
             </p>
             <div className="flex flex-wrap items-start gap-2">
               <div className="inline-flex shrink-0 rounded-md border border-separator bg-white p-2">

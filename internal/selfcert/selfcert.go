@@ -167,7 +167,7 @@ func ensure(dir string, force bool, extraDNS []string, extraIPs []net.IP) (strin
 	dns := append([]string{"localhost"}, extraDNS...)
 	ips := append([]net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}, PublicIPs()...)
 	ips = append(ips, extraIPs...)
-	certPEM, keyPEM, err := IssueFromBuiltinCA(BuiltinPanelCA, "hanyuxin-panel", ips, dns, x509.ExtKeyUsageServerAuth)
+	certPEM, keyPEM, err := IssueFromBuiltinCA(BuiltinPanelCA, "clupanel-panel", ips, dns, x509.ExtKeyUsageServerAuth)
 	if err != nil {
 		// 系统 OpenSSL<3.5（ML-DSA 签发不可用）或无 openssl 环境（如 Windows 桌面版）：
 		// 降级为本地自签证书保证面板可用（自签不属于任何内置 CA，避免 CA 混用）；
@@ -221,7 +221,7 @@ func IssueFromCA(caCertPEM, caKeyPEM []byte, ips []net.IP, dns []string) (certPE
 }
 
 // issueWithUsage IssueFromCA 的 EKU/CN 参数化版本（frp 客户端证书需要 clientAuth）。
-// cn 为空时按"首个 IP → 首个域名 → hanyuxin-panel"推导。
+// cn 为空时按"首个 IP → 首个域名 → clupanel-panel"推导。
 func issueWithUsage(caCertPEM, caKeyPEM []byte, cn string, ips []net.IP, dns []string, usage x509.ExtKeyUsage) (certPEM, keyPEM []byte, err error) {
 	// SAN 合法性校验（非法 DNS 名如含空格一律拒绝，与 ML-DSA openssl 路径行为一致）
 	ips, dns, err = cleanSANs(ips, dns)
@@ -244,7 +244,7 @@ func issueWithUsage(caCertPEM, caKeyPEM []byte, cn string, ips []net.IP, dns []s
 		} else if len(dns) > 0 {
 			cn = dns[0]
 		} else {
-			cn = "hanyuxin-panel"
+			cn = "clupanel-panel"
 		}
 	}
 	// 正常 CA 签发：有效期跟随 CA（不设固定上限），留 24h 余量避免链校验边界问题
@@ -278,7 +278,7 @@ func selfSignedFallback(ips []net.IP, dns []string) (certPEM, keyPEM []byte, err
 	if err != nil {
 		return nil, nil, err
 	}
-	cn := "hanyuxin-panel"
+	cn := "clupanel-panel"
 	if len(ips) > 0 {
 		cn = ips[0].String()
 	} else if len(dns) > 0 {

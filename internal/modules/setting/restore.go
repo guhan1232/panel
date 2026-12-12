@@ -93,7 +93,7 @@ func (m *Module) reconcileRestoreLock(data, lock string) {
 		default:
 			continue
 		}
-		if m.restoreUnitActive(run, "hanyuxin-restore-"+e.Name()) {
+		if m.restoreUnitActive(run, "clupanel-restore-"+e.Name()) {
 			return
 		}
 		_ = os.WriteFile(filepath.Join(dir, "status"), []byte("interrupted\n"), 0600)
@@ -133,7 +133,7 @@ func (m *Module) restoreLockHint(data string) string {
 			}
 			switch strings.TrimSpace(string(b)) {
 			case "accepted", "running":
-				if m.restoreUnitActive(run, "hanyuxin-restore-"+e.Name()) {
+				if m.restoreUnitActive(run, "clupanel-restore-"+e.Name()) {
 					return "恢复任务 " + e.Name() + " 正在执行，请稍候或查询任务状态"
 				}
 				return "任务 " + e.Name() + " 停留在 " + strings.TrimSpace(string(b)) + "，恢复 worker 未按预期收尾，请检查任务目录 worker.log 后删除 data/restore.lock 重试"
@@ -235,7 +235,8 @@ func (m *Module) launchRestore(dir string, items []string) error {
 		run = execx.Run
 	}
 	service := ""
-	for _, candidate := range []string{"hanyuxin", "digong"} {
+	// 更名迁移兼容：候选依次为新服务名 clupanel、旧品牌 hanyuxin、更早的 digong
+	for _, candidate := range []string{"clupanel", "hanyuxin", "digong"} {
 		if _, code, err := run("setting:restore", 10*time.Second, "systemctl", "is-active", "--quiet", candidate); err == nil && code == 0 {
 			service = candidate
 			break
@@ -263,7 +264,7 @@ func (m *Module) launchRestore(dir string, items []string) error {
 	}
 	// A separate systemd unit, not merely setsid: stopping the panel must not kill
 	// the worker along with the panel's cgroup.
-	out, code, err := run("setting:restore", 15*time.Second, "systemd-run", "--quiet", "--collect", "--unit=hanyuxin-restore-"+filepath.Base(dir), "/bin/sh", filepath.Join(dir, "restore.sh"))
+	out, code, err := run("setting:restore", 15*time.Second, "systemd-run", "--quiet", "--collect", "--unit=clupanel-restore-"+filepath.Base(dir), "/bin/sh", filepath.Join(dir, "restore.sh"))
 	if err != nil || code != 0 {
 		return fmt.Errorf("无法启动恢复任务(exit %d): %s: %v", code, out, err)
 	}

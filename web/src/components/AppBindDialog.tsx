@@ -52,7 +52,7 @@ export function AppBindDialog({ open, onOpenChange }: { open: boolean; onOpenCha
     // 同一次打开中「已绑定 → 重新绑定」能重新开始感知 bound。
   }, [open, rebinding])
 
-  const qrText = bindInfo && keyFull ? `hanyuxin://bind?v=1&host=${encodeURIComponent(bindInfo.host)}&entrance=${encodeURIComponent(bindInfo.entrance)}&key=${keyFull}&name=${encodeURIComponent(bindInfo.host)}` : ''
+  const qrText = bindInfo && keyFull ? `clupanel://bind?v=1&host=${encodeURIComponent(bindInfo.host)}&entrance=${encodeURIComponent(bindInfo.entrance)}&key=${keyFull}&name=${encodeURIComponent(bindInfo.host)}` : ''
   const phase = !status.enabled ? 'idle' : status.bound ? rebinding ? 'rebind' : 'bound' : 'pending'
   const phaseLabel = ({ idle: '未生成密钥', pending: '等待扫码绑定', rebind: '等待重新绑定', bound: '已绑定' } as Record<string, string>)[phase]
   const phaseTone = phase === 'bound' ? 'ok' : phase === 'idle' ? 'neutral' : 'warn'
@@ -99,7 +99,7 @@ export function AppBindDialog({ open, onOpenChange }: { open: boolean; onOpenCha
       {status.enabled && !(status.bound && rebinding) ? <>
         <div className="grid min-h-56 place-items-center self-center rounded-lg border border-separator bg-white p-3">{qrText ? <QRCodeSVG value={qrText} size={200} level="M" /> : <RefreshCw className="size-6 animate-spin text-muted" />}</div>
         {!status.bound ? <>
-          <p className="text-xs leading-6 text-muted">手机 APP：打开寒语馨面板 APP → 扫一扫，自动绑定并登录。密钥长期有效，绑定后此码不再变化。</p>
+          <p className="text-xs leading-6 text-muted">手机 APP：打开云枢面板 APP → 扫一扫，自动绑定并登录。密钥长期有效，绑定后此码不再变化。</p>
           <div className="flex flex-col items-start gap-2 border-t border-dashed border-separator pt-3"><p className="text-xs text-muted"><b>Windows 桌面客户端：</b>打开客户端 → 添加面板 →「导入」，粘贴下方内容自动填地址与安全入口。</p><Button size="sm" type="primary" disabled={!qrText} onClick={() => void copyBind()}>复制绑定信息</Button></div>
           {/* WEB-05：刷新后 keyFull 为空（密钥仅生成时展示一次）——待绑定态提供重新生成入口 */}
           {!keyFull ? <Button size="sm" loading={busy} onClick={async () => {
