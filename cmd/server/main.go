@@ -247,12 +247,11 @@ func main() {
 	// P2 模块
 	dash := dashboard.New(db)
 	dash.Register(protected)
+	// NET-OPT P1-3（A11）：远程节点告警指标改读节点模块内存快照，
+	// 不再每轮对每节点查一次 node_metrics
 	alertMod := alert.New(db, dash, func(nodeID uint) (cpu, mem, load1 float64, ok bool) {
-		var latest node.NodeMetric
-		if err := db.Where("node_id = ?", nodeID).Order("time DESC").First(&latest).Error; err != nil {
-			return 0, 0, 0, false
-		}
-		if time.Since(latest.Time) > 5*time.Minute {
+		latest, ok := nodeMod.LatestMetric(nodeID)
+		if !ok || time.Since(latest.Time) > 5*time.Minute {
 			return 0, 0, 0, false
 		}
 		return latest.CPU, latest.MemPct, latest.Load1, true

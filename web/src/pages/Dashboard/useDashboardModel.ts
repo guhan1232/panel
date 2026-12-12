@@ -22,6 +22,9 @@ export function useDashboardModel() {
   const [bindDlg, setBindDlg] = useState(false)
   const request = useRef(0)
   const inFlight = useRef(false)
+  // NET-OPT P1-1（D3）：增量历史——记录已有最后一条的时间戳，轮询只拉新增点
+  const lastTs = useRef(0)
+  const selRef = useRef(nodeSel)
 
   const remoteNodes = nodes.filter((node) => node.node.ip !== '127.0.0.1' && node.node.ip !== '::1')
 
@@ -29,21 +32,36 @@ export function useDashboardModel() {
     if (inFlight.current) return
     inFlight.current = true
     const seq = ++request.current
+    // 首次进入当前选中对象（或切换节点）时全量拉取，此后只拉增量
+    const full = selRef.current !== nodeSel
+    selRef.current = nodeSel
     try {
-      let nextHistory: Array<[number, Record<string, any>]> = []
       if (nodeSel === 'local') {
-        const summary = await api.get('/dashboard/summary') as { current?: DashboardCurrent; host?: DashboardHost; disks?: DiskRow[]; procs?: ProcessRow[]; history?: Array<{ time: number } & Record<string, any>> }
+        const qs = !full && lastTs.current ? `?since=${lastTs.current}` : ''
+        const summary = await api.get(`/dashboard/summary${qs}`) as { current?: DashboardCurrent; host?: DashboardHost; disks?: DiskRow[]; procs?: ProcessRow[]; history?: Array<{ time: number } & Record<string, any>> }
         if (seq !== request.current) return
         setCurrent(summary.current || {})
         setHost(summary.host || {})
         setDisks(summary.disks || [])
         setProcs(summary.procs || [])
         setRemote(false)
-        nextHistory = (summary.history || []).map((row) => [row.time * 1000, row])
+        const rows = (summary.history || []).map((row) => [row.time * 1000, row] as [number, Record<string, any>])
+        if (rows.length) lastTs.current = rows[rows.length - 1][0] / 1000
+        // 增量点拼接到已有历史尾部；全量时直接替换，统一裁剪到 120 点
+        setHistory((prev) => {
+          const merged = full || prev.length === 0 ? rows : [...prev, ...rows]
+          return merged.slice(-120)
+        })
       } else {
-        const rows = await api.get(`/nodes/${nodeSel}/metrics?limit=120`) as Array<Record<string, any> & { time: string }>
+        const qs = !full && lastTs.current ? `&since=${lastTs.current}` : ''
+        const rows = await api.get(`/nodes/${nodeSel}/metrics?limit=120${qs}`) as Array<Record<string, any> & { time: string }>
         if (seq !== request.current) return
-        nextHistory = rows.map((row) => [new Date(row.time).getTime(), row])
+        const points = rows.map((row) => [new Date(row.time).getTime(), row] as [number, Record<string, any>])
+        if (points.length) lastTs.current = points[points.length - 1][0] / 1000
+        setHistory((prev) => {
+          const merged = full || prev.length === 0 ? points : [...prev, ...points]
+          return merged.slice(-120)
+        })
         const node = nodes.find((item) => String(item.node.id) === nodeSel)
         setHost({ hostname: node?.node.name || '远程节点', platform: node?.node.os || '', platform_version: node?.node.arch || '', kernel_version: '' })
         const last = rows[rows.length - 1]
@@ -52,7 +70,6 @@ export function useDashboardModel() {
         setProcs([])
         setRemote(true)
       }
-      setHistory(nextHistory)
       setLoaded(true)
     } finally {
       if (seq === request.current) inFlight.current = false
@@ -66,11 +83,19 @@ export function useDashboardModel() {
   }, [])
 
   useEffect(() => {
+    // NET-OPT P1-2（D4）：页面不可见时暂停轮询，恢复可见立即刷新一次
     const pending = request
+    let timer = window.setInterval(() => void refresh(), 3000)
+    const onVisibility = () => {
+      window.clearInterval(timer)
+      if (!document.hidden) void refresh()
+      timer = window.setInterval(() => void refresh(), 3000)
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     void refresh()
-    const timer = window.setInterval(() => void refresh(), 3000)
     return () => {
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
       pending.current++
       inFlight.current = false
     }

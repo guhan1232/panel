@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	interval   = 3 * time.Second
-	historyLen = 600 // ≈ 30 分钟
+	interval     = 3 * time.Second
+	slowInterval = 10 * time.Second // 进程/磁盘/主机信息慢采样周期（NET-OPT P1-1）
+	historyLen   = 600              // ≈ 30 分钟
 )
 
 // Sample 一次系统采样。
@@ -58,12 +59,18 @@ type Module struct {
 	history     []Sample
 	lastNet     gnet.IOCountersStat
 	lastNetTime time.Time
-	db          *gorm.DB // 可选：用于远程节点指标查询
+	// NET-OPT P1-1（D1/D2）：慢采样快照——进程枚举/挂载点用量/主机信息后台低频刷新，
+	// summary 接口只读内存快照，不再每 3s 全量枚举进程 + 读取全部挂载点
+	disks    []DiskInfo
+	procs    []ProcInfo
+	hostInfo *host.InfoStat
+	db       *gorm.DB // 可选：用于远程节点指标查询
 }
 
 func New(db *gorm.DB) *Module {
 	m := &Module{db: db}
 	go m.run()
+	go m.runSlow()
 	return m
 }
 
@@ -78,6 +85,37 @@ func (m *Module) run() {
 		m.mu.Unlock()
 		time.Sleep(interval)
 	}
+}
+
+func (m *Module) runSlow() {
+	for {
+		m.refreshSlow()
+		time.Sleep(slowInterval)
+	}
+}
+
+func (m *Module) refreshSlow() {
+	var disks []DiskInfo
+	if parts, err := disk.Partitions(false); err == nil {
+		seen := map[string]bool{}
+		for _, p := range parts {
+			if seen[p.Mountpoint] {
+				continue
+			}
+			seen[p.Mountpoint] = true
+			if u, err := disk.Usage(p.Mountpoint); err == nil && u.Total > 0 {
+				disks = append(disks, DiskInfo{
+					Mount: p.Mountpoint, Fs: p.Fstype,
+					Total: u.Total, Used: u.Used, UsedPct: u.UsedPercent,
+				})
+			}
+		}
+	}
+	procs := m.topProcesses()
+	hi, _ := host.Info()
+	m.mu.Lock()
+	m.disks, m.procs, m.hostInfo = disks, procs, hi
+	m.mu.Unlock()
 }
 
 func (m *Module) sample() Sample {
@@ -125,48 +163,41 @@ func (m *Module) summary(c *gin.Context) {
 		m.summaryRemote(c, uint(nodeID))
 		return
 	}
+	// NET-OPT P1-1（D3）：增量历史——请求带 since（客户端已有最后一条的 time）时
+	// 只返回之后的点，不再每次重复下发全部 120 点（约 18KB）。不带 since 时
+	// 保持原行为（最近 120 点），兼容旧客户端/首次加载。
+	var since int64
+	if s := c.Query("since"); s != "" {
+		if ts, err := strconv.ParseInt(s, 10, 64); err == nil && ts > 0 {
+			since = ts
+		}
+	}
 	m.mu.Lock()
 	h := append([]Sample(nil), m.history...)
+	current := lastOf(m.history)
+	disks, procs, hi := m.disks, m.procs, m.hostInfo
 	m.mu.Unlock()
-	if len(h) > 120 {
+	if since > 0 {
+		filtered := make([]Sample, 0, len(h))
+		for _, s := range h {
+			if s.Time > since {
+				filtered = append(filtered, s)
+			}
+		}
+		h = filtered
+	} else if len(h) > 120 {
 		h = h[len(h)-120:]
 	}
 
-	hi, _ := host.Info()
-
-	var disks []DiskInfo
-	if parts, err := disk.Partitions(false); err == nil {
-		seen := map[string]bool{}
-		for _, p := range parts {
-			if seen[p.Mountpoint] {
-				continue
-			}
-			seen[p.Mountpoint] = true
-			if u, err := disk.Usage(p.Mountpoint); err == nil && u.Total > 0 {
-				disks = append(disks, DiskInfo{
-					Mount: p.Mountpoint, Fs: p.Fstype,
-					Total: u.Total, Used: u.Used, UsedPct: u.UsedPercent,
-				})
-			}
-		}
-	}
-
-	tops := m.topProcesses()
-
-	// 当前内存详情
-	var memTotal, memUsed uint64
-	if vm, err := mem.VirtualMemory(); err == nil {
-		memTotal, memUsed = vm.Total, vm.Used
-	}
-
+	// NET-OPT P1-1（D2）：内存详情直接取最新采样（快照里有），不再重复读 VirtualMemory
 	core.OK(c, gin.H{
 		"host":      hi,
-		"current":   lastOf(h),
+		"current":   current,
 		"history":   h,
 		"disks":     disks,
-		"procs":     tops,
-		"mem_used":  memUsed,
-		"mem_total": memTotal,
+		"procs":     procs,
+		"mem_used":  current.MemUsed,
+		"mem_total": current.MemTotal,
 	})
 }
 
@@ -213,9 +244,16 @@ func (m *Module) topProcesses() []ProcInfo {
 }
 
 // summaryRemote 远程节点仪表盘数据：node_metrics 映射为 Sample 结构（字段名一致）。
+// 支持增量：?since=<unix 秒> 时只返回该时刻之后的点（NET-OPT D3）。
 func (m *Module) summaryRemote(c *gin.Context, nodeID uint) {
+	q := m.db.Where("node_id = ?", nodeID)
+	if s := c.Query("since"); s != "" {
+		if ts, err := strconv.ParseInt(s, 10, 64); err == nil && ts > 0 {
+			q = q.Where("time > ?", time.Unix(ts, 0))
+		}
+	}
 	var rows []node.NodeMetric
-	m.db.Where("node_id = ?", nodeID).Order("time DESC").Limit(120).Find(&rows)
+	q.Order("time DESC").Limit(120).Find(&rows)
 	history := make([]Sample, 0, len(rows))
 	for i := len(rows) - 1; i >= 0; i-- {
 		r := rows[i]

@@ -206,15 +206,82 @@ type Module struct {
 	db       *gorm.DB
 	hub      Hub
 	upgrader websocket.Upgrader
+	// NET-OPT P1-3（A7）：指标入库移出 agent 读循环——先入带缓冲 channel，
+	// 由独立 goroutine 批量写库，读循环不再被任何慢查询拖住；
+	// 最新指标同时维护内存快照（A11）：节点列表/告警回调直接读内存，不再逐节点查询。
+	metricCh chan NodeMetric
+	latestMu sync.Mutex
+	latest   map[uint]NodeMetric
 }
+
+// metricFlushInterval 指标批量入库冲刷周期（测试可覆盖）。
+var metricFlushInterval = 2 * time.Second
+
+// metricSeenInterval last_seen 落库降频间隔：由每条指标一次改为每节点至多 60s 一次。
+const metricSeenInterval = 60 * time.Second
 
 func New(db *gorm.DB) *Module {
 	return &Module{
-		db:  db,
-		hub: Hub{conns: map[uint]*agentConn{}, pending: map[string]*pendingExec{}, pendingFile: map[string]*pendingFileCall{}, terms: map[string]*termBridge{}},
+		db:       db,
+		hub:      Hub{conns: map[uint]*agentConn{}, pending: map[string]*pendingExec{}, pendingFile: map[string]*pendingFileCall{}, terms: map[string]*termBridge{}},
+		metricCh: make(chan NodeMetric, 256),
+		latest:   map[uint]NodeMetric{},
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true }, // agent 无浏览器 Origin
 		},
+	}
+}
+
+// ingestMetric 更新内存快照并把采样排入异步入库队列。
+// 队列满时丢弃本条（channel 缓冲 256 ≈ 8 节点 × 8 分钟），绝不阻塞读循环。
+func (m *Module) ingestMetric(nm NodeMetric) {
+	m.latestMu.Lock()
+	m.latest[nm.NodeID] = nm
+	m.latestMu.Unlock()
+	select {
+	case m.metricCh <- nm:
+	default:
+	}
+}
+
+// LatestMetric 节点最新指标内存快照（告警引擎等模块消费，免逐节点查库）。
+func (m *Module) LatestMetric(nodeID uint) (NodeMetric, bool) {
+	m.latestMu.Lock()
+	defer m.latestMu.Unlock()
+	nm, ok := m.latest[nodeID]
+	return nm, ok
+}
+
+// metricWriter 批量入库：CreateInBatches 每 2s 冲刷一次；
+// last_seen 每节点至多 60s 落库一次（降频）。
+func (m *Module) metricWriter() {
+	ticker := time.NewTicker(metricFlushInterval)
+	defer ticker.Stop()
+	batch := make([]NodeMetric, 0, 128)
+	pendingSeen := map[uint]time.Time{}
+	lastDBSeen := map[uint]time.Time{}
+	flush := func() {
+		if len(batch) > 0 {
+			m.db.CreateInBatches(batch, 100)
+			batch = batch[:0]
+		}
+		now := time.Now()
+		for id, t := range pendingSeen {
+			if last, ok := lastDBSeen[id]; !ok || now.Sub(last) >= metricSeenInterval {
+				m.db.Model(&Node{}).Where("id = ?", id).Update("last_seen", t)
+				lastDBSeen[id] = now
+			}
+			delete(pendingSeen, id)
+		}
+	}
+	for {
+		select {
+		case nm := <-m.metricCh:
+			batch = append(batch, nm)
+			pendingSeen[nm.NodeID] = nm.Time
+		case <-ticker.C:
+			flush()
+		}
 	}
 }
 
@@ -230,6 +297,8 @@ func (m *Module) Start() error {
 			return err
 		}
 	}
+	// 指标批量入库 goroutine
+	go m.metricWriter()
 	// 每小时清理 3 天前的指标
 	go func() {
 		for {
@@ -372,13 +441,14 @@ func (m *Module) HandleAgent(c *gin.Context) {
 			if msg.Sample == nil {
 				continue
 			}
+			// NET-OPT P1-3（A7）：入库移出读循环——内存快照 + 异步批量写，
+			// 数据库慢查询不再拖住 agent 读循环
 			s := msg.Sample
-			m.db.Create(&NodeMetric{
+			m.ingestMetric(NodeMetric{
 				NodeID: node.ID, Time: time.Now(),
 				CPU: s.CPU, MemPct: s.MemPct, MemUsed: s.MemUsed, MemTotal: s.MemTotal,
 				Recv: s.Recv, Sent: s.Sent, Load1: s.Load1,
 			})
-			m.db.Model(&Node{}).Where("id = ?", node.ID).Update("last_seen", time.Now())
 		case "exec_result":
 			m.hub.mu.Lock()
 			// DATA-05：仅发起节点本连接的响应被接受（nodeID 比对）
@@ -464,14 +534,22 @@ func (m *Module) upsertNode(name string, hello *agentMsg, ip string) (*Node, err
 func (m *Module) list(c *gin.Context) {
 	var nodes []Node
 	m.db.Order("name").Find(&nodes)
+	// NET-OPT P1-3（A11）：最新指标读内存快照，去掉每节点一次的查询+加锁（N+1）
+	m.latestMu.Lock()
+	latestCopy := make(map[uint]NodeMetric, len(m.latest))
+	for k, v := range m.latest {
+		latestCopy[k] = v
+	}
+	m.latestMu.Unlock()
 	items := make([]gin.H, 0, len(nodes))
 	for _, n := range nodes {
 		online := m.hub.get(n.ID) != nil
-		var latest NodeMetric
-		has := m.db.Where("node_id = ?", n.ID).Order("time DESC").First(&latest).Error == nil
 		item := gin.H{"node": n, "online": online}
-		if has {
-			item["latest"] = latest
+		if lm, ok := latestCopy[n.ID]; ok {
+			// 展示用实时 last_seen 覆盖库里的降频值
+			n.LastSeen = lm.Time
+			item["node"] = n
+			item["latest"] = lm
 		}
 		items = append(items, item)
 	}
@@ -484,8 +562,15 @@ func (m *Module) metrics(c *gin.Context) {
 	if limit < 1 || limit > 2000 {
 		limit = 240
 	}
+	// NET-OPT D3：支持增量（?since=<unix 秒> 只返回之后的点），仪表盘轮询不再每次拉全量
+	q := m.db.Where("node_id = ?", id)
+	if s := c.Query("since"); s != "" {
+		if ts, perr := strconv.ParseInt(s, 10, 64); perr == nil && ts > 0 {
+			q = q.Where("time > ?", time.Unix(ts, 0))
+		}
+	}
 	var rows []NodeMetric
-	m.db.Where("node_id = ?", id).Order("time DESC").Limit(limit).Find(&rows)
+	q.Order("time DESC").Limit(limit).Find(&rows)
 	// 反转为时间升序
 	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]

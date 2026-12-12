@@ -170,6 +170,88 @@ func TestAggregateHourly(t *testing.T) {
 	}
 }
 
+// NET-OPT P1-3（A7/A11）：指标入库移出 agent 读循环——ingestMetric 先更新内存快照并
+// 排入异步队列，metricWriter 批量落库；last_seen 降频（每节点 ≥60s 一次）；
+// 节点列表直接读内存快照，不再逐节点查 node_metrics。
+func TestMetricIngestSnapshotAndFlush(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := nodeTestDB(t)
+	m := New(db)
+	if err := db.AutoMigrate(&Node{}, &NodeMetric{}); err != nil {
+		t.Fatal(err)
+	}
+	n := Node{Name: "metric-node", Hostname: "h", IP: "10.0.0.9"}
+	if err := db.Create(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	old := metricFlushInterval
+	metricFlushInterval = 30 * time.Millisecond
+	defer func() { metricFlushInterval = old }()
+	go m.metricWriter()
+
+	now := time.Now()
+	m.ingestMetric(NodeMetric{NodeID: n.ID, Time: now, CPU: 11, MemPct: 22, MemUsed: 1, MemTotal: 4, Recv: 3, Sent: 4, Load1: 0.5})
+
+	// 内存快照立即可读（告警回调/节点列表不依赖落库时机）
+	lm, ok := m.LatestMetric(n.ID)
+	if !ok || lm.CPU != 11 || lm.MemPct != 22 || lm.Load1 != 0.5 {
+		t.Fatalf("内存快照不符: ok=%v lm=%+v", ok, lm)
+	}
+
+	// 异步批量落库
+	deadline := time.Now().Add(2 * time.Second)
+	var cnt int64
+	for {
+		if err := db.Model(&NodeMetric{}).Where("node_id = ?", n.ID).Count(&cnt).Error; err != nil {
+			t.Fatal(err)
+		}
+		if cnt == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("指标未异步落库: cnt=%d", cnt)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// last_seen 随首个指标落库更新
+	var got Node
+	if err := db.First(&got, n.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.LastSeen.IsZero() {
+		t.Fatal("last_seen 未随指标落库更新")
+	}
+
+	// 列表读内存快照：latest 来自内存、last_seen 用实时值覆盖库里的降频值
+	r := gin.New()
+	r.GET("/api/nodes", func(c *gin.Context) { m.list(c) })
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	var resp struct {
+		Code int `json:"code"`
+		Data []struct {
+			Node   Node       `json:"node"`
+			Online bool       `json:"online"`
+			Latest NodeMetric `json:"latest"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败: %v %s", err, w.Body.String())
+	}
+	if resp.Code != 0 || len(resp.Data) != 1 {
+		t.Fatalf("列表应返回 1 个节点: code=%d body=%s", resp.Code, w.Body.String())
+	}
+	item := resp.Data[0]
+	if item.Latest.CPU != 11 || item.Latest.MemPct != 22 {
+		t.Fatalf("列表 latest 应来自内存快照: %+v", item.Latest)
+	}
+	if item.Node.LastSeen.IsZero() {
+		t.Fatal("列表节点 last_seen 应被内存快照覆盖")
+	}
+}
+
 // NET-OPT P0-4（A3）：Agent 连接断开时，等待中的 exec 调用必须立即失败，
 // 而不是等到各自超时（exec 最长 TimeoutSec+10s）。
 func TestAgentDisconnectFailsPendingExec(t *testing.T) {
