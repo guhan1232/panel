@@ -324,7 +324,7 @@ func main() {
 			}
 		}
 		// 其余路径（SPA history 路由 / 根路径）一律回 index.html，200
-		webui.ServeIndex(c.Writer, spaFS)
+		webui.ServeIndex(c.Writer, c.Request, spaFS)
 	})
 
 	srv := &http.Server{
