@@ -28,7 +28,8 @@ import (
 
 const (
 	metricsRetention = 3 * 24 * time.Hour
-	readIdleTimeout  = 60 * time.Second // 依赖 agent 15s 心跳指标保活
+	readIdleTimeout  = 60 * time.Second // 依赖 agent 心跳保活（新版 agent 15s 指标 + 20s ping）
+	agentWriteTimeout = 10 * time.Second // 面板写 agent 单帧期限：对端卡住不拖死整个发送方
 )
 
 // Node 节点注册信息。
@@ -83,7 +84,15 @@ type agentConn struct {
 func (a *agentConn) send(v any) error {
 	a.wmu.Lock()
 	defer a.wmu.Unlock()
-	return a.conn.WriteJSON(v)
+	// NET-OPT P0-2（A1）：写期限防对端 TCP 卡住后 send 永久阻塞——
+	// 一旦阻塞，wmu 上的所有后续下发（exec/文件/终端）全部挂起。
+	_ = a.conn.SetWriteDeadline(time.Now().Add(agentWriteTimeout))
+	if err := a.conn.WriteJSON(v); err != nil {
+		// 写失败即关闭连接：读循环退出并触发断开清理（等待中的调用立即失败）
+		_ = a.conn.Close()
+		return err
+	}
+	return nil
 }
 
 type execResult struct {
@@ -117,7 +126,20 @@ type pendingFileCall struct {
 
 type termBridge struct {
 	ws     *websocket.Conn
+	wmu    sync.Mutex
 	nodeID uint
+}
+
+// writeOutput 串行写终端输出并带写期限（NET-OPT A4，与 term 包 wsWriter 同一做法）：
+// 浏览器卡住时无期限写会阻塞 agent 读循环，把该节点的指标入库、命令结果全部堵死；
+// 写失败即关闭浏览器连接，让桥的收尾流程退出。
+func (b *termBridge) writeOutput(payload string) {
+	b.wmu.Lock()
+	defer b.wmu.Unlock()
+	_ = b.ws.SetWriteDeadline(time.Now().Add(agentWriteTimeout))
+	if err := b.ws.WriteMessage(websocket.TextMessage, []byte(payload)); err != nil {
+		_ = b.ws.Close()
+	}
 }
 
 func (h *Hub) add(id uint, a *agentConn) {
@@ -131,12 +153,40 @@ func (h *Hub) add(id uint, a *agentConn) {
 		_ = old.conn.Close()
 	}
 }
-func (h *Hub) remove(id uint, a *agentConn) {
+
+// dropNode 节点连接断开收尾（NET-OPT P0-4/A3/A4）：
+//  1. 移除连接登记；
+//  2. 立即失败该节点所有等待中的 exec/文件调用（原先要等各自超时，exec 最长 TimeoutSec+10s）；
+//  3. 关闭该节点全部终端桥——浏览器侧读循环退出、页面立即显示断开，
+//     不再留下只会等超时的僵尸会话。
+func (h *Hub) dropNode(id uint, a *agentConn) {
 	h.mu.Lock()
 	if h.conns[id] == a {
 		delete(h.conns, id)
 	}
+	var browserWS []*websocket.Conn
+	for tid, b := range h.terms {
+		if b.nodeID == id {
+			browserWS = append(browserWS, b.ws)
+			delete(h.terms, tid)
+		}
+	}
+	for eid, pc := range h.pending {
+		if pc.nodeID == id {
+			delete(h.pending, eid)
+			pc.ch <- execResult{Err: "节点连接已断开"}
+		}
+	}
+	for fid, pf := range h.pendingFile {
+		if pf.nodeID == id {
+			delete(h.pendingFile, fid)
+			pf.ch <- fileResult{Err: "节点连接已断开"}
+		}
+	}
 	h.mu.Unlock()
+	for _, ws := range browserWS {
+		_ = ws.Close()
+	}
 }
 func (h *Hub) get(id uint) *agentConn {
 	h.mu.Lock()
@@ -290,7 +340,7 @@ func (m *Module) HandleAgent(c *gin.Context) {
 	}
 	ac := &agentConn{nodeID: node.ID, name: name, conn: ws}
 	m.hub.add(node.ID, ac)
-	defer m.hub.remove(node.ID, ac)
+	defer m.hub.dropNode(node.ID, ac)
 	slog.Info("节点已接入", "name", name, "ip", c.ClientIP(), "version", hello.Version)
 
 	for {
@@ -340,7 +390,7 @@ func (m *Module) HandleAgent(c *gin.Context) {
 						payload = string(dec)
 					}
 				}
-				_ = b.ws.WriteMessage(websocket.TextMessage, []byte(payload))
+				b.writeOutput(payload)
 			}
 		}
 	}
@@ -396,6 +446,58 @@ func (m *Module) metrics(c *gin.Context) {
 	core.OK(c, rows)
 }
 
+// execCall exec 通道的统一内部实现（NET-OPT A10，原 exec 与 ExecOnNode 两份近似代码）：
+// 登记 pending → 下发 → 等待结果。ctx 结束（HTTP 客户端断开 / 计划任务取消）时下发
+// exec_cancel 终止远端脚本进程（RUN-11 取消协议）；reconcile 表示调用方还需要对账——
+// 有限等待 agent 回传终态（新版 agent 立即回 context canceled，旧版跑完才回），
+// HTTP 场景响应已无人接收，直接返回。
+// 返回 error 仅表示通道/超时/取消；脚本自身的失败在 result.Err 中。
+func (m *Module) execCall(ctx context.Context, ac *agentConn, script string, timeoutSec int, reconcile bool) (execResult, error) {
+	if timeoutSec <= 0 || timeoutSec > 1800 {
+		timeoutSec = 120
+	}
+	execID := fmt.Sprintf("e%d", m.hub.execSeq.Add(1))
+	ch := make(chan execResult, 1)
+	m.hub.mu.Lock()
+	m.hub.pending[execID] = &pendingExec{ch: ch, nodeID: ac.nodeID}
+	m.hub.mu.Unlock()
+	defer func() {
+		m.hub.mu.Lock()
+		delete(m.hub.pending, execID)
+		m.hub.mu.Unlock()
+	}()
+	if err := ac.send(map[string]any{
+		"type": "exec", "id": execID, "script": script, "timeout_sec": timeoutSec,
+	}); err != nil {
+		return execResult{}, err
+	}
+	select {
+	case r := <-ch:
+		return r, nil
+	case <-ctx.Done():
+		if serr := ac.send(map[string]any{"type": "exec_cancel", "id": execID}); serr != nil {
+			if reconcile {
+				return execResult{}, fmt.Errorf("已请求停止，但取消指令下发失败（远端脚本可能仍在执行）: %w", ctx.Err())
+			}
+			return execResult{}, fmt.Errorf("请求方已断开，取消指令下发失败: %w", ctx.Err())
+		}
+		if !reconcile {
+			return execResult{}, ctx.Err()
+		}
+		select {
+		case r := <-ch:
+			if r.Err != "" {
+				return execResult{Output: r.Output, Exit: r.Exit}, fmt.Errorf("已停止（远端脚本已终止: %s）", r.Err)
+			}
+			return r, nil
+		case <-time.After(15 * time.Second):
+			return execResult{}, fmt.Errorf("已停止等待（agent 未响应取消，远端脚本可能仍在执行，agent 版本过旧或连接中断）: %w", ctx.Err())
+		}
+	case <-time.After(time.Duration(timeoutSec)*time.Second + 10*time.Second):
+		return execResult{}, fmt.Errorf("节点执行超时")
+	}
+}
+
 func (m *Module) exec(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	var req struct {
@@ -411,36 +513,14 @@ func (m *Module) exec(c *gin.Context) {
 		core.Err(c, 400, "节点离线或不存在")
 		return
 	}
-	if req.TimeoutSec <= 0 || req.TimeoutSec > 1800 {
-		req.TimeoutSec = 120
-	}
-	execID := fmt.Sprintf("e%d", m.hub.execSeq.Add(1))
-	ch := make(chan execResult, 1)
-	m.hub.mu.Lock()
-	m.hub.pending[execID] = &pendingExec{ch: ch, nodeID: ac.nodeID}
-	m.hub.mu.Unlock()
-	defer func() {
-		m.hub.mu.Lock()
-		delete(m.hub.pending, execID)
-		m.hub.mu.Unlock()
-	}()
-
-	if err := ac.send(map[string]any{
-		"type": "exec", "id": execID, "script": req.Script, "timeout_sec": req.TimeoutSec,
-	}); err != nil {
-		core.Err(c, 500, "下发失败: "+err.Error())
+	// NET-OPT A8：绑定请求上下文——浏览器取消/断开时立即下发 exec_cancel，
+	// 不再傻等到超时也不通知 agent。
+	r, err := m.execCall(c.Request.Context(), ac, req.Script, req.TimeoutSec, false)
+	if err != nil {
+		core.Err(c, 500, err.Error())
 		return
 	}
-	select {
-	case r := <-ch:
-		if r.Err != "" {
-			core.OK(c, gin.H{"output": r.Output, "exit": r.Exit, "err": r.Err})
-			return
-		}
-		core.OK(c, gin.H{"output": r.Output, "exit": r.Exit})
-	case <-time.After(time.Duration(req.TimeoutSec)*time.Second + 10*time.Second):
-		core.Err(c, 500, "节点执行超时")
-	}
+	core.OK(c, gin.H{"output": r.Output, "exit": r.Exit, "err": r.Err})
 }
 
 func (m *Module) remove(c *gin.Context) {
@@ -489,48 +569,14 @@ func (m *Module) ExecOnNode(ctx context.Context, nodeID uint, script string, tim
 	if ac == nil {
 		return "", -1, fmt.Errorf("节点离线或不存在")
 	}
-	if timeoutSec <= 0 || timeoutSec > 1800 {
-		timeoutSec = 120
+	r, err := m.execCall(ctx, ac, script, timeoutSec, true)
+	if err != nil {
+		return r.Output, r.Exit, err
 	}
-	execID := fmt.Sprintf("e%d", m.hub.execSeq.Add(1))
-	ch := make(chan execResult, 1)
-	m.hub.mu.Lock()
-	m.hub.pending[execID] = &pendingExec{ch: ch, nodeID: ac.nodeID}
-	m.hub.mu.Unlock()
-	defer func() {
-		m.hub.mu.Lock()
-		delete(m.hub.pending, execID)
-		m.hub.mu.Unlock()
-	}()
-	if err := ac.send(map[string]any{
-		"type": "exec", "id": execID, "script": script, "timeout_sec": timeoutSec,
-	}); err != nil {
-		return "", -1, err
+	if r.Err != "" {
+		return r.Output, r.Exit, fmt.Errorf("%s", r.Err)
 	}
-	select {
-	case r := <-ch:
-		if r.Err != "" {
-			return r.Output, r.Exit, fmt.Errorf("%s", r.Err)
-		}
-		return r.Output, r.Exit, nil
-	case <-ctx.Done():
-		// 已请求停止：尽力通知远端终止脚本，再等待对账（新版 agent 立即
-		// 回传 context canceled；旧版 agent 忽略 exec_cancel 跑完才回）。
-		if serr := ac.send(map[string]any{"type": "exec_cancel", "id": execID}); serr != nil {
-			return "", -1, fmt.Errorf("已请求停止，但取消指令下发失败（远端脚本可能仍在执行）: %w", ctx.Err())
-		}
-		select {
-		case r := <-ch:
-			if r.Err != "" {
-				return r.Output, r.Exit, fmt.Errorf("已停止（远端脚本已终止: %s）", r.Err)
-			}
-			return r.Output, r.Exit, nil
-		case <-time.After(15 * time.Second):
-			return "", -1, fmt.Errorf("已停止等待（agent 未响应取消，远端脚本可能仍在执行，agent 版本过旧或连接中断）: %w", ctx.Err())
-		}
-	case <-time.After(time.Duration(timeoutSec)*time.Second + 10*time.Second):
-		return "", -1, fmt.Errorf("节点执行超时")
-	}
+	return r.Output, r.Exit, nil
 }
 
 // aggregateHourly 将聚合水位之后的小时指标汇总入 NodeMetricHourly（幂等，按 node+hour 去重）。
@@ -746,7 +792,15 @@ func (m *Module) HandleNodeTerm(c *gin.Context) {
 	ws.SetReadLimit(64 << 10) // 终端单帧输入上限
 	rec := term.NewLineRecorder(c.GetString("user"), m.db)
 	termID := fmt.Sprintf("t%d", m.hub.termSeq.Add(1))
+	// NET-OPT A5：先注册终端桥再下发 term_open——agent 首批输出可能先于注册到达，
+	// 后注册会把这些输出直接丢弃。
+	m.hub.mu.Lock()
+	m.hub.terms[termID] = &termBridge{ws: ws, nodeID: ac.nodeID}
+	m.hub.mu.Unlock()
 	if err := ac.send(map[string]any{"type": "term_open", "id": termID}); err != nil {
+		m.hub.mu.Lock()
+		delete(m.hub.terms, termID)
+		m.hub.mu.Unlock()
 		return
 	}
 	defer func() {
@@ -755,9 +809,6 @@ func (m *Module) HandleNodeTerm(c *gin.Context) {
 		delete(m.hub.terms, termID)
 		m.hub.mu.Unlock()
 	}()
-	m.hub.mu.Lock()
-	m.hub.terms[termID] = &termBridge{ws: ws, nodeID: ac.nodeID}
-	m.hub.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

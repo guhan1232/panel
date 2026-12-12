@@ -1,13 +1,16 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	sqlite "github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
@@ -164,5 +167,74 @@ func TestAggregateHourly(t *testing.T) {
 	db.Model(&NodeMetricHourly{}).Where("node_id = ?", node.ID).Count(&cnt)
 	if cnt != 1 {
 		t.Fatalf("重复聚合应保持 1 行，实际 %d 行", cnt)
+	}
+}
+
+// NET-OPT P0-4（A3）：Agent 连接断开时，等待中的 exec 调用必须立即失败，
+// 而不是等到各自超时（exec 最长 TimeoutSec+10s）。
+func TestAgentDisconnectFailsPendingExec(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const agentToken = "synthetic-agent-token-0123456789abcdef"
+	db := nodeTestDB(t)
+	if err := core.SetSetting(db, core.KNodeToken, agentToken); err != nil {
+		t.Fatal(err)
+	}
+	m := New(db)
+	if err := db.AutoMigrate(&Node{}); err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.GET("/api/ws/agent", m.HandleAgent)
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/ws/agent"
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.WriteJSON(map[string]any{
+		"type": "hello", "token": agentToken, "name": "drop-node",
+		"hostname": "h", "os": "linux", "arch": "amd64", "version": "test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 等待节点注册进 hub
+	var nodeID uint
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var n Node
+		if err := db.Where("name = ?", "drop-node").First(&n).Error; err == nil {
+			nodeID = n.ID
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("节点未注册")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for time.Now().Before(deadline) && m.hub.get(nodeID) == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if m.hub.get(nodeID) == nil {
+		t.Fatal("节点连接未进入 hub")
+	}
+
+	// 发起长时 exec（不设取消），随后立即断开 Agent 连接
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, err := m.ExecOnNode(context.Background(), nodeID, "echo long", 60)
+		errCh <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	_ = ws.Close()
+
+	select {
+	case err := <-errCh:
+		if err == nil || !strings.Contains(err.Error(), "节点连接已断开") {
+			t.Fatalf("断开后 exec 应立即报节点断开，实际: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("断开后 exec 未立即失败（仍在等待超时）")
 	}
 }

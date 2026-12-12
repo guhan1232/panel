@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"os/exec"
@@ -86,6 +87,20 @@ type conn struct {
 	mu sync.Mutex
 }
 
+// wsWriteTimeout 单帧写期限：面板侧 TCP 卡住时不拖死采样器/命令回传（与面板 P0-2 对称）。
+const wsWriteTimeout = 10 * time.Second
+
+// NET-OPT P0-3：心跳参数。ping 每 20s 一次，面板 gorilla 默认处理器自动回 pong；
+// 60s 内未收到任何帧（含 pong）判定链路死亡，断线重连，不再等 TCP 重传超时。
+const (
+	pingInterval  = 20 * time.Second
+	pingTimeout   = 5 * time.Second
+	agentReadIdle = 60 * time.Second
+)
+
+// NET-OPT A9：exec/file 并发上限，超出的在 channel 上排队（面板侧各有超时兜底）。
+var taskSlots = make(chan struct{}, 8)
+
 // execCancels 运行中脚本执行任务的取消函数注册表（execID → cancel）。
 // RUN-11 取消协议：面板下发 exec_cancel 时终止对应远端脚本进程——
 // 取消成功必须表示副作用停止，不靠面板侧放弃等待来伪造。
@@ -94,7 +109,30 @@ var execCancels sync.Map
 func (c *conn) send(v any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.ws.WriteJSON(v)
+	_ = c.ws.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+	if err := c.ws.WriteJSON(v); err != nil {
+		_ = c.ws.Close()
+		return err
+	}
+	return nil
+}
+
+// heartbeat 周期 ping 保活。WriteControl 可与其他写并发，无需经 conn.mu；
+// 写失败即关闭连接，让读循环退出触发重连。
+func heartbeat(ctx context.Context, ws *websocket.Conn) {
+	t := time.NewTicker(pingInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(pingTimeout)); err != nil {
+				_ = ws.Close()
+				return
+			}
+		}
+	}
 }
 
 func main() {
@@ -135,7 +173,12 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
-	backoff := 3 * time.Second
+	// NET-OPT A12：指数退避（上限 60s）+ 随机抖动，避免面板重启时全部 agent 同一
+	// 时刻重连；连接稳定运行达到 backoffReset 后重置，避免一次抖动后长期保持大退避。
+	const backoffBase = 3 * time.Second
+	const backoffMax = 60 * time.Second
+	const backoffReset = 60 * time.Second
+	backoff := backoffBase
 	for {
 		select {
 		case <-quit:
@@ -143,16 +186,20 @@ func main() {
 			return
 		default:
 		}
+		start := time.Now()
 		if err := run(*server, *token, nodeName, hostname, *caPin, quit); err != nil {
 			slog.Warn("连接中断", "err", err, "reconnect_in", backoff)
 		}
-		// 成功连接后重置退避：避免一次抖动后长期保持 30s 上限
-		backoff = 3 * time.Second
+		if time.Since(start) >= backoffReset {
+			backoff = backoffBase
+		} else if backoff < backoffMax {
+			backoff *= 2
+		}
 		select {
 		case <-quit:
 			slog.Info("agent 退出")
 			return
-		case <-time.After(backoff):
+		case <-time.After(backoff + rand.N(backoff/2)):
 		}
 	}
 }
@@ -194,16 +241,27 @@ func run(server, token, nodeName, hostname, caPin string, quit <-chan os.Signal)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go sampler(ctx, c)
+	// NET-OPT P0-3：心跳保活（面板 pong 自动刷新读期限）
+	go heartbeat(ctx, ws)
+	// pong 到达时刷新读期限
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(agentReadIdle))
+	})
 
 	// 读取面板下发
 	for {
+		_ = ws.SetReadDeadline(time.Now().Add(agentReadIdle))
 		var in msgIn
 		if err := ws.ReadJSON(&in); err != nil {
 			return err
 		}
 		switch in.Type {
 		case "exec":
-			go handleExec(c, in)
+			go func() {
+				taskSlots <- struct{}{}
+				defer func() { <-taskSlots }()
+				handleExec(c, in)
+			}()
 		case "exec_cancel":
 			// RUN-11 取消协议：终止对应执行任务的脚本进程（不存在时忽略——
 			// 可能已完成，面板侧对账会收到正常结束的结果）。
@@ -212,7 +270,11 @@ func run(server, token, nodeName, hostname, caPin string, quit <-chan os.Signal)
 				slog.Info("已取消远端脚本执行", "id", in.ID)
 			}
 		case "file":
-			go handleFile(c, in)
+			go func() {
+				taskSlots <- struct{}{}
+				defer func() { <-taskSlots }()
+				handleFile(c, in)
+			}()
 		case "term_open":
 			handleTermOpen(c, in)
 		case "term_in":
