@@ -262,7 +262,7 @@ fun MeScreen(server: ServerInfo) {
 
         item {
             Text(
-                (panelName.ifBlank { "寒语馨面板" }) + " APP · Kotlin / Compose",
+                (panelName.ifBlank { "云枢面板" }) + " APP · Kotlin / Compose",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),

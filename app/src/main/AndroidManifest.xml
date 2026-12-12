@@ -11,7 +11,7 @@
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
-        android:theme="@style/Theme.HanyuxinPanel"
+        android:theme="@style/Theme.CluPanel"
         android:usesCleartextTraffic="true"
         android:supportsRtl="true"
         android:allowBackup="false">
@@ -25,11 +25,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- hanyuxin:// 深链：Web 浏览器一键唤起 APP（扫码登录/绑定码同构） -->
+            <!-- clupanel:// 深链：Web 浏览器一键唤起 APP（扫码登录/绑定码同构）；
+                 兼容旧版面板（未升级）仍发 hanyuxin:// 深链 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="clupanel" />
                 <data android:scheme="hanyuxin" />
             </intent-filter>
         </activity>

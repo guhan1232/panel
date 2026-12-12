@@ -93,7 +93,7 @@ object AppUpdater {
                         has_update = compareVersions(latest, cur) > 0,
                         current = cur,
                         latest = latest,
-                        apk_url = "$REPO_ASSET_BASE/hanyuxin-panel-$latest.apk",
+                        apk_url = "$REPO_ASSET_BASE/clupanel-panel-$latest.apk",
                         notes = v.release_notes,
                         sha256 = v.sha256,
                     )
@@ -134,7 +134,7 @@ fun startAppUpdate(
 ) {
     try {
         val dir = ctx.getExternalFilesDir("updates") ?: ctx.cacheDir
-        val f = java.io.File(dir, "hanyuxin-panel-update.apk")
+        val f = java.io.File(dir, "clupanel-panel-update.apk")
         f.parentFile?.mkdirs()
         if (f.exists() && f.length() > 0) f.delete()
         val resp = updateHttp.newCall(okhttp3.Request.Builder().url(url).build()).execute()

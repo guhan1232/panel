@@ -259,7 +259,7 @@ fun DashboardScreen(server: ServerInfo) {
                         // 工行顶栏式品牌行：品牌名 + 消息铃铛（红点）+ 设置
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "寒语馨面板",
+                                "云枢面板",
                                 color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
                             )

@@ -138,7 +138,7 @@ fun ServersScreen(onEnter: (ServerInfo) -> Unit, onAdd: () -> Unit, onScan: () -
                         Icon(Icons.Outlined.Dns, null, tint = Color.White, modifier = Modifier.size(19.dp))
                     }
                     Spacer(Modifier.width(9.dp))
-                    Text("寒语馨面板", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("云枢面板", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Text(
                         "v" + cn.hanyuxin.panel.BuildConfig.VERSION_NAME,
                         color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp,

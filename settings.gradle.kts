@@ -1,4 +1,4 @@
-// 寒语馨面板 Android APP（docs/APP.md §8）：Kotlin + Jetpack Compose，无 GMS 依赖。
+// 云枢面板 Android APP（docs/APP.md §8）：Kotlin + Jetpack Compose，无 GMS 依赖。
 pluginManagement {
     repositories {
         maven("https://maven.aliyun.com/repository/google")
@@ -18,5 +18,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "hanyuxin-panel"
+rootProject.name = "clupanel-panel"
 include(":app")

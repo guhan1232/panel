@@ -1,4 +1,4 @@
-# 寒语馨面板 · Android APP
+# 云枢面板 · Android APP
 
 原生 Android 客户端（Kotlin + Jetpack Compose，无 GMS 依赖）。设计文档见 [docs/APP.md](../docs/APP.md)。
 
@@ -30,6 +30,6 @@ keyPassword=...
 
 ## 扫码登录协议（与面板 v0.41.0+ 配合）
 
-二维码内容契约：`hanyuxin://login?v=1&host=<面板地址>&entrance=<入口码>&key=<key>&v2=<2fa 0/1>`
+二维码内容契约：`clupanel://login?v=1&host=<面板地址>&entrance=<入口码>&key=<key>&v2=<2fa 0/1>`
 
 APP 端流程：扫码 → 已有该服务器会话则直接 confirm+approve（浏览器免密登录）；否则落库服务器 → 账密登录（含 2FA）→ 自动 confirm+approve。协议细节见 docs/APP.md §5。

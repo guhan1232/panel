@@ -56,7 +56,7 @@ class MainActivity : FragmentActivity() {
         handleDeepLink(intent)
     }
 
-    /** hanyuxin://login|bind 深链：与扫码同构分发（Web 一键唤起绑定）。 */
+    /** clupanel://login|bind 深链：与扫码同构分发（Web 一键唤起绑定）。 */
     private fun handleDeepLink(intent: Intent?) {
         val data = intent?.data?.toString() ?: return
         val qr = QrData.parse(data) ?: return
@@ -80,7 +80,7 @@ private fun LockGate(content: @Composable () -> Unit) {
         })
         pm.authenticate(
             BiometricPrompt.PromptInfo.Builder()
-                .setTitle("解锁寒语馨面板")
+                .setTitle("解锁云枢面板")
                 .setSubtitle("验证指纹或锁屏凭据以继续")
                 .setAllowedAuthenticators(
                     BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL,

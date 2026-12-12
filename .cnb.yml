@@ -1,4 +1,4 @@
-# azapp 分支 = 寒语馨面板 Android APP 专属源码工作区（APP 源码在仓库根）。
+# azapp 分支 = 云枢面板 Android APP 专属源码工作区（APP 源码在仓库根）。
 # CNB 云原生构建：每次 push 自动出 **正式签名** APK（与本地 assembleRelease 同签名：CN=Hanyuxin Panel），
 # 发布到仓库 Release 附件（tag: app-release）。
 #
@@ -8,8 +8,8 @@
 azapp:
   push:
     - name: android-apk
-      imports:   # 密钥仓库注入：KEYSTORE_PASS（见 hanyuxin/panel-secrets 密钥仓库 env.yml）
-        - https://cnb.cool/hanyuxin/panel-secrets/-/blob/main/env.yml
+      imports:   # 密钥仓库注入：KEYSTORE_PASS（见 clupanel/panel-secrets 密钥仓库 env.yml）
+        - https://cnb.cool/clupanel/panel-secrets/-/blob/main/env.yml
       runner:
         cpus: 4
       docker:
@@ -67,9 +67,9 @@ azapp:
             VER=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)
             CODE=$(grep -o 'versionCode = [0-9]*' app/build.gradle.kts | grep -o '[0-9]*')
             mkdir -p /workspace/dist
-            cp app/build/outputs/apk/release/app-release.apk /workspace/dist/hanyuxin-panel-$VER.apk
+            cp app/build/outputs/apk/release/app-release.apk /workspace/dist/clupanel-panel-$VER.apk
             echo "version: $VER (code $CODE)"
-            SHA=$(sha256sum /workspace/dist/hanyuxin-panel-$VER.apk | awk '{print $1}')
+            SHA=$(sha256sum /workspace/dist/clupanel-panel-$VER.apk | awk '{print $1}')
             echo "sha256: $SHA"
             ls -lh /workspace/dist/
             echo "$VER" > /workspace/dist/VERSION
@@ -80,9 +80,9 @@ azapp:
         - name: 发布到面板（在线更新源注册）
           script: |
             VER=$(cat /workspace/dist/VERSION)
-            APK=/workspace/dist/hanyuxin-panel-$VER.apk
+            APK=/workspace/dist/clupanel-panel-$VER.apk
             SHA=$(sha256sum $APK | awk '{print $1}')
-            DLURL="https://cnb.cool/$CNB_REPO_SLUG/-/releases/download/app-release/hanyuxin-panel-$VER.apk"
+            DLURL="https://cnb.cool/$CNB_REPO_SLUG/-/releases/download/app-release/clupanel-panel-$VER.apk"
             if [ -z "$PANEL_URL" ] || [ -z "$PANEL_API_TOKEN" ]; then
               echo "未配置 PANEL_URL / PANEL_API_TOKEN（密钥仓库 env.yml），跳过面板发布（不影响构建）"
               exit 0
@@ -101,13 +101,13 @@ azapp:
           options:
             overlying: true # 叠加模式：仅更新不删建——删建会让附件上传挂进旧对象（历史 assets 恒空）
             tag: app-release
-            title: '寒语馨面板 Android APP（正式签名 · CNB 云端构建）'
+            title: '云枢面板 Android APP（正式签名 · CNB 云端构建）'
             description: 'CNB 云原生构建产物：正式签名 APK（CN=Hanyuxin Panel，与本地构建同签名）。同签名覆盖安装自动继承服务器列表/令牌/绑定数据；与旧 Debug 签名版（tag app-debug）签名不同，覆盖安装前需先卸载。'
             latest: true
         - name: 上传附件（OpenAPI 直传）
           script: |
             VER=$(cat /workspace/dist/VERSION)
-            APK=/workspace/dist/hanyuxin-panel-$VER.apk
+            APK=/workspace/dist/clupanel-panel-$VER.apk
             command -v curl >/dev/null 2>&1 || { apt-get update -qq >/dev/null; apt-get install -y -qq curl >/dev/null; }
             echo "== 诊断：curl=$(command -v curl || echo MISSING) ENDPOINT=$CNB_API_ENDPOINT SLUG=$CNB_REPO_SLUG"
             ls -lh "$APK" /workspace/dist/VERSION.json
@@ -119,7 +119,7 @@ azapp:
             REL_ID=$(echo "$REL_BODY" | grep -o '"id":"[0-9]*"' | head -1 | grep -o '[0-9]*')
             echo "release id: $REL_ID"
             [ -n "$REL_ID" ] || { echo "❌ 未解析到 Release id"; exit 1; }
-            APK_NAME=hanyuxin-panel-$VER.apk
+            APK_NAME=clupanel-panel-$VER.apk
             APK_SIZE=$(stat -c%s "$APK")
             UP=$(curl -sS -w "\nHTTP:%{http_code}" -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" -H "Content-Type: application/json" -d "{\"asset_name\":\"$APK_NAME\",\"size\":$APK_SIZE,\"overwrite\":true}" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/$REL_ID/asset-upload-url") || { echo "❌ 获取上传直链失败: $APK_NAME"; exit 1; }
             UPLOAD_URL=$(echo "$UP" | grep -o '"upload_url":"[^"]*"' | cut -d'"' -f4)
@@ -151,7 +151,7 @@ azapp:
         - name: 清理旧 APK 附件（只保留最新版）
           script: |
             VER=$(cat /workspace/dist/VERSION)
-            KEEP="hanyuxin-panel-$VER.apk"
+            KEEP="clupanel-panel-$VER.apk"
             command -v curl >/dev/null 2>&1 || { apt-get update -qq >/dev/null; apt-get install -y -qq curl >/dev/null; }
             command -v jq >/dev/null 2>&1 || { apt-get update -qq >/dev/null; apt-get install -y -qq jq >/dev/null; }
             REL=$(curl -sS -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/tags/app-release") || { echo "⚠️ 清理跳过：获取 Release 失败"; exit 0; }
@@ -166,7 +166,7 @@ azapp:
                 "$KEEP"|VERSION.json)
                   echo "保留: $A_NAME"
                   ;;
-                hanyuxin-panel-*.apk)
+                clupanel-panel-*.apk|hanyuxin-panel-*.apk)
                   C=$(curl -sS -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/$REL_ID/assets/$A_ID") || C="ERR"
                   if [ "$C" = "200" ] || [ "$C" = "204" ]; then
                     echo "🗑️ 已删旧版: $A_NAME (id=$A_ID)"

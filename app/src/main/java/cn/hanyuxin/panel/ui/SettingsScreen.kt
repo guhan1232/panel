@@ -121,7 +121,7 @@ fun SettingsScreen(server: ServerInfo) {
             PanelCard {
                 Text("面板名称", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "自定义侧栏与登录页显示的名称（1-40 字）；留空恢复默认「寒语馨面板」",
+                    "自定义侧栏与登录页显示的名称（1-40 字）；留空恢复默认「云枢面板」",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
