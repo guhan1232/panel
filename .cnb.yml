@@ -8,8 +8,8 @@
 azapp:
   push:
     - name: android-apk
-      imports:   # 密钥仓库注入：KEYSTORE_PASS（见 clupanel/panel-secrets 密钥仓库 env.yml）
-        - https://cnb.cool/clupanel/panel-secrets/-/blob/main/env.yml
+      imports:   # 密钥仓库注入：KEYSTORE_PASS（见 hanyuxin/panel-secrets 密钥仓库 env.yml，仓库 slug 未改名）
+        - https://cnb.cool/hanyuxin/panel-secrets/-/blob/main/env.yml
       runner:
         cpus: 4
       docker:
