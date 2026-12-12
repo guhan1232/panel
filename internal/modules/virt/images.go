@@ -19,9 +19,9 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/core"
 )
 
-// BuiltinMirror 内置镜像的下载源（国内镜像站收录情况各异：Debian→中科大、Ubuntu→清华，均实测可达）。
+// BuiltinMirror 内置镜像的下载源（国内镜像站收录情况各异，均实测可达）。
 type BuiltinMirror struct {
-	ID   string `json:"id"`   // tuna（清华大学镜像站）| ustc（中科大镜像站）
+	ID   string `json:"id"`   // tuna（清华大学镜像站）| ustc（中科大镜像站）| aliyun（阿里云镜像站）
 	Name string `json:"name"` // 展示名
 	URL  string `json:"url"`
 }
@@ -36,26 +36,57 @@ type BuiltinImage struct {
 }
 
 // 内置云镜像清单（创建 KVM 云镜像实例时可一键下载）。
-// 国内可达性（§9 R9）：Debian 云镜像走中科大 debian-cdimage（清华未收录），
-// Ubuntu 云镜像走清华 ubuntu-cloud-images（中科大未收录）；收录情况 2026-12-11 实测。
-// 注意 TUNA 的 current 目录文件名不带版本前缀（noble-server-cloudimg-*），下载时统一落盘为规范文件名。
+// 国内可达性（§9 R9），收录情况 2026-12-12 逐条实测（Range 206）：
+//   - Debian 云镜像：中科大 debian-cdimage/cloud/<代号>/latest（清华未收录 debian-cdimage）
+//   - Ubuntu 云镜像：清华 ubuntu-cloud-images/<代号>/current + 中科大 ubuntu-cloud-images
+//     （两站 current 文件名均不带版本前缀，如 noble-server-cloudimg-*，下载统一落盘规范文件名）
+//   - Rocky GenericCloud：中科大 rocky + 阿里 rockylinux（清华对 curl/WAF 拦截 403 不采用）
+//   - Alma GenericCloud：仅官方（清华 403、中科大未收录 almalinux）
 var builtinCloudImages = []BuiltinImage{
-	{ Name: "debian-12-generic-amd64.qcow2", OS: "debian12", Arch: "amd64",
+	{Name: "debian-12-generic-amd64.qcow2", OS: "debian12", Arch: "amd64",
 		URL: "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-amd64.qcow2",
-		Mirrors: []BuiltinMirror{{ ID: "ustc", Name: "中科大镜像站",
-			URL: "https://mirrors.ustc.edu.cn/debian-cdimage/cloud/bookworm/latest/debian-12-generic-amd64.qcow2" }} },
-	{ Name: "debian-13-generic-amd64.qcow2", OS: "debian13", Arch: "amd64",
+		Mirrors: []BuiltinMirror{{ID: "ustc", Name: "中科大镜像站",
+			URL: "https://mirrors.ustc.edu.cn/debian-cdimage/cloud/bookworm/latest/debian-12-generic-amd64.qcow2"}}},
+	{Name: "debian-13-generic-amd64.qcow2", OS: "debian13", Arch: "amd64",
 		URL: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2",
-		Mirrors: []BuiltinMirror{{ ID: "ustc", Name: "中科大镜像站",
-			URL: "https://mirrors.ustc.edu.cn/debian-cdimage/cloud/trixie/latest/debian-13-generic-amd64.qcow2" }} },
-	{ Name: "ubuntu-24.04-server-cloudimg-amd64.img", OS: "ubuntu24.04", Arch: "amd64",
+		Mirrors: []BuiltinMirror{{ID: "ustc", Name: "中科大镜像站",
+			URL: "https://mirrors.ustc.edu.cn/debian-cdimage/cloud/trixie/latest/debian-13-generic-amd64.qcow2"}}},
+	{Name: "ubuntu-24.04-server-cloudimg-amd64.img", OS: "ubuntu24.04", Arch: "amd64",
 		URL: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img",
-		Mirrors: []BuiltinMirror{{ ID: "tuna", Name: "清华大学镜像站",
-			URL: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cloud-images/noble/current/noble-server-cloudimg-amd64.img" }} },
-	{ Name: "ubuntu-22.04-server-cloudimg-amd64.img", OS: "ubuntu22.04", Arch: "amd64",
+		Mirrors: []BuiltinMirror{
+			{ID: "tuna", Name: "清华大学镜像站",
+				URL: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cloud-images/noble/current/noble-server-cloudimg-amd64.img"},
+			{ID: "ustc", Name: "中科大镜像站",
+				URL: "https://mirrors.ustc.edu.cn/ubuntu-cloud-images/noble/current/noble-server-cloudimg-amd64.img"},
+		}},
+	{Name: "ubuntu-22.04-server-cloudimg-amd64.img", OS: "ubuntu22.04", Arch: "amd64",
 		URL: "https://cloud-images.ubuntu.com/releases/22.04/release/ubuntu-22.04-server-cloudimg-amd64.img",
-		Mirrors: []BuiltinMirror{{ ID: "tuna", Name: "清华大学镜像站",
-			URL: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cloud-images/jammy/current/jammy-server-cloudimg-amd64.img" }} },
+		Mirrors: []BuiltinMirror{
+			{ID: "tuna", Name: "清华大学镜像站",
+				URL: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cloud-images/jammy/current/jammy-server-cloudimg-amd64.img"},
+			{ID: "ustc", Name: "中科大镜像站",
+				URL: "https://mirrors.ustc.edu.cn/ubuntu-cloud-images/jammy/current/jammy-server-cloudimg-amd64.img"},
+		}},
+	{Name: "Rocky-9-GenericCloud.latest.x86_64.qcow2", OS: "rocky9", Arch: "amd64",
+		URL: "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud.latest.x86_64.qcow2",
+		Mirrors: []BuiltinMirror{
+			{ID: "ustc", Name: "中科大镜像站",
+				URL: "https://mirrors.ustc.edu.cn/rocky/9/images/x86_64/Rocky-9-GenericCloud.latest.x86_64.qcow2"},
+			{ID: "aliyun", Name: "阿里云镜像站",
+				URL: "https://mirrors.aliyun.com/rockylinux/9/images/x86_64/Rocky-9-GenericCloud.latest.x86_64.qcow2"},
+		}},
+	{Name: "Rocky-10-GenericCloud.latest.x86_64.qcow2", OS: "rocky10", Arch: "amd64",
+		URL: "https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud.latest.x86_64.qcow2",
+		Mirrors: []BuiltinMirror{
+			{ID: "ustc", Name: "中科大镜像站",
+				URL: "https://mirrors.ustc.edu.cn/rocky/10/images/x86_64/Rocky-10-GenericCloud.latest.x86_64.qcow2"},
+			{ID: "aliyun", Name: "阿里云镜像站",
+				URL: "https://mirrors.aliyun.com/rockylinux/10/images/x86_64/Rocky-10-GenericCloud.latest.x86_64.qcow2"},
+		}},
+	{Name: "AlmaLinux-9-GenericCloud-latest.x86_64.qcow2", OS: "alma9", Arch: "amd64",
+		URL: "https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/AlmaLinux-9-GenericCloud-latest.x86_64.qcow2"},
+	{Name: "AlmaLinux-10-GenericCloud-latest.x86_64.qcow2", OS: "alma10", Arch: "amd64",
+		URL: "https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/AlmaLinux-10-GenericCloud-latest.x86_64.qcow2"},
 }
 
 // BuiltinCloudImages 供创建向导使用的内置清单（深拷贝，调用方不可改清单）。
@@ -208,7 +239,7 @@ func (m *Module) pullImageH(c *gin.Context) {
 			t.finish(err)
 			// 下载失败清理半成品与记录
 			m.db.Where("name = ?", name).Delete(&VirtImage{})
-			_ = os.Remove(filepath.Join(m.imagesDir(), name + ".part"))
+			_ = os.Remove(filepath.Join(m.imagesDir(), name+".part"))
 			return
 		}
 		t.finish(nil)

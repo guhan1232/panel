@@ -1,6 +1,7 @@
 // images_test.go —— 内置云镜像清单合法性：
 // 源区分（官方 + 国内镜像站）是用户可直接点选下载的入口，URL 域名与收录 ID 错了会直接 404，
-// 用域名单锁死，防止手滑写错镜像站路径（2026-12-11 实测收录情况：Debian→中科大、Ubuntu→清华）。
+// 用域名单锁死，防止手滑写错镜像站路径（收录情况 2026-12-12 实测：Debian→中科大、
+// Ubuntu→清华+中科大、Rocky→中科大+阿里、Alma→仅官方）。
 package virt
 
 import (
@@ -26,7 +27,7 @@ func TestBuiltinCloudImagesValid(t *testing.T) {
 		if err != nil || u.Scheme != "https" || u.Host == "" {
 			t.Fatalf("%s: 官方 URL 非法: %s", img.Name, img.URL)
 		}
-		if strings.Contains(img.URL, "tuna.tsinghua") || strings.Contains(img.URL, "ustc.edu.cn") {
+		if strings.Contains(img.URL, "tuna.tsinghua") || strings.Contains(img.URL, "ustc.edu.cn") || strings.Contains(img.URL, "aliyun.com") {
 			t.Fatalf("%s: 官方 URL 不应是镜像站地址", img.Name)
 		}
 		seen := map[string]bool{}
@@ -50,6 +51,10 @@ func TestBuiltinCloudImagesValid(t *testing.T) {
 			case "ustc":
 				if !strings.HasSuffix(mu.Host, "ustc.edu.cn") {
 					t.Fatalf("%s: ustc 源域名不符: %s", img.Name, mu.Host)
+				}
+			case "aliyun":
+				if !strings.HasSuffix(mu.Host, "aliyun.com") {
+					t.Fatalf("%s: aliyun 源域名不符: %s", img.Name, mu.Host)
 				}
 			default:
 				t.Fatalf("%s: 未知的镜像源 ID: %s", img.Name, m.ID)

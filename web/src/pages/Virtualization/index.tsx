@@ -4,8 +4,8 @@ import {
   PasswordInput, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn
 } from '../../components/kit'
 import {
-  builtinUrlFor, fmtSize, fmtTime, imageMirrorName, imageMirrorOptions, incusAliases, isWinGuest, lxcDists,
-  statusLabel, statusTone, useVirtualizationModel, winVersions,
+  builtinUrlFor, fmtSize, fmtTime, imageMirrorName, imageMirrorOptions, incusAliases, incusRemoteOptions,
+  isWinGuest, lxcDists, statusLabel, statusTone, useVirtualizationModel, winVersions,
   type BuiltinImage, type EngineReport, type GateItem, type ImageItem, type ImageMirrorId, type InstItem, type TaskItem
 } from './useVirtualizationModel'
 import { ConsoleDrawer } from './ConsoleDrawer'
@@ -412,8 +412,20 @@ export default function VirtualizationPage() {
             <FormField label="存储目录" help="留空 = 面板数据目录下 virt/storage；门槛与容量按该目录所在分区计算">
               <Input className="font-mono" value={model.settings.storage_dir} onChange={(value) => model.updateSettings({ storage_dir: value })} placeholder="如 /data/virt" />
             </FormField>
-            <FormField label="Incus 镜像源">
-              <Input className="font-mono" value={model.settings.image_remote} onChange={(value) => model.updateSettings({ image_remote: value })} />
+            <FormField label="Incus 镜像源" help="simplestreams 镜像库；国内服务器选清华镜像可显著加速实例创建（中科大/浙大未收录可用索引，勿选）">
+              <SelectField
+                className="w-full"
+                filterable={false}
+                options={[
+                  ...incusRemoteOptions,
+                  // 既有自定义 remote 不在预设内时兜底展示，避免打开设置就丢配置
+                  ...(incusRemoteOptions.some((o) => o.value === model.settings.image_remote) || !model.settings.image_remote
+                    ? []
+                    : [{ value: model.settings.image_remote, label: `自定义（${model.settings.image_remote}）` }])
+                ]}
+                value={model.settings.image_remote}
+                onChange={(value) => model.updateSettings({ image_remote: String(value) })}
+              />
             </FormField>
           </div>
         ) : null}

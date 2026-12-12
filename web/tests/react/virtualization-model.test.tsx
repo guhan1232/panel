@@ -173,6 +173,21 @@ describe('Virtualization', () => {
     expect(apiMock.post).not.toHaveBeenCalled()
   })
 
+  it('downloads builtin image from the aliyun mirror when selected', async () => {
+    const { result } = await mounted()
+    const rockyImg = {
+      name: 'Rocky-9-GenericCloud.latest.x86_64.qcow2', os: 'rocky9', arch: 'amd64',
+      url: 'https://dl.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud.latest.x86_64.qcow2',
+      mirrors: [
+        { id: 'ustc' as const, name: '中科大镜像站', url: 'https://mirrors.ustc.edu.cn/rocky/9/images/x86_64/Rocky-9-GenericCloud.latest.x86_64.qcow2' },
+        { id: 'aliyun' as const, name: '阿里云镜像站', url: 'https://mirrors.aliyun.com/rockylinux/9/images/x86_64/Rocky-9-GenericCloud.latest.x86_64.qcow2' }
+      ]
+    }
+    act(() => { result.current.setImageMirror('aliyun') })
+    await act(async () => { await result.current.downloadBuiltin(rockyImg) })
+    expect(apiMock.post).toHaveBeenCalledWith('/virt/images/url', { url: rockyImg.mirrors[1].url, kind: 'cloud', name: rockyImg.name })
+  })
+
   // ---- 创建实例：SSH 公钥注入 + 创建后自动进控制台（可视化安装） ----
   it('submits ssh_pub_keys when creating a KVM cloud instance', async () => {
     const { result } = await mounted()

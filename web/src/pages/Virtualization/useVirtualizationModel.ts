@@ -39,7 +39,7 @@ export interface ImageItem {
   id: number; kind: string; name: string; os: string; arch: string
   size: number; sha256: string; source: string; created_at: string
 }
-export interface BuiltinMirror { id: 'tuna' | 'ustc'; name: string; url: string }
+export interface BuiltinMirror { id: 'tuna' | 'ustc' | 'aliyun'; name: string; url: string }
 export interface BuiltinImage { name: string; os: string; arch: string; url: string; mirrors?: BuiltinMirror[] }
 export interface TaskItem {
   id: string; action: string; target: string; status: 'running' | 'done' | 'error' | 'canceled'
@@ -85,21 +85,32 @@ export const winVersions = [
 ]
 export const isWinGuest = (v: string) => v.startsWith('win')
 
-// ---- 内置镜像下载源（国内=清华 TUNA / 中科大 USTC，国际=官方源） ----
-// 收录情况各异（Debian→中科大、Ubuntu→清华），未收录的镜像在对应源下禁用按钮。
-export type ImageMirrorId = 'official' | 'tuna' | 'ustc'
+// ---- 内置镜像下载源（国内=清华 TUNA / 中科大 USTC / 阿里，国际=官方源） ----
+// 收录情况各异（Debian→中科大、Ubuntu→清华+中科大、Rocky→中科大+阿里、Alma→仅官方），
+// 未收录的镜像在对应源下禁用按钮。
+export type ImageMirrorId = 'official' | 'tuna' | 'ustc' | 'aliyun'
 export const imageMirrorOptions: { value: ImageMirrorId; label: string }[] = [
   { value: 'official', label: '官方源（国际）' },
   { value: 'tuna', label: '清华大学镜像' },
-  { value: 'ustc', label: '中科大镜像' }
+  { value: 'ustc', label: '中科大镜像' },
+  { value: 'aliyun', label: '阿里云镜像' }
 ]
 export const imageMirrorName = (id: ImageMirrorId): string =>
-  ({ official: '官方源', tuna: '清华大学镜像站', ustc: '中科大镜像站' }[id])
+  ({ official: '官方源', tuna: '清华大学镜像站', ustc: '中科大镜像站', aliyun: '阿里云镜像站' }[id])
 // builtinUrlFor 镜像在指定下载源下的 URL：官方恒有；国内镜像站未收录返回空。
 export const builtinUrlFor = (img: BuiltinImage, mirrorId: ImageMirrorId): string => {
   if (mirrorId === 'official') return img.url
   return img.mirrors?.find((m) => m.id === mirrorId)?.url || ''
 }
+
+// ---- Incus simplestreams 镜像库预设（settings.image_remote） ----
+// 2026-12-12 实测：TUNA lxc-images 的 simplestreams 索引经 302 重定向到
+// meta/simplestreams/v1/ 可用（incus 客户端自动跟随）；中科大未收录 lxc-images、
+// 浙大 streams 404、南大公网不可达，均不纳入预设，保留手填自定义。
+export const incusRemoteOptions = [
+  { value: 'https://images.linuxcontainers.org', label: '官方源（国际）' },
+  { value: 'https://mirrors.tuna.tsinghua.edu.cn/lxc-images/', label: '清华大学镜像' }
+]
 
 const emptyCreate = () => ({
   engine: 'lxc' as 'lxc' | 'kvm' | 'incus',
