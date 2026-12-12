@@ -188,10 +188,11 @@ func TestTLSApplyUploadOK(t *testing.T) {
 	}
 }
 
-// LE 注册邮箱默认值：IP 场景用保留域占位（IP 无域名可挂）；域名场景 admin@域名；显式邮箱透传。
+// LE 注册邮箱默认值：IP 场景返回空串（ACME 注册不带 contact——.local 等保留域占位
+// 被 LE invalidContact 拒绝）；域名场景 admin@域名；显式邮箱透传。
 func TestAcmeEmailDefault(t *testing.T) {
-	if got := AcmeEmailDefault("203.0.113.10", ""); got != "admin@panel.local" {
-		t.Fatalf("IP 空邮箱默认=%s，期望 admin@panel.local", got)
+	if got := AcmeEmailDefault("203.0.113.10", ""); got != "" {
+		t.Fatalf("IP 空邮箱默认=%q，期望空串（ACME 注册不带 contact）", got)
 	}
 	if got := AcmeEmailDefault("panel.example.com", ""); got != "admin@panel.example.com" {
 		t.Fatalf("域名空邮箱默认=%s，期望 admin@panel.example.com", got)

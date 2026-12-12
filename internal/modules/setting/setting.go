@@ -360,15 +360,17 @@ func (m *Module) tlsApply(c *gin.Context) {
 	core.OK(c, gin.H{"ok": true, "restarting": true, "mode": req.Mode})
 }
 
-// AcmeEmailDefault LE 注册邮箱默认值（仅用于到期提醒，需合法邮箱格式）：填了透传；
-// 域名场景 admin@域名；IP 场景无域名可挂，用保留域 panel.local 占位。
+// AcmeEmailDefault LE 注册邮箱（仅用于到期提醒，可空）：填了透传；域名场景
+// admin@域名；IP 场景无域名可挂邮箱，返回空串——ACME 注册不带 contact（lego 空
+// 邮箱不组装 contact，LE 按 RFC 8555 接受）。此前用保留域 panel.local 占位，
+// 被 LE new-acct 校验拒绝：invalidContact，.local 非 IANA 公网后缀。
 // 导出供首启自动签发（cmd/server）与设置页签发共用。
 func AcmeEmailDefault(domain, email string) string {
 	if email != "" {
 		return email
 	}
 	if net.ParseIP(domain) != nil {
-		return "admin@panel.local"
+		return ""
 	}
 	return "admin@" + domain
 }
