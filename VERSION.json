@@ -1,4 +1,4 @@
 {
-  "latest_version": "1.5.6",
-  "release_notes": "品牌全量更名云枢面板/CluPanel：扫码与深链协议切换 clupanel://（兼容旧版面板 hanyuxin:// 码）、APP 显示名与界面文案更新、加密存储文件迁移（服务器列表/令牌/绑定数据无损继承）、更新包下载地址切换 clupanel-panel-*.apk"
+  "latest_version": "1.5.7",
+  "release_notes": "不再兼容旧版 hanyuxin 面板与旧协议：仅识别 clupanel:// 扫码/深链码（旧版面板请升级到 0.42.184+ 或按公告焕新重装）；移除内部兼容迁移逻辑；其余同 1.5.6（品牌云枢面板/CluPanel、产物 clupanel-panel-*.apk）"
 }

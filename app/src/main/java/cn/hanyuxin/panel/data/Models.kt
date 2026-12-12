@@ -333,21 +333,18 @@ data class QrCreateResp(val key: String = "", val qr_text: String = "", val expi
 /** 扫码结果（qr_text 解析）：
  *  - clupanel://login?…&key=…  扫码登录码（Web 登录页，扫码确认 Web 免密登录）
  *  - clupanel://bind?…&key=…   绑定码（Web 系统设置/仪表盘生成，绑定=添加服务器+免密登录）
- *  旧版面板（未升级）仍生成 clupanel:// 码，解析前统一归一化兼容。
  *  bind 码无独立 key 语义（key 字段承载绑定密钥），bindKey 非空时走绑定登录。 */
 @Serializable
 data class QrData(val host: String, val entrance: String, val key: String, val bindKey: String = "", val v2: Boolean, val isTotp: Boolean = false) {
     companion object {
         fun parse(text: String): QrData? {
-            // 更名兼容：旧品牌 clupanel:// 与 clupanel:// 等价处理
-            val normalized = if (text.startsWith("clupanel://")) "clupanel://" + text.removePrefix("clupanel://") else text
-            val isBind = normalized.startsWith("clupanel://bind?")
-            if (normalized.startsWith("otpauth://totp/")) {
-                val secret = normalized.substringAfter("secret=").substringBefore("&").trim()
+            val isBind = text.startsWith("clupanel://bind?")
+            if (text.startsWith("otpauth://totp/")) {
+                val secret = text.substringAfter("secret=").substringBefore("&").trim()
                 if (secret.isNotBlank()) return QrData(host = "otpauth", entrance = "", key = secret, isTotp = true, v2 = false)
             }
-            if (!normalized.startsWith("clupanel://login?") && !isBind) return null
-            val q = normalized.substringAfter("?")
+            if (!text.startsWith("clupanel://login?") && !isBind) return null
+            val q = text.substringAfter("?")
             val map = q.split("&").mapNotNull {
                 val i = it.indexOf('=')
                 if (i <= 0) null else java.net.URLDecoder.decode(it.substring(0, i), "UTF-8") to

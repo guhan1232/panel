@@ -29,7 +29,6 @@ object ServerStore {
     private const val KEY_TOTP = "totp_secret" // 2FA 验证器密钥（APP 即验证器）
     private const val KEY_TOKEN = "token:"
     private const val SEC_PREFS = "clupanel_panel_sec"
-    private const val SEC_PREFS_LEGACY = "hanyuxin_panel_sec" // 更名迁移：旧品牌存储文件名
 
     private val json = Json { ignoreUnknownKeys = true }
     private var prefs: SharedPreferences? = null
@@ -40,7 +39,6 @@ object ServerStore {
         if (prefs != null) return
         synchronized(this) {
             if (prefs != null) return
-            migrateLegacyPrefsFile(context)
             val master = MasterKey.Builder(context)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
@@ -54,18 +52,6 @@ object ServerStore {
             _servers.value = prefs!!.getString(KEY_SERVERS, null)?.let { raw ->
                 runCatching { json.decodeFromString(ListSerializer(ServerInfo.serializer()), raw) }.getOrNull()
             } ?: emptyList()
-        }
-    }
-
-    /** 更名迁移：旧品牌加密存储文件（hanyuxin_panel_sec.xml）rename 为新名，
-     *  服务器列表/令牌/绑定密钥/TOTP 无损继承（MasterKey 绑定包级 AndroidKeyStore，与文件名无关）。
-     *  幂等：旧文件不存在或新文件已存在时零操作；失败仅忽略（下次启动重试，不阻断启动）。 */
-    private fun migrateLegacyPrefsFile(context: Context) {
-        runCatching {
-            val dir = java.io.File(context.applicationInfo.dataDir, "shared_prefs")
-            val legacy = java.io.File(dir, "$SEC_PREFS_LEGACY.xml")
-            val target = java.io.File(dir, "$SEC_PREFS.xml")
-            if (legacy.isFile && !target.exists()) legacy.renameTo(target)
         }
     }
 

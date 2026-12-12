@@ -25,14 +25,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- clupanel:// 深链：Web 浏览器一键唤起 APP（扫码登录/绑定码同构）；
-                 兼容旧版面板（未升级）仍发 hanyuxin:// 深链 -->
+            <!-- clupanel:// 深链：Web 浏览器一键唤起 APP（扫码登录/绑定码同构） -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="clupanel" />
-                <data android:scheme="hanyuxin" />
             </intent-filter>
         </activity>
         <provider
