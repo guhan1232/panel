@@ -10,20 +10,21 @@
 > - 仅保留：仓库地址/go module `cnb.cool/hanyuxin/panel`、ReTunnel 仓库 URL、用户域名
 >   `hanyuxin.cn`、内置 CA 名称（`mianbanzjg`/`rootcag`/`frp-classic-ca`）、`digong` 兼容回退、
 >   `release/upgrade-manifest.json`（版本点产物，下版 CI 按新名回写）。
-> - 迁移兼容层：install.sh 旧安装自动搬迁（数据无损、旧目录留 `.migrated-*` 回滚）、
->   nginx 旧前缀 conf 自动 rename+内容替换、软件商店旧单元自动 rename、旧 Agent 双名单清理、
->   桌面旧数据目录搬迁、旧 `hanyuxin://` 码解析兼容、升级残留双模式清理、系统源旧备份后缀兼容。
+> - **兼容层已整体移除（2026-12-12 二次决策，panel-v0.42.184 + APP 1.5.7 已发版闭环）**：
+>   用户拍板「不再兼容老的 hanyuxin 设备，重装测试机+发公告让用户焕新」——上述 v0.42.183/1.5.6
+>   曾引入的迁移兼容层（install.sh 旧安装搬迁、nginx 旧前缀 conf rename、旧应用单元 rename、
+>   旧 Agent 双名单、桌面旧数据目录搬迁、旧 `hanyuxin://` 码解析兼容、升级残留双模式清理、
+>   系统源旧备份后缀兼容、APP 旧协议归一化/旧 scheme/存储迁移）已全部删除，
+>   仅支持 clupanel 全新安装；老用户须卸载重装焕新（公告由用户发布）。
 > - 验证：go vet/test 全仓 EXIT=0、tsc+vitest 全绿、web/dist 已重建、脚本语法检查通过。
-> - **azapp 分支已同步（2026-12-12，APP 1.5.6 / versionCode 32 已云端打包发版闭环）**：
->   APP 文案与显示名（app_name「云枢面板」）、协议 `clupanel://`（APP 解析端归一化兼容旧
->   `hanyuxin://` 码，manifest 双 scheme 深链）、加密存储迁移（`clupanel_panel_sec`，rename
->   旧文件无损继承）、产物名 `clupanel-panel-*.apk`（CI 产物/回调/清理 case 同步+兼容旧名
->   清理）；仅保留：Kotlin 包名/applicationId `cn.hanyuxin.panel`（覆盖安装协议）、签名材料
+> - **azapp 分支同步（2026-12-12）**：APP 文案与显示名（app_name「云枢面板」）、协议
+>   `clupanel://`、产物名 `clupanel-panel-*.apk`；1.5.7 起移除旧协议归一化/旧 scheme/存储迁移；
+>   仅保留：Kotlin 包名/applicationId `cn.hanyuxin.panel`（覆盖安装协议）、签名材料
 >   `hanyuxin-panel.jks` 与别名、签名证书 CN=Hanyuxin Panel（身份不可变）、密钥仓库
 >   `hanyuxin/panel-secrets` URL。**CI 陷阱实录**：.cnb.yml 是隐藏文件 rg 默认不搜，单独
 >   sed 时保护清单漏了 `hanyuxin/panel-secrets` URL 致 pipeline init `GetResourceAccess`
->   失败——已修复重推（5a8121d9）；sed「寒语馨面板」→「云枢面板面板」重复二字已全仓修正；
->   APK SHA256 88fd69b8…c23 与 VERSION.json 一致、notes 已透传。
+>   失败——已修复重推（5a8121d9）；sed「寒语馨面板」→「云枢面板面板」重复二字已全仓修正。
+>   发版核验：1.5.6 APK 88fd69b8…c23、1.5.7 APK 5998be10…6c81 均与 VERSION.json 一致。
 > - CNB 平台仓库本身未改名（用户选择仓库不动）。
 > - 以下原文的「A 级不动」清单保留作历史参考，**不再代表当前口径**。
 
