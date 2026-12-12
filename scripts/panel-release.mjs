@@ -25,9 +25,11 @@ import { fileURLToPath } from 'node:url';
 export const LOCK_REF = 'refs/heads/ci-panel-release-lock';
 const MAIN_REF = 'refs/heads/main';
 const MANIFEST = 'release/upgrade-manifest.json';
+// 发版回写提交作者：git@hanyuxin.cn 是 CNB 帐号实名邮箱——平台校验 push 提交
+// email 必须已注册，改任意未注册邮箱会被 pre-receive 拒绝（v0.42.185 首发踩坑）。
 const identity = {
-  GIT_AUTHOR_NAME: 'clupanel', GIT_AUTHOR_EMAIL: 'git@clupanel.cn',
-  GIT_COMMITTER_NAME: 'clupanel', GIT_COMMITTER_EMAIL: 'git@clupanel.cn',
+  GIT_AUTHOR_NAME: 'clupanel', GIT_AUTHOR_EMAIL: 'git@hanyuxin.cn',
+  GIT_COMMITTER_NAME: 'clupanel', GIT_COMMITTER_EMAIL: 'git@hanyuxin.cn',
 };
 
 export function command(program, args, { cwd, env = {}, input, inherit = false } = {}) {
